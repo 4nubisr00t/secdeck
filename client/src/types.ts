@@ -1,0 +1,448 @@
+export type ApprovalMode = "supervised" | "auto";
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
+
+export interface Workspace {
+	id: string;
+	name: string;
+	slug: string;
+	description: string;
+	root_dir: string;
+	target_source_dir?: string;
+	approval_mode: ApprovalMode;
+	default_provider: string | null;
+	default_model: string | null;
+	default_thinking: string | null;
+	sessionCount?: number;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface Session {
+	id: string;
+	workspace_id: string;
+	title: string;
+	session_file: string;
+	provider: string | null;
+	model: string | null;
+	thinking_level: string | null;
+	role_profile?: string;
+	archived: number;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface ModelInfo {
+	provider: string;
+	id: string;
+	name: string;
+	reasoning: boolean;
+	input: string[];
+	contextWindow: number;
+	hasAuth: boolean;
+}
+
+export interface SubagentRun {
+	id: string;
+	workspace_id: string;
+	parent_session_id: string;
+	role: string;
+	task: string;
+	provider: string | null;
+	model: string | null;
+	status: "running" | "completed" | "failed" | "aborted";
+	session_file: string | null;
+	summary: string | null;
+	error: string | null;
+	started_at: number;
+	ended_at: number | null;
+}
+
+export interface DeferredTask {
+	id: string;
+	workspace_id: string;
+	parent_session_id: string;
+	kind: string;
+	label: string;
+	status: "running" | "resolved" | "failed" | "aborted";
+	result_text: string | null;
+	error: string | null;
+	trigger_parent_turn: number;
+	delivered: number;
+	created_at: number;
+	completed_at: number | null;
+}
+
+export interface Checkpoint {
+	id: string;
+	workspace_id: string;
+	session_id: string | null;
+	tool_name: string;
+	file_path: string;
+	size_bytes: number;
+	created_at: number;
+}
+
+export interface MemoryItem {
+	id: string;
+	workspace_id: string;
+	kind: "pinned" | "fact";
+	category: string;
+	content: string;
+	source_session_id: string | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface McpServerRow {
+	id: string;
+	workspace_id: string;
+	name: string;
+	transport: "stdio" | "http";
+	command: string | null;
+	args_json: string;
+	url: string | null;
+	headers_json: string;
+	enabled: number;
+	disabled_tools_json?: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface McpToolSchema {
+	name: string;
+	description?: string;
+}
+
+export interface McpServerState {
+	server: McpServerRow;
+	connected: boolean;
+	tools: McpToolSchema[];
+	disabledTools?: string[];
+	error: string | null;
+}
+
+export interface WorkflowRun {
+	id: string;
+	workspace_id: string;
+	session_id: string | null;
+	name: string;
+	status: "running" | "completed" | "failed" | "aborted";
+	steps_json: string;
+	current_step: number;
+	output_json: string | null;
+	error: string | null;
+	started_at: number;
+	ended_at: number | null;
+}
+
+export interface BrowserNetworkEntry {
+	id: number;
+	method: string;
+	url: string;
+	status: number | null;
+	resourceType: string;
+	timestamp: number;
+}
+
+export interface BrowserConsoleEntry {
+	type: string;
+	text: string;
+	timestamp: number;
+}
+
+export interface BrowserState {
+	active: boolean;
+	url: string;
+	title: string;
+	screenshotBase64: string | null;
+	viewport: { width: number; height: number };
+	network: BrowserNetworkEntry[];
+	consoleLogs: BrowserConsoleEntry[];
+	error: string | null;
+}
+
+export interface AuditLog {
+	id: string;
+	workspace_id: string;
+	session_id: string | null;
+	subagent_run_id: string | null;
+	tool_call_id: string | null;
+	tool_name: string;
+	args_preview: string;
+	decision: "allow" | "approved" | "denied" | "blocked";
+	reason: string | null;
+	is_error: number;
+	duration_ms: number | null;
+	created_at: number;
+}
+
+export interface ApprovalRequest {
+	approvalId: string;
+	workspaceId: string;
+	sessionId: string;
+	subagentRunId: string | null;
+	toolCallId: string;
+	toolName: string;
+	argsPreview: string;
+	createdAt: number;
+}
+
+export interface WorkspaceFileEntry {
+	name: string;
+	path: string;
+	kind: "file" | "dir";
+	size: number;
+	updatedAt: number;
+}
+
+export interface SkillInfo {
+	name: string;
+	description: string;
+	filePath: string;
+	baseDir?: string;
+	sourceId?: string;
+	bundleId?: string;
+	sourceLabel?: string;
+	source?: string;
+	enabled?: boolean;
+	defaultEnabled?: boolean;
+}
+
+export interface SkillBundle {
+	id: string;
+	name: string;
+	defaultEnabled: boolean;
+	enabledCount: number;
+	totalCount: number;
+	isBuiltin: boolean;
+	sourceIds: string[];
+	skills: SkillInfo[];
+}
+
+export interface SkillSource {
+	id: string;
+	bundle_id: string;
+	name: string;
+	root_path: string;
+	mode: "reference" | "copy";
+	default_enabled: number;
+	is_builtin: number;
+	created_at: number;
+}
+
+export interface ProviderModelView {
+	provider: string;
+	id: string;
+	name: string;
+	reasoning: boolean;
+	contextWindow: number;
+	enabled: boolean;
+	inCatalog: boolean;
+}
+
+export interface ProviderSummary {
+	id: string;
+	displayName: string;
+	baseUrl: string;
+	api: string;
+	hasKey: boolean;
+	isConfigured: boolean;
+	isCustom: boolean;
+	models: ProviderModelView[];
+}
+
+export interface McpPreset {
+	id: string;
+	name: string;
+	transport: "stdio" | "http";
+	command?: string;
+	args?: string[];
+	url?: string;
+	description: string;
+	available: boolean;
+}
+
+export interface KbSource {
+	id: string;
+	workspace_id: string;
+	name: string;
+	root_path: string;
+	kind: string;
+	enabled: number;
+	file_count: number;
+	indexed_at: number | null;
+	created_at: number;
+}
+
+export interface KbPreset {
+	name: string;
+	rootPath: string;
+	kind: string;
+	exists: boolean;
+}
+
+export interface KbSearchHit {
+	sourceId: string;
+	sourceName: string;
+	relPath: string;
+	title: string;
+	category: string;
+	tags: string[];
+	line: number;
+	snippet: string;
+	score: number;
+}
+
+export interface TodoItem {
+	content: string;
+	activeForm: string;
+	status: "pending" | "in_progress" | "completed";
+}
+
+export interface ContextUsageInfo {
+	tokens: number | null;
+	contextWindow: number;
+	percent: number | null;
+}
+
+export interface SessionUsageStats {
+	tokens?: {
+		input: number;
+		output: number;
+		cacheRead: number;
+		cacheWrite: number;
+		total: number;
+	};
+	cost?: number;
+}
+
+export interface PromptImageAttachment {
+	type: "image";
+	data: string;
+	mimeType: string;
+	name?: string;
+}
+
+export interface ToolCallItem {
+	id: string;
+	name: string;
+	argsText: string;
+	resultText: string;
+	status: "running" | "done" | "error";
+	startedAt?: number;
+	durationMs?: number;
+}
+
+export interface ChatTurnItem {
+	id: string;
+	role: "user" | "assistant";
+	text: string;
+	images?: PromptImageAttachment[];
+	thinking?: string;
+	tools?: ToolCallItem[];
+	isStreaming?: boolean;
+	timestamp?: number;
+}
+
+export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report";
+
+export interface OpsNode {
+	id: string;
+	workspace_id: string;
+	node_type: OpsNodeType;
+	subtype: string;
+	label: string;
+	status: string;
+	severity: string | null;
+	priority: string | null;
+	summary: string;
+	body_md: string;
+	meta_json: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface OpsEdge {
+	id: string;
+	workspace_id: string;
+	source_id: string;
+	target_id: string;
+	relation: string;
+	label: string;
+	created_at: number;
+}
+
+export interface OpsScopeConfig {
+	enabled: boolean;
+	strictMode: boolean;
+	allowedDomains: string[];
+	allowedIPs: string[];
+	blockedTargets: string[];
+	ignoredHostTokens: string[];
+	seedTargets: string[];
+	notes: string;
+}
+
+export interface OpsGraphStats {
+	assetsTotal: number;
+	assetsCovered: number;
+	intentsOpen: number;
+	stepsTotal: number;
+	findingsConfirmed: number;
+	findingsHypothesis: number;
+	reportsTotal: number;
+}
+
+export interface OpsGraphSnapshot {
+	scope: OpsScopeConfig;
+	nodes: OpsNode[];
+	edges: OpsEdge[];
+	stats: OpsGraphStats;
+}
+
+export interface ToolpackProbeItem {
+	label: string;
+	available: boolean;
+	detail: string;
+}
+
+export interface ToolpackMcpSuggestion {
+	name: string;
+	transport: "http" | "stdio";
+	url?: string;
+	command?: string;
+	args?: string[];
+	headers?: Record<string, string>;
+	alreadyBound: boolean;
+}
+
+export interface ToolpackView {
+	id: string;
+	name: string;
+	description: string;
+	category: "codec" | "miniprogram" | "mobile" | "http";
+	enabled: boolean;
+	defaultEnabled: boolean;
+	config: Record<string, unknown>;
+	probes: ToolpackProbeItem[];
+	ready: boolean;
+	statusText: string;
+	tools: string[];
+	mcpBindSuggestion?: ToolpackMcpSuggestion;
+}
+
+export type ModelTier = "inherit" | "reasoning" | "fast";
+
+export interface RoleProfileDef {
+	id: string;
+	name: string;
+	shortLabel: string;
+	description: string;
+	defaultTier: ModelTier;
+	recommendedToolpacks: string[];
+}
+
+export interface ModelTierRouting {
+	reasoningModel: string;
+	fastModel: string;
+}

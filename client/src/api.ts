@@ -1,0 +1,404 @@
+import type {
+	ApprovalMode,
+	AuditLog,
+	BrowserState,
+	Checkpoint,
+	DeferredTask,
+	KbPreset,
+	KbSearchHit,
+	KbSource,
+	McpPreset,
+	McpServerState,
+	MemoryItem,
+	ModelInfo,
+	ModelTierRouting,
+	OpsGraphSnapshot,
+	OpsNodeType,
+	OpsScopeConfig,
+	ProviderSummary,
+	RoleProfileDef,
+	Session,
+	SkillBundle,
+	SkillInfo,
+	SkillSource,
+	SubagentRun,
+	ToolpackView,
+	WorkflowRun,
+	Workspace,
+	WorkspaceFileEntry,
+} from "./types";
+
+async function req<T>(url: string, init?: RequestInit): Promise<T> {
+	const res = await fetch(url, {
+		...init,
+		headers: {
+			"Content-Type": "application/json",
+			...(init?.headers || {}),
+		},
+	});
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok) {
+		throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
+	}
+	return data as T;
+}
+
+export const api = {
+	listModels: () => req<{ models: ModelInfo[] }>("/api/models"),
+	listProviders: () => req<{ providers: ProviderSummary[] }>("/api/providers"),
+	saveProvider: (
+		id: string,
+		payload: { displayName?: string; baseUrl: string; api: string; apiKey?: string; isCustom?: boolean },
+	) =>
+		req<{ providers: ProviderSummary[]; models: ModelInfo[] }>(`/api/providers/${encodeURIComponent(id)}`, {
+			method: "PUT",
+			body: JSON.stringify(payload),
+		}),
+	deleteProvider: (id: string) =>
+		req<{ providers: ProviderSummary[]; models: ModelInfo[] }>(`/api/providers/${encodeURIComponent(id)}`, {
+			method: "DELETE",
+		}),
+	addProviderModel: (
+		providerId: string,
+		payload: { modelId: string; displayName?: string; reasoning?: boolean; contextWindow?: number; enabled?: boolean },
+	) =>
+		req<{ providers: ProviderSummary[]; models: ModelInfo[] }>(
+			`/api/providers/${encodeURIComponent(providerId)}/models`,
+			{ method: "POST", body: JSON.stringify(payload) },
+		),
+	toggleModel: (provider: string, modelId: string, enabled: boolean) =>
+		req<{ providers: ProviderSummary[]; models: ModelInfo[] }>("/api/models/toggle", {
+			method: "PATCH",
+			body: JSON.stringify({ provider, modelId, enabled }),
+		}),
+	deleteProviderModel: (providerId: string, modelId: string) =>
+		req<{ providers: ProviderSummary[]; models: ModelInfo[] }>(
+			`/api/providers/${encodeURIComponent(providerId)}/models/${encodeURIComponent(modelId)}`,
+			{ method: "DELETE" },
+		),
+	listWorkspaces: () => req<{ workspaces: Workspace[] }>("/api/workspaces"),
+	createWorkspace: (payload: {
+		name: string;
+		description?: string;
+		target_source_dir?: string;
+		approval_mode?: ApprovalMode;
+		default_provider?: string | null;
+		default_model?: string | null;
+	}) =>
+		req<{ workspace: Workspace; initialSession: Session }>("/api/workspaces", {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	updateWorkspace: (id: string, patch: Partial<Workspace>) =>
+		req<{ workspace: Workspace }>(`/api/workspaces/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			body: JSON.stringify(patch),
+		}),
+	deleteWorkspace: (id: string) =>
+		req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+	listWorkspaceFiles: (id: string, dir = "") =>
+		req<{ files: WorkspaceFileEntry[] }>(
+			`/api/workspaces/${encodeURIComponent(id)}/files?dir=${encodeURIComponent(dir)}`,
+		),
+	readWorkspaceFile: (id: string, filePath: string) =>
+		req<{ path: string; content: string }>(
+			`/api/workspaces/${encodeURIComponent(id)}/file?path=${encodeURIComponent(filePath)}`,
+		),
+	writeWorkspaceFile: (id: string, filePath: string, content: string) =>
+		req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(id)}/file`, {
+			method: "PUT",
+			body: JSON.stringify({ path: filePath, content }),
+		}),
+
+	listTargetSourceFiles: (id: string, dir = "") =>
+		req<{ root: string; files: WorkspaceFileEntry[] }>(
+			`/api/workspaces/${encodeURIComponent(id)}/source/files?dir=${encodeURIComponent(dir)}`,
+		),
+	readTargetSourceFile: (id: string, filePath: string, startLine = 1, endLine = 400) =>
+		req<{ path: string; content: string; totalLines: number }>(
+			`/api/workspaces/${encodeURIComponent(id)}/source/file?path=${encodeURIComponent(filePath)}&startLine=${startLine}&endLine=${endLine}`,
+		),
+	searchTargetSource: (id: string, query: string, limit = 40) =>
+		req<{ hits: Array<{ path: string; line: number; text: string }> }>(
+			`/api/workspaces/${encodeURIComponent(id)}/source/search`,
+			{ method: "POST", body: JSON.stringify({ query, limit }) },
+		),
+
+	listSkills: (wsId: string) =>
+		req<{ skills: SkillInfo[]; bundles: SkillBundle[]; sources: SkillSource[] }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/skills`,
+		),
+	toggleSkill: (wsId: string, skillName: string, enabled: boolean) =>
+		req<{ skills: SkillInfo[]; bundles: SkillBundle[]; sources: SkillSource[] }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/skills/toggle`,
+			{ method: "PATCH", body: JSON.stringify({ skillName, enabled }) },
+		),
+	toggleSkillBundle: (wsId: string, bundleId: string, enabled: boolean) =>
+		req<{ skills: SkillInfo[]; bundles: SkillBundle[]; sources: SkillSource[] }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/skills/bundle-toggle`,
+			{ method: "PATCH", body: JSON.stringify({ bundleId, enabled }) },
+		),
+	importSkillPath: (payload: {
+		workspaceId?: string;
+		rootPath: string;
+		bundleName?: string;
+		mode?: "reference" | "copy";
+		defaultEnabled?: boolean;
+	}) =>
+		req<{ source: SkillSource; count: number }>("/api/skills/import-path", {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	importSkillArchive: (payload: {
+		workspaceId?: string;
+		filename: string;
+		base64Data: string;
+		bundleName?: string;
+		defaultEnabled?: boolean;
+	}) =>
+		req<{ source: SkillSource; count: number }>("/api/skills/import-archive", {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	deleteSkillSource: (sourceId: string) =>
+		req<{ ok: boolean }>(`/api/skills/sources/${encodeURIComponent(sourceId)}`, { method: "DELETE" }),
+	listAuditLogs: (wsId: string, limit = 100) =>
+		req<{ logs: AuditLog[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/audit?limit=${limit}`),
+
+	listCheckpoints: (wsId: string) =>
+		req<{ checkpoints: Checkpoint[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/checkpoints`),
+	rollbackCheckpoint: (chkId: string) =>
+		req<{ ok: boolean; filePath: string }>(`/api/checkpoints/${encodeURIComponent(chkId)}/rollback`, {
+			method: "POST",
+		}),
+
+	listMemory: (wsId: string) =>
+		req<{ items: MemoryItem[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/memory`),
+	addMemory: (wsId: string, payload: { kind: "pinned" | "fact"; category: string; content: string }) =>
+		req<{ item: MemoryItem }>(`/api/workspaces/${encodeURIComponent(wsId)}/memory`, {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	deleteMemory: (id: string) =>
+		req<{ ok: boolean }>(`/api/memory/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+	listMcpServers: (wsId: string) =>
+		req<{ servers: McpServerState[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/mcp`),
+	addMcpServer: (
+		wsId: string,
+		payload: {
+			name: string;
+			transport: "stdio" | "http";
+			command?: string;
+			args?: string[];
+			url?: string;
+			headers?: Record<string, string>;
+		},
+	) =>
+		req<{ server: McpServerState }>(`/api/workspaces/${encodeURIComponent(wsId)}/mcp`, {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	toggleMcpServer: (id: string, enabled: boolean) =>
+		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			body: JSON.stringify({ enabled }),
+		}),
+	setMcpDisabledTools: (id: string, disabledTools: string[]) =>
+		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			body: JSON.stringify({ disabled_tools: disabledTools }),
+		}),
+	reconnectMcpServer: (id: string) =>
+		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}/reconnect`, { method: "POST" }),
+	listMcpPresets: () => req<{ presets: McpPreset[] }>("/api/mcp/presets"),
+	importMcpJson: (wsId: string, json: string) =>
+		req<{ added: McpServerState[]; servers: McpServerState[] }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/mcp/import-json`,
+			{ method: "POST", body: JSON.stringify({ json }) },
+		),
+	deleteMcpServer: (id: string) =>
+		req<{ ok: boolean }>(`/api/mcp/${encodeURIComponent(id)}`, { method: "DELETE" }),
+
+	listKbPresets: () => req<{ presets: KbPreset[] }>("/api/kb/presets"),
+	listKbSources: (wsId: string) => req<{ sources: KbSource[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/kb`),
+	mountKbSource: (wsId: string, payload: { name: string; rootPath: string; kind?: string; enabled?: boolean }) =>
+		req<{ source: KbSource }>(`/api/workspaces/${encodeURIComponent(wsId)}/kb`, {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	toggleKbSource: (kbId: string, enabled: boolean) =>
+		req<{ source: KbSource }>(`/api/kb/${encodeURIComponent(kbId)}`, {
+			method: "PATCH",
+			body: JSON.stringify({ enabled }),
+		}),
+	deleteKbSource: (kbId: string) =>
+		req<{ ok: boolean }>(`/api/kb/${encodeURIComponent(kbId)}`, { method: "DELETE" }),
+	searchKb: (wsId: string, query: string, sourceId?: string) =>
+		req<{ hits: KbSearchHit[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/kb/search`, {
+			method: "POST",
+			body: JSON.stringify({ query, sourceId }),
+		}),
+	readKbFile: (kbId: string, relPath: string, startLine = 1, endLine = 160) =>
+		req<{ sourceName: string; relPath: string; content: string; totalLines: number }>(
+			`/api/kb/${encodeURIComponent(kbId)}/file?path=${encodeURIComponent(relPath)}&startLine=${startLine}&endLine=${endLine}`,
+		),
+
+	listWorkflows: (wsId: string) =>
+		req<{ runs: WorkflowRun[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/workflows`),
+	runWorkflow: (wsId: string, payload: { sessionId?: string | null; name: string; input?: string; steps: unknown[] }) =>
+		req<{ run: WorkflowRun }>(`/api/workspaces/${encodeURIComponent(wsId)}/workflows/run`, {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	abortWorkflow: (runId: string) =>
+		req<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(runId)}/abort`, { method: "POST" }),
+
+	browserState: (wsId: string) =>
+		req<{ state: BrowserState }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/state`),
+	browserNavigate: (wsId: string, url: string) =>
+		req<{ state: BrowserState }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/navigate`, {
+			method: "POST",
+			body: JSON.stringify({ url }),
+		}),
+	browserReload: (wsId: string) =>
+		req<{ state: BrowserState }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/reload`, { method: "POST" }),
+	browserBack: (wsId: string) =>
+		req<{ state: BrowserState }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/back`, { method: "POST" }),
+	browserClick: (wsId: string, x: number, y: number) =>
+		req<{ state: BrowserState }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/click`, {
+			method: "POST",
+			body: JSON.stringify({ x, y }),
+		}),
+	browserType: (wsId: string, text: string, pressEnter = false) =>
+		req<{ state: BrowserState }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/type`, {
+			method: "POST",
+			body: JSON.stringify({ text, pressEnter }),
+		}),
+	browserScroll: (wsId: string, deltaY: number) =>
+		req<{ state: BrowserState }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/scroll`, {
+			method: "POST",
+			body: JSON.stringify({ deltaY }),
+		}),
+	browserClose: (wsId: string) =>
+		req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/close`, { method: "POST" }),
+
+	listSessions: (wsId: string) =>
+		req<{ sessions: Session[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/sessions`),
+	createSession: (wsId: string, title?: string) =>
+		req<{ session: Session }>(`/api/workspaces/${encodeURIComponent(wsId)}/sessions`, {
+			method: "POST",
+			body: JSON.stringify({ title }),
+		}),
+	forkSession: (sessionId: string, title?: string) =>
+		req<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
+			method: "POST",
+			body: JSON.stringify({ title }),
+		}),
+	renameSession: (sessionId: string, title: string) =>
+		req<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+			method: "PATCH",
+			body: JSON.stringify({ title }),
+		}),
+	deleteSession: (sessionId: string) =>
+		req<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
+
+	listSubagents: (sessionId: string) =>
+		req<{ runs: SubagentRun[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/subagents`),
+	listDeferredTasks: (sessionId: string) =>
+		req<{ tasks: DeferredTask[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/deferred`),
+	abortSubagent: (runId: string) =>
+		req<{ ok: boolean }>(`/api/subagents/${encodeURIComponent(runId)}/abort`, { method: "POST" }),
+
+	resolveApproval: (approvalId: string, approved: boolean) =>
+		req<{ ok: boolean }>(`/api/approvals/${encodeURIComponent(approvalId)}`, {
+			method: "POST",
+			body: JSON.stringify({ approved }),
+		}),
+
+	getOpsGraph: (wsId: string) =>
+		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph`),
+	saveOpsScope: (wsId: string, scope: Partial<OpsScopeConfig>) =>
+		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/scope`, {
+			method: "PUT",
+			body: JSON.stringify(scope),
+		}),
+	upsertOpsNode: (
+		wsId: string,
+		payload: {
+			id?: string;
+			node_type: OpsNodeType;
+			subtype?: string;
+			label: string;
+			status?: string;
+			severity?: string | null;
+			priority?: string | null;
+			summary?: string;
+			body_md?: string;
+			parentId?: string;
+			relation?: string;
+			edgeLabel?: string;
+		},
+	) =>
+		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/nodes`, {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	updateOpsNode: (
+		wsId: string,
+		nodeId: string,
+		patch: {
+			label?: string;
+			subtype?: string;
+			status?: string;
+			severity?: string | null;
+			priority?: string | null;
+			summary?: string;
+			body_md?: string;
+		},
+	) =>
+		req<{ graph: OpsGraphSnapshot }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/nodes/${encodeURIComponent(nodeId)}`,
+			{
+				method: "PATCH",
+				body: JSON.stringify(patch),
+			},
+		),
+	deleteOpsNode: (wsId: string, nodeId: string) =>
+		req<{ graph: OpsGraphSnapshot }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/nodes/${encodeURIComponent(nodeId)}`,
+			{ method: "DELETE" },
+		),
+	createOpsEdge: (wsId: string, payload: { sourceId: string; targetId: string; relation?: string; label?: string }) =>
+		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/edges`, {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	exportOpsReport: (wsId: string, format: "markdown" | "html" | "sarif") =>
+		req<{ format: string; filename: string; content: string }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/export?format=${format}`,
+		),
+
+	listToolpacks: (wsId: string) =>
+		req<{ toolpacks: ToolpackView[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/toolpacks`),
+	updateToolpack: (
+		wsId: string,
+		packId: string,
+		patch: { enabled?: boolean; config?: Record<string, unknown> },
+	) =>
+		req<{ toolpack: ToolpackView; toolpacks: ToolpackView[] }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/toolpacks/${encodeURIComponent(packId)}`,
+			{
+				method: "PATCH",
+				body: JSON.stringify(patch),
+			},
+		),
+	listRoleProfiles: () =>
+		req<{ profiles: RoleProfileDef[]; modelRouting: ModelTierRouting }>("/api/role-profiles"),
+	saveModelRouting: (routing: ModelTierRouting) =>
+		req<{ modelRouting: ModelTierRouting }>("/api/model-routing", {
+			method: "PUT",
+			body: JSON.stringify(routing),
+		}),
+};

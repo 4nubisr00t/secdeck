@@ -1,0 +1,657 @@
+import { create } from "zustand";
+import { api } from "../api";
+import type {
+	ApprovalRequest,
+	AuditLog,
+	BrowserState,
+	ChatTurnItem,
+	Checkpoint,
+	ContextUsageInfo,
+	DeferredTask,
+	KbPreset,
+	KbSource,
+	McpPreset,
+	McpServerState,
+	MemoryItem,
+	ModelInfo,
+	ModelTierRouting,
+	OpsGraphSnapshot,
+	PromptImageAttachment,
+	ProviderSummary,
+	RoleProfileDef,
+	Session,
+	SessionUsageStats,
+	SkillBundle,
+	SkillInfo,
+	SkillSource,
+	SubagentRun,
+	ThinkingLevel,
+	TodoItem,
+	ToolpackView,
+	WorkflowRun,
+	Workspace,
+	WorkspaceFileEntry,
+} from "../types";
+import { applyStreamEventToTurns, messagesToTurns } from "./chat-helpers";
+
+export type PreviewTab = "browser" | "terminal" | "editor";
+export type OpsViewMode = "all" | "recon" | "campaign" | "manage";
+export type RightWorkspaceTab = "files" | "checkpoints";
+export type FloatingPanelId = "activity" | "workflows" | "skills" | "mcp" | "kb" | "toolpacks" | null;
+export type SettingsTab = "workspace" | "providers" | "security" | "mcp" | "kb" | "browser" | "general";
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+export interface WorkbenchState {
+	// UI Slice (Hana 5-zone layout)
+	sidebarOpen: boolean;
+	sidebarWidth: number;
+	jianOpen: boolean;
+	jianWidth: number;
+	previewOpen: boolean;
+	previewWidth: number;
+	previewTab: PreviewTab;
+	opsOpen: boolean;
+	opsFullscreen: boolean;
+	opsWidth: number;
+	opsViewMode: OpsViewMode;
+	selectedOpsNodeId: string | null;
+	pendingComposerDraft: string | null;
+	rightWorkspaceTab: RightWorkspaceTab;
+	memoryDrawerOpen: boolean;
+	activePanel: FloatingPanelId;
+	settingsOpen: boolean;
+	settingsTab: SettingsTab;
+	browserCardCollapsed: boolean;
+	toast: string | null;
+
+	// Workspace Slice
+	workspaces: Workspace[];
+	activeWsId: string | null;
+	sessions: Session[];
+	activeSessionId: string | null;
+	models: ModelInfo[];
+	providers: ProviderSummary[];
+	files: WorkspaceFileEntry[];
+	targetSourceFiles: WorkspaceFileEntry[];
+	targetSourceDirPath: string;
+	selectedFilePath: string;
+	fileContent: string;
+	selectedFileReadOnly: boolean;
+	skills: SkillInfo[];
+	skillBundles: SkillBundle[];
+	skillSources: SkillSource[];
+	auditLogs: AuditLog[];
+	checkpoints: Checkpoint[];
+	memoryItems: MemoryItem[];
+	mcpServers: McpServerState[];
+	mcpPresets: McpPreset[];
+	kbSources: KbSource[];
+	kbPresets: KbPreset[];
+	workflows: WorkflowRun[];
+	browserState: BrowserState | null;
+	opsGraph: OpsGraphSnapshot | null;
+	toolpacks: ToolpackView[];
+	roleProfiles: RoleProfileDef[];
+	modelRouting: ModelTierRouting;
+
+	// Chat / Session Slice
+	wsConnected: boolean;
+	currentModel: { provider: string; id: string; name?: string } | null;
+	thinkingLevel: ThinkingLevel;
+	currentRoleProfile: string;
+	isStreaming: boolean;
+	streamingTurnId: string | null;
+	turns: ChatTurnItem[];
+	todos: TodoItem[];
+	contextUsage: ContextUsageInfo | null;
+	sessionStats: SessionUsageStats | null;
+	pendingApprovals: ApprovalRequest[];
+	subagents: SubagentRun[];
+	deferredTasks: DeferredTask[];
+
+	// UI Actions
+	toggleSidebar: () => void;
+	toggleJian: () => void;
+	togglePreview: () => void;
+	openPreview: (tab: PreviewTab) => void;
+	closePreview: () => void;
+	setSidebarWidth: (w: number) => void;
+	setJianWidth: (w: number) => void;
+	setPreviewWidth: (w: number) => void;
+	toggleOps: () => void;
+	openOps: (mode?: OpsViewMode) => void;
+	closeOps: () => void;
+	toggleOpsFullscreen: () => void;
+	setOpsWidth: (w: number) => void;
+	setOpsViewMode: (mode: OpsViewMode) => void;
+	setSelectedOpsNodeId: (nodeId: string | null) => void;
+	queueComposerDraft: (text: string) => void;
+	consumeComposerDraft: () => string | null;
+	setRightWorkspaceTab: (tab: RightWorkspaceTab) => void;
+	setMemoryDrawerOpen: (open: boolean) => void;
+	togglePanel: (panel: Exclude<FloatingPanelId, null>) => void;
+	closePanel: () => void;
+	openSettings: (tab?: SettingsTab) => void;
+	closeSettings: () => void;
+	setSettingsTab: (tab: SettingsTab) => void;
+	resetLayout: () => void;
+	setBrowserCardCollapsed: (collapsed: boolean) => void;
+	showToast: (msg: string) => void;
+
+	// Data Actions
+	initLoad: () => Promise<void>;
+	selectWorkspace: (wsId: string) => void;
+	loadWorkspaceResources: (wsId: string, fileToOpen?: string) => Promise<void>;
+	selectSession: (sessionId: string | null) => void;
+	setBrowserState: (state: BrowserState | null) => void;
+	setWsConnected: (connected: boolean) => void;
+	resetSessionRuntimeState: () => void;
+	handleWsMessage: (msg: Record<string, unknown>) => void;
+	appendUserTurn: (text: string, images?: PromptImageAttachment[]) => void;
+	setSelectedFile: (filePath: string, content: string, readOnly?: boolean) => void;
+	refreshTargetSourceFiles: (relDir?: string) => Promise<void>;
+	setWorkspaces: (fn: (prev: Workspace[]) => Workspace[]) => void;
+	setSessions: (fn: (prev: Session[]) => Session[]) => void;
+	setMemoryItems: (fn: (prev: MemoryItem[]) => MemoryItem[]) => void;
+	setMcpServers: (fn: (prev: McpServerState[]) => McpServerState[]) => void;
+	setProvidersAndModels: (providers: ProviderSummary[], models: ModelInfo[]) => void;
+	setSkillBundlePayload: (payload: { skills: SkillInfo[]; bundles: SkillBundle[]; sources: SkillSource[] }) => void;
+	setKbSources: (fn: (prev: KbSource[]) => KbSource[]) => void;
+	refreshSkills: () => Promise<void>;
+	setWorkflows: (fn: (prev: WorkflowRun[]) => WorkflowRun[]) => void;
+	setSubagents: (fn: (prev: SubagentRun[]) => SubagentRun[]) => void;
+	setAuditLogs: (logs: AuditLog[]) => void;
+	setOpsGraph: (graph: OpsGraphSnapshot | null) => void;
+	setToolpacks: (toolpacks: ToolpackView[]) => void;
+	refreshToolpacks: () => Promise<void>;
+	setModelRouting: (routing: ModelTierRouting) => void;
+	setCurrentRoleProfile: (profileId: string) => void;
+}
+
+export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
+	// UI defaults matching Hana layout
+	sidebarOpen: true,
+	sidebarWidth: 240,
+	jianOpen: true,
+	jianWidth: 292,
+	previewOpen: false,
+	previewWidth: 540,
+	previewTab: "browser",
+	opsOpen: false,
+	opsFullscreen: false,
+	opsWidth: 580,
+	opsViewMode: "all",
+	selectedOpsNodeId: null,
+	pendingComposerDraft: null,
+	rightWorkspaceTab: "files",
+	memoryDrawerOpen: false,
+	activePanel: null,
+	settingsOpen: false,
+	settingsTab: "workspace",
+	browserCardCollapsed: false,
+	toast: null,
+
+	// Workspace defaults
+	workspaces: [],
+	activeWsId: null,
+	sessions: [],
+	activeSessionId: null,
+	models: [],
+	providers: [],
+	files: [],
+	targetSourceFiles: [],
+	targetSourceDirPath: "",
+	selectedFilePath: "scope.json",
+	fileContent: "",
+	selectedFileReadOnly: false,
+	skills: [],
+	skillBundles: [],
+	skillSources: [],
+	auditLogs: [],
+	checkpoints: [],
+	memoryItems: [],
+	mcpServers: [],
+	mcpPresets: [],
+	kbSources: [],
+	kbPresets: [],
+	workflows: [],
+	browserState: null,
+	opsGraph: null,
+	toolpacks: [],
+	roleProfiles: [],
+	modelRouting: { reasoningModel: "", fastModel: "" },
+
+	// Chat defaults
+	wsConnected: false,
+	currentModel: null,
+	thinkingLevel: "medium",
+	currentRoleProfile: "general",
+	isStreaming: false,
+	streamingTurnId: null,
+	turns: [],
+	todos: [],
+	contextUsage: null,
+	sessionStats: null,
+	pendingApprovals: [],
+	subagents: [],
+	deferredTasks: [],
+
+	// UI Actions
+	toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+	toggleJian: () => set((s) => ({ jianOpen: !s.jianOpen })),
+	togglePreview: () =>
+		set((s) => ({
+			previewOpen: !s.previewOpen,
+			opsOpen: !s.previewOpen ? false : s.opsOpen,
+			opsFullscreen: !s.previewOpen ? false : s.opsFullscreen,
+		})),
+	openPreview: (tab) =>
+		set({
+			previewOpen: true,
+			previewTab: tab,
+			opsOpen: false,
+			opsFullscreen: false,
+			browserCardCollapsed: tab === "browser" ? false : get().browserCardCollapsed,
+		}),
+	closePreview: () => set({ previewOpen: false }),
+	setSidebarWidth: (w) => set({ sidebarWidth: w }),
+	setJianWidth: (w) => set({ jianWidth: w }),
+	setPreviewWidth: (w) => set({ previewWidth: w }),
+	toggleOps: () =>
+		set((s) => {
+			const nextOpen = !s.opsOpen;
+			return {
+				opsOpen: nextOpen,
+				opsFullscreen: nextOpen ? s.opsFullscreen : false,
+				previewOpen: nextOpen ? false : s.previewOpen,
+				jianOpen: nextOpen ? false : true,
+				activePanel: null,
+			};
+		}),
+	openOps: (mode) =>
+		set((s) => ({
+			opsOpen: true,
+			opsViewMode: mode ?? s.opsViewMode,
+			previewOpen: false,
+			jianOpen: false,
+			activePanel: null,
+		})),
+	closeOps: () => set({ opsOpen: false, opsFullscreen: false, jianOpen: true }),
+	toggleOpsFullscreen: () => set((s) => ({ opsFullscreen: !s.opsFullscreen })),
+	setOpsWidth: (w) => set({ opsWidth: w }),
+	setOpsViewMode: (mode) => set({ opsViewMode: mode }),
+	setSelectedOpsNodeId: (nodeId) => set({ selectedOpsNodeId: nodeId }),
+	queueComposerDraft: (text) => set({ pendingComposerDraft: text }),
+	consumeComposerDraft: () => {
+		const txt = get().pendingComposerDraft;
+		if (txt !== null) set({ pendingComposerDraft: null });
+		return txt;
+	},
+	setRightWorkspaceTab: (tab) => set({ rightWorkspaceTab: tab }),
+	setMemoryDrawerOpen: (open) => set({ memoryDrawerOpen: open }),
+	togglePanel: (panel) => set((s) => ({ activePanel: s.activePanel === panel ? null : panel })),
+	closePanel: () => set({ activePanel: null }),
+	openSettings: (tab) => set((s) => ({ activePanel: null, settingsOpen: true, settingsTab: tab ?? s.settingsTab })),
+	closeSettings: () => set({ settingsOpen: false }),
+	setSettingsTab: (tab) => set({ settingsTab: tab }),
+	resetLayout: () =>
+		set({
+			sidebarOpen: true,
+			sidebarWidth: 240,
+			jianOpen: true,
+			jianWidth: 292,
+			previewOpen: false,
+			previewWidth: 540,
+			opsOpen: false,
+			opsFullscreen: false,
+			opsWidth: 660,
+		}),
+	setBrowserCardCollapsed: (collapsed) => set({ browserCardCollapsed: collapsed }),
+	showToast: (msg) => {
+		if (toastTimer) clearTimeout(toastTimer);
+		set({ toast: msg });
+		toastTimer = setTimeout(() => {
+			set((s) => (s.toast === msg ? { toast: null } : s));
+		}, 3200);
+	},
+
+	// Data Actions
+	initLoad: async () => {
+		const [wsRes, mRes, pRes, mcpPreRes, kbPreRes, rpRes] = await Promise.all([
+			api.listWorkspaces(),
+			api.listModels(),
+			api.listProviders(),
+			api.listMcpPresets().catch(() => ({ presets: [] })),
+			api.listKbPresets().catch(() => ({ presets: [] })),
+			api.listRoleProfiles().catch(() => ({ profiles: [], modelRouting: { reasoningModel: "", fastModel: "" } })),
+		]);
+		const firstWsId = wsRes.workspaces[0]?.id || null;
+		set({
+			workspaces: wsRes.workspaces,
+			models: mRes.models,
+			providers: pRes.providers,
+			mcpPresets: mcpPreRes.presets,
+			kbPresets: kbPreRes.presets,
+			roleProfiles: rpRes.profiles,
+			modelRouting: rpRes.modelRouting,
+			activeWsId: firstWsId,
+		});
+		if (firstWsId) {
+			await get().loadWorkspaceResources(firstWsId);
+		}
+	},
+
+	selectWorkspace: (wsId) => {
+		set({ activeSessionId: null, activeWsId: wsId, browserState: null });
+		get().loadWorkspaceResources(wsId).catch((err) => {
+			get().showToast(`加载失败：${err instanceof Error ? err.message : String(err)}`);
+		});
+	},
+
+	loadWorkspaceResources: async (wsId, fileToOpen = "scope.json") => {
+		const [sesRes, filesRes, sourceRes, skillsRes, auditRes, chkRes, memRes, mcpRes, kbRes, wfRes, brRes, opsRes, tpRes] = await Promise.all([
+			api.listSessions(wsId),
+			api.listWorkspaceFiles(wsId),
+			api.listTargetSourceFiles(wsId).catch(() => ({ root: "", files: [] })),
+			api.listSkills(wsId),
+			api.listAuditLogs(wsId),
+			api.listCheckpoints(wsId),
+			api.listMemory(wsId),
+			api.listMcpServers(wsId),
+			api.listKbSources(wsId),
+			api.listWorkflows(wsId),
+			api.browserState(wsId).catch(() => ({ state: null })),
+			api.getOpsGraph(wsId).catch(() => ({ graph: null })),
+			api.listToolpacks(wsId).catch(() => ({ toolpacks: [] })),
+		]);
+
+		let fileContent = "";
+		let selectedPath = fileToOpen;
+		try {
+			const f = await api.readWorkspaceFile(wsId, fileToOpen);
+			selectedPath = f.path;
+			fileContent = f.content;
+		} catch {
+			fileContent = "";
+		}
+
+		set((s) => ({
+			sessions: sesRes.sessions,
+			files: filesRes.files,
+			targetSourceFiles: sourceRes.files,
+			targetSourceDirPath: "",
+			skills: skillsRes.skills,
+			skillBundles: skillsRes.bundles,
+			skillSources: skillsRes.sources,
+			auditLogs: auditRes.logs,
+			checkpoints: chkRes.checkpoints,
+			memoryItems: memRes.items,
+			mcpServers: mcpRes.servers,
+			kbSources: kbRes.sources,
+			workflows: wfRes.runs,
+			browserState: brRes.state,
+			opsGraph: opsRes.graph,
+			toolpacks: tpRes.toolpacks,
+			selectedOpsNodeId: null,
+			selectedFilePath: selectedPath,
+			fileContent,
+			selectedFileReadOnly: false,
+			activeSessionId:
+				s.activeSessionId && sesRes.sessions.some((ses) => ses.id === s.activeSessionId)
+					? s.activeSessionId
+					: sesRes.sessions[0]?.id || null,
+		}));
+	},
+
+	selectSession: (sessionId) => set({ activeSessionId: sessionId }),
+	setBrowserState: (state) => set({ browserState: state }),
+	setWsConnected: (connected) => set({ wsConnected: connected }),
+	resetSessionRuntimeState: () =>
+		set({
+			turns: [],
+			todos: [],
+			contextUsage: null,
+			sessionStats: null,
+			subagents: [],
+			deferredTasks: [],
+			pendingApprovals: [],
+			streamingTurnId: null,
+			isStreaming: false,
+		}),
+
+	handleWsMessage: (msg) => {
+		switch (msg.type) {
+			case "session_snapshot": {
+				const st = msg.state as {
+					isStreaming: boolean;
+					thinkingLevel: ThinkingLevel;
+					roleProfile?: string;
+					model: { provider: string; id: string; name?: string } | null;
+					messages: unknown[];
+					contextUsage?: ContextUsageInfo | null;
+					stats?: SessionUsageStats | null;
+					todos?: TodoItem[];
+				};
+				let turns = messagesToTurns(st.messages || []);
+				let streamingTurnId: string | null = null;
+				let isStreaming = Boolean(st.isStreaming);
+				const buffered = (msg.bufferedEvents as Array<Record<string, unknown>> | undefined) || [];
+				for (const b of buffered) {
+					const next = applyStreamEventToTurns(turns, b, streamingTurnId);
+					turns = next.turns;
+					streamingTurnId = next.streamingTurnId;
+					if (next.isStreaming !== undefined) isStreaming = next.isStreaming;
+				}
+				set({
+					isStreaming,
+					streamingTurnId,
+					thinkingLevel: st.thinkingLevel || "medium",
+					currentRoleProfile: st.roleProfile || "general",
+					currentModel: st.model || null,
+					turns,
+					todos: Array.isArray(st.todos) ? st.todos : [],
+					contextUsage: st.contextUsage ?? null,
+					sessionStats: st.stats ?? null,
+					pendingApprovals: (msg.pendingApprovals as ApprovalRequest[]) || [],
+					subagents: (msg.subagents as SubagentRun[]) || [],
+					deferredTasks: (msg.deferredTasks as DeferredTask[]) || [],
+				});
+				break;
+			}
+			case "agent_start":
+			case "message_update":
+			case "tool_execution_start":
+			case "tool_execution_update":
+			case "tool_execution_end": {
+				set((s) => {
+					const next = applyStreamEventToTurns(s.turns, msg, s.streamingTurnId);
+					return {
+						turns: next.turns,
+						streamingTurnId: next.streamingTurnId,
+						isStreaming: next.isStreaming !== undefined ? next.isStreaming : s.isStreaming,
+					};
+				});
+				break;
+			}
+			case "agent_end": {
+				set((s) => {
+					const next = applyStreamEventToTurns(s.turns, msg, s.streamingTurnId);
+					return {
+						turns: next.turns,
+						streamingTurnId: null,
+						isStreaming: false,
+					};
+				});
+				const wsId = get().activeWsId;
+				if (wsId) {
+					api.listSessions(wsId).then((r) => set({ sessions: r.sessions })).catch(() => {});
+				}
+				break;
+			}
+			case "approval_request": {
+				const apr = msg.approval as ApprovalRequest;
+				set((s) => ({ pendingApprovals: [...s.pendingApprovals, apr] }));
+				break;
+			}
+			case "approval_resolved": {
+				const id = String(msg.approvalId);
+				set((s) => ({ pendingApprovals: s.pendingApprovals.filter((a) => a.approvalId !== id) }));
+				break;
+			}
+			case "checkpoint_created": {
+				const chk = msg.checkpoint as Checkpoint | undefined;
+				if (chk) set((s) => ({ checkpoints: [chk, ...s.checkpoints].slice(0, 50) }));
+				break;
+			}
+			case "subagent_event": {
+				const run = msg.run as SubagentRun | undefined;
+				if (!run) break;
+				set((s) => {
+					const idx = s.subagents.findIndex((r) => r.id === run.id);
+					if (idx >= 0) {
+						const copy = [...s.subagents];
+						copy[idx] = run;
+						return { subagents: copy };
+					}
+					return { subagents: [run, ...s.subagents] };
+				});
+				break;
+			}
+			case "deferred_task_event": {
+				const task = msg.task as DeferredTask | undefined;
+				if (!task) break;
+				set((s) => {
+					const idx = s.deferredTasks.findIndex((t) => t.id === task.id);
+					if (idx >= 0) {
+						const copy = [...s.deferredTasks];
+						copy[idx] = task;
+						return { deferredTasks: copy };
+					}
+					return { deferredTasks: [task, ...s.deferredTasks] };
+				});
+				break;
+			}
+			case "workflow_event": {
+				const wf = msg.run as WorkflowRun | undefined;
+				if (!wf) break;
+				set((s) => {
+					const idx = s.workflows.findIndex((w) => w.id === wf.id);
+					if (idx >= 0) {
+						const copy = [...s.workflows];
+						copy[idx] = wf;
+						return { workflows: copy };
+					}
+					return { workflows: [wf, ...s.workflows] };
+				});
+				break;
+			}
+			case "audit_log": {
+				const log = msg.log as AuditLog | undefined;
+				if (log) set((s) => ({ auditLogs: [log, ...s.auditLogs].slice(0, 100) }));
+				break;
+			}
+			case "todo_updated": {
+				const todos = Array.isArray(msg.todos) ? (msg.todos as TodoItem[]) : [];
+				set({ todos });
+				break;
+			}
+			case "usage_updated": {
+				set({
+					contextUsage: (msg.contextUsage as ContextUsageInfo | null) ?? null,
+					sessionStats: (msg.stats as SessionUsageStats | null) ?? null,
+				});
+				break;
+			}
+			case "ops_graph_updated": {
+				if (msg.workspaceId === get().activeWsId && msg.graph) {
+					set({ opsGraph: msg.graph as OpsGraphSnapshot });
+				}
+				break;
+			}
+			case "model_changed": {
+				const m = msg.model as { provider: string; id: string; name?: string };
+				set({ currentModel: m });
+				get().showToast(`已切换模型：${m.provider}/${m.id}`);
+				break;
+			}
+			case "thinking_level_changed":
+				set({ thinkingLevel: msg.level as ThinkingLevel });
+				break;
+			case "role_profile_changed": {
+				const roleProfile = String(msg.roleProfile || "general");
+				const model = msg.model as { provider: string; id: string; name?: string } | null | undefined;
+				set((s) => ({
+					currentRoleProfile: roleProfile,
+					currentModel: model || s.currentModel,
+				}));
+				const rpName = get().roleProfiles.find((r) => r.id === roleProfile)?.name || roleProfile;
+				get().showToast(model ? `角色已切换：${rpName}（${model.provider}/${model.id}）` : `角色已切换：${rpName}`);
+				break;
+			}
+			case "compacted": {
+				if (msg.contextUsage !== undefined || msg.stats !== undefined) {
+					set({
+						contextUsage: (msg.contextUsage as ContextUsageInfo | null) ?? get().contextUsage,
+						sessionStats: (msg.stats as SessionUsageStats | null) ?? get().sessionStats,
+					});
+				}
+				get().showToast("上下文压缩完成");
+				break;
+			}
+			case "error":
+				set({ isStreaming: false });
+				get().showToast(`错误：${String(msg.message || "未知错误")}`);
+				break;
+		}
+	},
+
+	appendUserTurn: (text, images) =>
+		set((s) => ({
+			turns: [
+				...s.turns,
+				{
+					id: `u-${Date.now()}`,
+					role: "user",
+					text,
+					images: images && images.length > 0 ? images : undefined,
+					timestamp: Date.now(),
+				},
+			],
+		})),
+	setSelectedFile: (filePath, content, readOnly = false) =>
+		set({ selectedFilePath: filePath, fileContent: content, selectedFileReadOnly: readOnly }),
+	refreshTargetSourceFiles: async (relDir = "") => {
+		const wsId = get().activeWsId;
+		if (!wsId) return;
+		const res = await api.listTargetSourceFiles(wsId, relDir).catch(() => ({ root: "", files: [] }));
+		set({ targetSourceFiles: res.files, targetSourceDirPath: relDir });
+	},
+	setWorkspaces: (fn) => set((s) => ({ workspaces: fn(s.workspaces) })),
+	setSessions: (fn) => set((s) => ({ sessions: fn(s.sessions) })),
+	setMemoryItems: (fn) => set((s) => ({ memoryItems: fn(s.memoryItems) })),
+	setMcpServers: (fn) => set((s) => ({ mcpServers: fn(s.mcpServers) })),
+	setProvidersAndModels: (providers, models) => set({ providers, models }),
+	setSkillBundlePayload: (payload) =>
+		set({ skills: payload.skills, skillBundles: payload.bundles, skillSources: payload.sources }),
+	setKbSources: (fn) => set((s) => ({ kbSources: fn(s.kbSources) })),
+	refreshSkills: async () => {
+		const wsId = get().activeWsId;
+		if (!wsId) return;
+		const res = await api.listSkills(wsId);
+		set({ skills: res.skills, skillBundles: res.bundles, skillSources: res.sources });
+	},
+	setWorkflows: (fn) => set((s) => ({ workflows: fn(s.workflows) })),
+	setSubagents: (fn) => set((s) => ({ subagents: fn(s.subagents) })),
+	setAuditLogs: (logs) => set({ auditLogs: logs }),
+	setOpsGraph: (graph) => set({ opsGraph: graph }),
+	setToolpacks: (toolpacks) => set({ toolpacks }),
+	refreshToolpacks: async () => {
+		const wsId = get().activeWsId;
+		if (!wsId) return;
+		const res = await api.listToolpacks(wsId).catch(() => ({ toolpacks: [] }));
+		set({ toolpacks: res.toolpacks });
+	},
+	setModelRouting: (modelRouting) => set({ modelRouting }),
+	setCurrentRoleProfile: (currentRoleProfile) => set({ currentRoleProfile }),
+}));

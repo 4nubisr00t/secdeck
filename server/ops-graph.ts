@@ -1,0 +1,768 @@
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { type ExtensionFactory, type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
+import { Type } from "typebox";
+import {
+	type OpsEdgeRow,
+	type OpsNodeRow,
+	deleteOpsNodeRow,
+	getOpsNodeById,
+	getWorkspaceById,
+	listOpsEdgesByWorkspace,
+	listOpsNodesByWorkspace,
+	updateOpsNodeRow,
+	upsertOpsEdge,
+	upsertOpsNode,
+} from "./db.js";
+
+export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report";
+
+export interface OpsScopeConfig {
+	enabled: boolean;
+	strictMode: boolean;
+	allowedDomains: string[];
+	allowedIPs: string[];
+	blockedTargets: string[];
+	ignoredHostTokens: string[];
+	seedTargets: string[];
+	notes: string;
+}
+
+export interface OpsGraphStats {
+	assetsTotal: number;
+	assetsCovered: number;
+	intentsOpen: number;
+	stepsTotal: number;
+	findingsConfirmed: number;
+	findingsHypothesis: number;
+	reportsTotal: number;
+}
+
+export interface OpsGraphSnapshot {
+	scope: OpsScopeConfig;
+	nodes: OpsNodeRow[];
+	edges: OpsEdgeRow[];
+	stats: OpsGraphStats;
+}
+
+const DEFAULT_SCOPE: OpsScopeConfig = {
+	enabled: true,
+	strictMode: true,
+	allowedDomains: ["localhost", "*.local", "*.lab", "*.ctf", "*.internal"],
+	allowedIPs: ["127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
+	blockedTargets: ["169.254.169.254", "metadata.google.internal"],
+	ignoredHostTokens: ["kali-linux", "pentest-workspace", "pentest-skills"],
+	seedTargets: [],
+	notes: "",
+};
+
+function makeDeterministicId(prefix: string, workspaceId: string, key: string): string {
+	const hash = crypto.createHash("sha1").update(`${workspaceId}:${prefix}:${key.toLowerCase()}`).digest("hex").slice(0, 12);
+	return `${prefix}_${hash}`;
+}
+
+function normalizeStringList(raw: unknown, fallback: string[]): string[] {
+	if (!Array.isArray(raw)) return fallback;
+	return [...new Set(raw.map((x) => String(x).trim()).filter(Boolean))];
+}
+
+function escapeHtml(src: string): string {
+	return src
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;");
+}
+
+export class OpsGraphManager {
+	getScopeRootId(workspaceId: string): string {
+		return `scope_root_${workspaceId.slice(0, 8)}`;
+	}
+
+	getScopeConfig(workspaceId: string): OpsScopeConfig {
+		const ws = getWorkspaceById(workspaceId);
+		if (!ws) return { ...DEFAULT_SCOPE };
+		const scopeFile = path.join(ws.root_dir, "scope.json");
+		if (!fs.existsSync(scopeFile)) {
+			return { ...DEFAULT_SCOPE };
+		}
+		try {
+			const parsed = JSON.parse(fs.readFileSync(scopeFile, "utf8")) as Record<string, unknown>;
+			return {
+				enabled: parsed.enabled !== false,
+				strictMode: parsed.strictMode !== false,
+				allowedDomains: normalizeStringList(parsed.allowedDomains, DEFAULT_SCOPE.allowedDomains),
+				allowedIPs: normalizeStringList(parsed.allowedIPs, DEFAULT_SCOPE.allowedIPs),
+				blockedTargets: normalizeStringList(parsed.blockedTargets, DEFAULT_SCOPE.blockedTargets),
+				ignoredHostTokens: normalizeStringList(parsed.ignoredHostTokens, DEFAULT_SCOPE.ignoredHostTokens),
+				seedTargets: normalizeStringList(parsed.seedTargets, []),
+				notes: typeof parsed.notes === "string" ? parsed.notes : "",
+			};
+		} catch {
+			return { ...DEFAULT_SCOPE };
+		}
+	}
+
+	ensureScopeNodes(workspaceId: string): void {
+		const scope = this.getScopeConfig(workspaceId);
+		const rootId = this.getScopeRootId(workspaceId);
+		const ws = getWorkspaceById(workspaceId);
+		const summaryParts = [
+			`域名 ${scope.allowedDomains.length} 项`,
+			`网段/IP ${scope.allowedIPs.length} 项`,
+			`种子目标 ${scope.seedTargets.length} 项`,
+			scope.strictMode ? "严格越界拦截" : "宽松模式",
+		];
+		const bodyMd = [
+			`# 授权测试范围 (${ws?.name || workspaceId})`,
+			"",
+			`- **严格作用域校验**: ${scope.strictMode ? "开启" : "关闭"}`,
+			`- **允许域名**: ${scope.allowedDomains.join(", ") || "无"}`,
+			`- **允许 IP/CIDR**: ${scope.allowedIPs.join(", ") || "无"}`,
+			`- **黑名单排除**: ${scope.blockedTargets.join(", ") || "无"}`,
+			`- **起始种子目标**: ${scope.seedTargets.join(", ") || "暂未设定"}`,
+			scope.notes ? `\n## 备注\n${scope.notes}` : "",
+		].join("\n");
+
+		upsertOpsNode({
+			id: rootId,
+			workspace_id: workspaceId,
+			node_type: "scope",
+			subtype: scope.strictMode ? "strict" : "relaxed",
+			label: `授权范围 (${ws?.slug || "workspace"})`,
+			status: scope.enabled ? "covered" : "disabled",
+			summary: summaryParts.join(" | "),
+			body_md: bodyMd,
+			meta: {
+				allowedDomains: scope.allowedDomains,
+				allowedIPs: scope.allowedIPs,
+				seedTargets: scope.seedTargets,
+			},
+		});
+
+		for (const seed of scope.seedTargets) {
+			const seedId = makeDeterministicId("seed", workspaceId, seed);
+			const existing = getOpsNodeById(seedId);
+			upsertOpsNode({
+				id: seedId,
+				workspace_id: workspaceId,
+				node_type: "asset",
+				subtype: seed.startsWith("http") ? "webapp" : "host",
+				label: seed,
+				status: existing?.status || "unscanned",
+				summary: existing?.summary || "人工设定的起始种子资产",
+				body_md: existing?.body_md || `种子目标：\`${seed}\``,
+				meta: { seed: true, target: seed },
+			});
+			upsertOpsEdge({
+				workspace_id: workspaceId,
+				source_id: rootId,
+				target_id: seedId,
+				relation: "contains",
+				label: "种子目标",
+			});
+		}
+	}
+
+	syncAssetsJsonMirror(workspaceId: string): void {
+		const ws = getWorkspaceById(workspaceId);
+		if (!ws) return;
+		const assets = listOpsNodesByWorkspace(workspaceId).filter((n) => n.node_type === "asset");
+		const assetsPath = path.join(ws.root_dir, "state", "assets.json");
+		const payload = {
+			workspace: ws.slug,
+			updated_at: new Date().toISOString(),
+			subdomains: assets.filter((a) => a.subtype === "subdomain").map((a) => a.label),
+			hosts: assets.filter((a) => a.subtype === "host" || a.subtype === "ip").map((a) => a.label),
+			ports: assets.filter((a) => a.subtype === "port" || a.subtype === "service").map((a) => a.label),
+			endpoints: assets.filter((a) => a.subtype === "webapp" || a.subtype === "endpoint").map((a) => a.label),
+			technologies: assets.filter((a) => a.subtype === "tech").map((a) => a.label),
+			total: assets.length,
+		};
+		try {
+			fs.mkdirSync(path.dirname(assetsPath), { recursive: true });
+			fs.writeFileSync(assetsPath, JSON.stringify(payload, null, 2) + "\n", "utf8");
+		} catch {
+			/* ignore mirror write error */
+		}
+	}
+
+	saveScopeConfig(workspaceId: string, nextPatch: Partial<OpsScopeConfig>): OpsGraphSnapshot {
+		const ws = getWorkspaceById(workspaceId);
+		if (!ws) throw new Error(`Workspace not found: ${workspaceId}`);
+		const current = this.getScopeConfig(workspaceId);
+		const merged: OpsScopeConfig = {
+			enabled: nextPatch.enabled ?? current.enabled,
+			strictMode: nextPatch.strictMode ?? current.strictMode,
+			allowedDomains: nextPatch.allowedDomains ? normalizeStringList(nextPatch.allowedDomains, []) : current.allowedDomains,
+			allowedIPs: nextPatch.allowedIPs ? normalizeStringList(nextPatch.allowedIPs, []) : current.allowedIPs,
+			blockedTargets: nextPatch.blockedTargets ? normalizeStringList(nextPatch.blockedTargets, []) : current.blockedTargets,
+			ignoredHostTokens: nextPatch.ignoredHostTokens
+				? normalizeStringList(nextPatch.ignoredHostTokens, DEFAULT_SCOPE.ignoredHostTokens)
+				: current.ignoredHostTokens,
+			seedTargets: nextPatch.seedTargets ? normalizeStringList(nextPatch.seedTargets, []) : current.seedTargets,
+			notes: nextPatch.notes !== undefined ? String(nextPatch.notes) : current.notes,
+		};
+		fs.mkdirSync(ws.root_dir, { recursive: true });
+		fs.writeFileSync(path.join(ws.root_dir, "scope.json"), JSON.stringify(merged, null, 2) + "\n", "utf8");
+		this.ensureScopeNodes(workspaceId);
+		this.syncAssetsJsonMirror(workspaceId);
+		return this.getWorkspaceGraph(workspaceId);
+	}
+
+	getWorkspaceGraph(workspaceId: string): OpsGraphSnapshot {
+		this.ensureScopeNodes(workspaceId);
+		const scope = this.getScopeConfig(workspaceId);
+		const nodes = listOpsNodesByWorkspace(workspaceId);
+		const edges = listOpsEdgesByWorkspace(workspaceId);
+
+		const assets = nodes.filter((n) => n.node_type === "asset");
+		const intents = nodes.filter((n) => n.node_type === "intent");
+		const steps = nodes.filter((n) => n.node_type === "step");
+		const findings = nodes.filter((n) => n.node_type === "finding");
+		const reports = nodes.filter((n) => n.node_type === "report");
+
+		const stats: OpsGraphStats = {
+			assetsTotal: assets.length,
+			assetsCovered: assets.filter((a) => a.status === "covered").length,
+			intentsOpen: intents.filter((i) => i.status === "pending" || i.status === "in_progress").length,
+			stepsTotal: steps.length,
+			findingsConfirmed: findings.filter((f) => f.status === "verified_poc").length,
+			findingsHypothesis: findings.filter((f) => f.status === "hypothesis").length,
+			reportsTotal: reports.length,
+		};
+
+		return { scope, nodes, edges, stats };
+	}
+
+	upsertManualNode(
+		workspaceId: string,
+		input: {
+			id?: string;
+			node_type: OpsNodeType;
+			subtype?: string;
+			label: string;
+			status?: string;
+			severity?: string | null;
+			priority?: string | null;
+			summary?: string;
+			body_md?: string;
+			parentId?: string;
+			relation?: string;
+			edgeLabel?: string;
+		},
+	): OpsGraphSnapshot {
+		this.ensureScopeNodes(workspaceId);
+		const rootId = this.getScopeRootId(workspaceId);
+		const nodeId =
+			input.id ||
+			makeDeterministicId(input.node_type, workspaceId, `${input.subtype || "item"}:${input.label}`);
+		upsertOpsNode({
+			id: nodeId,
+			workspace_id: workspaceId,
+			node_type: input.node_type,
+			subtype: input.subtype || "",
+			label: input.label,
+			status: input.status || "pending",
+			severity: input.severity ?? null,
+			priority: input.priority ?? null,
+			summary: input.summary || "",
+			body_md: input.body_md || "",
+		});
+		const parentId = input.parentId || rootId;
+		if (parentId && parentId !== nodeId && getOpsNodeById(parentId)) {
+			upsertOpsEdge({
+				workspace_id: workspaceId,
+				source_id: parentId,
+				target_id: nodeId,
+				relation: input.relation || "links",
+				label: input.edgeLabel || "",
+			});
+		}
+		if (input.node_type === "asset") this.syncAssetsJsonMirror(workspaceId);
+		return this.getWorkspaceGraph(workspaceId);
+	}
+
+	updateManualNode(
+		workspaceId: string,
+		nodeId: string,
+		patch: {
+			label?: string;
+			subtype?: string;
+			status?: string;
+			severity?: string | null;
+			priority?: string | null;
+			summary?: string;
+			body_md?: string;
+		},
+	): OpsGraphSnapshot {
+		const existing = getOpsNodeById(nodeId);
+		if (!existing || existing.workspace_id !== workspaceId) {
+			throw new Error(`Node not found: ${nodeId}`);
+		}
+		updateOpsNodeRow(nodeId, patch);
+		if (existing.node_type === "asset") this.syncAssetsJsonMirror(workspaceId);
+		return this.getWorkspaceGraph(workspaceId);
+	}
+
+	deleteManualNode(workspaceId: string, nodeId: string): OpsGraphSnapshot {
+		const existing = getOpsNodeById(nodeId);
+		if (!existing || existing.workspace_id !== workspaceId) {
+			throw new Error(`Node not found: ${nodeId}`);
+		}
+		if (existing.node_type === "scope") {
+			throw new Error("不能删除授权范围根节点");
+		}
+		deleteOpsNodeRow(nodeId);
+		if (existing.node_type === "asset") this.syncAssetsJsonMirror(workspaceId);
+		return this.getWorkspaceGraph(workspaceId);
+	}
+
+	exportReport(workspaceId: string, format: "markdown" | "html" | "sarif"): {
+		format: string;
+		filename: string;
+		content: string;
+	} {
+		const ws = getWorkspaceById(workspaceId);
+		const slug = ws?.slug || "workspace";
+		const graph = this.getWorkspaceGraph(workspaceId);
+		const assets = graph.nodes.filter((n) => n.node_type === "asset");
+		const findings = graph.nodes.filter((n) => n.node_type === "finding");
+		const reports = graph.nodes.filter((n) => n.node_type === "report");
+		const steps = graph.nodes.filter((n) => n.node_type === "step");
+
+		const mdLines: string[] = [
+			`# 安全评估与作战图谱报告 - ${ws?.name || slug}`,
+			"",
+			`生成时间：${new Date().toISOString()}`,
+			"",
+			"## 一、授权测试范围 (Scope)",
+			`- 允许域名：${graph.scope.allowedDomains.join(", ") || "无"}`,
+			`- 允许 IP/CIDR：${graph.scope.allowedIPs.join(", ") || "无"}`,
+			`- 起始种子目标：${graph.scope.seedTargets.join(", ") || "无"}`,
+			`- 黑名单排除：${graph.scope.blockedTargets.join(", ") || "无"}`,
+			"",
+			"## 二、统计概览",
+			`- 资产总数：${graph.stats.assetsTotal}（已覆盖 ${graph.stats.assetsCovered}）`,
+			`- 待测攻击意图：${graph.stats.intentsOpen}`,
+			`- 推进步骤记录：${graph.stats.stepsTotal}`,
+			`- 已证实漏洞：${graph.stats.findingsConfirmed} | 疑似假设：${graph.stats.findingsHypothesis}`,
+			`- 阶段性报告节点：${graph.stats.reportsTotal}`,
+			"",
+			"## 三、漏洞清单与 PoC 证据",
+			...(findings.length === 0
+				? ["暂无漏洞记录。"]
+				: findings.flatMap((f, idx) => [
+						`### ${idx + 1}. [${(f.severity || "info").toUpperCase()}] ${f.label} (${f.status})`,
+						f.summary ? `- 摘要：${f.summary}` : "",
+						f.body_md ? `\n${f.body_md}` : "",
+						"",
+				  ])),
+			"## 四、阶段性报告",
+			...(reports.length === 0
+				? ["暂无阶段性报告节点。"]
+				: reports.flatMap((r) => [`### ${r.label}`, r.summary ? `> ${r.summary}` : "", r.body_md || "", ""])),
+			"## 五、发现资产列表",
+			...(assets.length === 0
+				? ["暂无资产记录。"]
+				: assets.map((a) => `- [${a.subtype || "asset"}] \`${a.label}\` (${a.status})${a.summary ? ` - ${a.summary}` : ""}`)),
+			"",
+			"## 六、推进步骤日志",
+			...(steps.length === 0
+				? ["暂无推进步骤记录。"]
+				: steps.map((s) => `- [${s.status}] ${s.label}${s.summary ? ` — ${s.summary}` : ""}`)),
+		];
+
+		const markdown = mdLines.filter((line) => line !== undefined).join("\n");
+
+		if (format === "html") {
+			const html = `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>作战图谱报告 - ${escapeHtml(ws?.name || slug)}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f141c; color: #e5ecf5; max-width: 980px; margin: 32px auto; padding: 0 20px; line-height: 1.65; }
+  h1, h2, h3 { color: #93c5fd; }
+  pre { background: #18202c; padding: 14px; border-radius: 8px; overflow-x: auto; border: 1px solid #283548; white-space: pre-wrap; }
+  .card { background: #161d27; border: 1px solid #283548; border-radius: 10px; padding: 14px 18px; margin-bottom: 14px; }
+</style>
+</head>
+<body>
+  <div class="card"><pre>${escapeHtml(markdown)}</pre></div>
+</body>
+</html>`;
+			return { format: "html", filename: `${slug}-ops-report.html`, content: html };
+		}
+
+		if (format === "sarif") {
+			const levelMap: Record<string, "error" | "warning" | "note"> = {
+				critical: "error",
+				high: "error",
+				medium: "warning",
+				low: "note",
+				info: "note",
+			};
+			const sarif = {
+				$schema: "https://json.schemastore.org/sarif-2.1.0.json",
+				version: "2.1.0",
+				runs: [
+					{
+						tool: {
+							driver: {
+								name: "Agent Workbench OpsGraph",
+								version: "0.1.0",
+								informationUri: "https://localhost",
+							},
+						},
+						results: findings.map((f) => ({
+							ruleId: f.subtype || f.id,
+							level: levelMap[String(f.severity || "info").toLowerCase()] || "note",
+							message: {
+								text: `${f.label}${f.summary ? ` - ${f.summary}` : ""}`,
+							},
+							properties: {
+								status: f.status,
+								severity: f.severity || "info",
+								bodyMarkdown: f.body_md,
+							},
+						})),
+					},
+				],
+			};
+			return {
+				format: "sarif",
+				filename: `${slug}-findings.sarif.json`,
+				content: JSON.stringify(sarif, null, 2),
+			};
+		}
+
+		return { format: "markdown", filename: `${slug}-ops-report.md`, content: markdown };
+	}
+
+	createTools(workspaceId: string, broadcast: (event: unknown) => void): ToolDefinition[] {
+		const self = this;
+		const emitGraph = () => {
+			const graph = self.getWorkspaceGraph(workspaceId);
+			broadcast({ type: "ops_graph_updated", workspaceId, graph });
+			return graph;
+		};
+
+		const opsScopeGet = defineTool({
+			name: "ops_scope_get",
+			label: "读取授权范围与种子目标",
+			description: "Read the operator-defined authorized Scope (domains, IPs/CIDRs, blocked targets, seed targets) and current graph stats.",
+			parameters: Type.Object({}),
+			async execute() {
+				const graph = self.getWorkspaceGraph(workspaceId);
+				return {
+					content: [{ type: "text" as const, text: JSON.stringify({ scope: graph.scope, stats: graph.stats }, null, 2) }],
+					details: { scope: graph.scope, stats: graph.stats },
+				};
+			},
+		});
+
+		const opsAssetUpsert = defineTool({
+			name: "ops_asset_upsert",
+			label: "录入/更新资产图谱节点",
+			description:
+				"Add or update discovered target assets (host, subdomain, ip, port, service, webapp, endpoint, tech, credential) in the Ops Graph.",
+			parameters: Type.Object({
+				assets: Type.Array(
+					Type.Object({
+						id: Type.Optional(Type.String({ description: "Optional existing asset node ID" })),
+						label: Type.String({ description: "Display identifier, e.g. 10.10.0.12:8080 or /api/v1/orders" }),
+						subtype: Type.String({
+							description: "Asset category: host | subdomain | ip | port | service | webapp | endpoint | tech | credential",
+						}),
+						status: Type.Optional(
+							Type.String({ description: "unscanned | scanning | covered | out_of_scope" }),
+						),
+						parentId: Type.Optional(Type.String({ description: "Parent asset or scope node ID" })),
+						summary: Type.Optional(Type.String({ description: "Concise status / banner summary" })),
+						detailsMd: Type.Optional(Type.String({ description: "Markdown details (headers, versions, parameters)" })),
+					}),
+					{ description: "List of assets to upsert" },
+				),
+			}),
+			async execute(_id, params) {
+				self.ensureScopeNodes(workspaceId);
+				const rootId = self.getScopeRootId(workspaceId);
+				const createdIds: string[] = [];
+				for (const item of params.assets || []) {
+					const nodeId =
+						item.id?.trim() || makeDeterministicId("asset", workspaceId, `${item.subtype}:${item.label}`);
+					upsertOpsNode({
+						id: nodeId,
+						workspace_id: workspaceId,
+						node_type: "asset",
+						subtype: item.subtype || "host",
+						label: item.label,
+						status: item.status || "scanning",
+						summary: item.summary || "",
+						body_md: item.detailsMd || "",
+					});
+					const parent = item.parentId?.trim() || rootId;
+					if (parent !== nodeId && getOpsNodeById(parent)) {
+						upsertOpsEdge({
+							workspace_id: workspaceId,
+							source_id: parent,
+							target_id: nodeId,
+							relation: "discovers",
+							label: item.subtype || "资产",
+						});
+					}
+					createdIds.push(nodeId);
+				}
+				self.syncAssetsJsonMirror(workspaceId);
+				const graph = emitGraph();
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text: `已更新 ${createdIds.length} 个资产节点 (${createdIds.join(", ")})，当前总资产数 ${graph.stats.assetsTotal}。`,
+						},
+					],
+					details: { nodeIds: createdIds },
+				};
+			},
+		});
+
+		const opsIntentManage = defineTool({
+			name: "ops_intent_manage",
+			label: "记录待测攻击意图",
+			description: "Create or update a prioritized attack hypothesis / intent in the Ops Graph queue.",
+			parameters: Type.Object({
+				id: Type.Optional(Type.String()),
+				label: Type.String({ description: "Attack hypothesis title, e.g. 水平越权 IDOR 检测" }),
+				priority: Type.Optional(Type.String({ description: "P0 | P1 | P2 | P3" })),
+				status: Type.Optional(Type.String({ description: "pending | in_progress | completed | dropped" })),
+				targetAssetId: Type.Optional(Type.String({ description: "Target asset node ID" })),
+				summary: Type.Optional(Type.String()),
+				bodyMd: Type.Optional(Type.String()),
+			}),
+			async execute(_id, params) {
+				self.ensureScopeNodes(workspaceId);
+				const rootId = self.getScopeRootId(workspaceId);
+				const nodeId = params.id?.trim() || makeDeterministicId("intent", workspaceId, params.label);
+				upsertOpsNode({
+					id: nodeId,
+					workspace_id: workspaceId,
+					node_type: "intent",
+					subtype: "hypothesis",
+					label: params.label,
+					priority: params.priority || "P1",
+					status: params.status || "pending",
+					summary: params.summary || "",
+					body_md: params.bodyMd || "",
+				});
+				const parent = params.targetAssetId?.trim() || rootId;
+				if (parent !== nodeId && getOpsNodeById(parent)) {
+					upsertOpsEdge({
+						workspace_id: workspaceId,
+						source_id: parent,
+						target_id: nodeId,
+						relation: "targets",
+						label: params.priority || "待测",
+					});
+				}
+				emitGraph();
+				return {
+					content: [{ type: "text" as const, text: `已更新攻击意图 [${nodeId}] ${params.label} (${params.status || "pending"})。` }],
+					details: { nodeId },
+				};
+			},
+		});
+
+		const opsStepLog = defineTool({
+			name: "ops_step_log",
+			label: "记录推进步骤与死胡同",
+			description:
+				"Log an exploration or exploitation step (signal / dead_end / confirmed) in the Ops Graph to track progress and avoid repeating dead ends.",
+			parameters: Type.Object({
+				id: Type.Optional(Type.String()),
+				label: Type.String({ description: "Short action description" }),
+				toolName: Type.Optional(Type.String({ description: "Tool or technique used" })),
+				status: Type.String({ description: "in_progress | signal | dead_end | confirmed" }),
+				parentId: Type.Optional(Type.String({ description: "Parent intent, asset, or step node ID" })),
+				summary: Type.Optional(Type.String()),
+				outputSnippet: Type.Optional(Type.String({ description: "Markdown/code evidence of what happened" })),
+			}),
+			async execute(_id, params) {
+				self.ensureScopeNodes(workspaceId);
+				const rootId = self.getScopeRootId(workspaceId);
+				const nodeId =
+					params.id?.trim() ||
+					`step_${Date.now().toString(36)}_${crypto.randomUUID().slice(0, 4)}`;
+				upsertOpsNode({
+					id: nodeId,
+					workspace_id: workspaceId,
+					node_type: "step",
+					subtype: params.toolName || "probe",
+					label: params.label,
+					status: params.status || "signal",
+					summary: params.summary || "",
+					body_md: params.outputSnippet || "",
+				});
+				const parent = params.parentId?.trim() || rootId;
+				if (parent !== nodeId && getOpsNodeById(parent)) {
+					upsertOpsEdge({
+						workspace_id: workspaceId,
+						source_id: parent,
+						target_id: nodeId,
+						relation: "executes",
+						label: params.toolName || "推进",
+					});
+				}
+				emitGraph();
+				return {
+					content: [{ type: "text" as const, text: `已记录推进步骤 [${nodeId}] ${params.label} -> ${params.status}。` }],
+					details: { nodeId },
+				};
+			},
+		});
+
+		const opsFindingUpsert = defineTool({
+			name: "ops_finding_upsert",
+			label: "登记漏洞与 PoC 证据",
+			description: "Record or verify a vulnerability finding in the Ops Graph with severity, status, PoC, and raw evidence.",
+			parameters: Type.Object({
+				id: Type.Optional(Type.String()),
+				title: Type.String({ description: "Vulnerability title" }),
+				severity: Type.String({ description: "critical | high | medium | low | info" }),
+				status: Type.String({ description: "hypothesis | verified_poc | false_positive" }),
+				cwe: Type.Optional(Type.String({ description: "CWE or vulnerability class e.g. CWE-639 / IDOR" })),
+				assetId: Type.Optional(Type.String({ description: "Affected asset node ID" })),
+				stepId: Type.Optional(Type.String({ description: "Confirming step node ID" })),
+				summary: Type.Optional(Type.String()),
+				pocMarkdown: Type.Optional(Type.String({ description: "Reproduction steps, HTTP request/response, or exploit script" })),
+			}),
+			async execute(_id, params) {
+				self.ensureScopeNodes(workspaceId);
+				const rootId = self.getScopeRootId(workspaceId);
+				const nodeId = params.id?.trim() || makeDeterministicId("finding", workspaceId, params.title);
+				upsertOpsNode({
+					id: nodeId,
+					workspace_id: workspaceId,
+					node_type: "finding",
+					subtype: params.cwe || "vuln",
+					label: params.title,
+					severity: params.severity,
+					status: params.status,
+					summary: params.summary || "",
+					body_md: params.pocMarkdown || "",
+				});
+				const sourceId = params.stepId?.trim() || params.assetId?.trim() || rootId;
+				if (sourceId !== nodeId && getOpsNodeById(sourceId)) {
+					upsertOpsEdge({
+						workspace_id: workspaceId,
+						source_id: sourceId,
+						target_id: nodeId,
+						relation: "proves",
+						label: params.status === "verified_poc" ? "已证实" : "发现",
+					});
+				}
+				if (params.assetId?.trim() && params.stepId?.trim() && getOpsNodeById(params.assetId.trim())) {
+					upsertOpsEdge({
+						workspace_id: workspaceId,
+						source_id: params.assetId.trim(),
+						target_id: nodeId,
+						relation: "affects",
+						label: params.severity,
+					});
+				}
+				emitGraph();
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text: `已写入漏洞节点 [${nodeId}] [${params.severity}] ${params.title} (${params.status})。`,
+						},
+					],
+					details: { nodeId },
+				};
+			},
+		});
+
+		const opsPhaseReport = defineTool({
+			name: "ops_phase_report",
+			label: "产出阶段性报告节点",
+			description:
+				"Publish a milestone phase report node directly into the Ops Graph (e.g. after Recon or Verification) so the operator can click and review progress.",
+			parameters: Type.Object({
+				id: Type.Optional(Type.String()),
+				phase: Type.String({ description: "Phase label, e.g. 阶段一：信息收集" }),
+				title: Type.String({ description: "Report node title" }),
+				summary: Type.String({ description: "1-2 sentence executive takeaway" }),
+				bodyMd: Type.String({ description: "Full Markdown phase report content" }),
+				linkedNodeIds: Type.Optional(
+					Type.Array(Type.String(), { description: "Asset, step, or finding node IDs summarized by this phase report" }),
+				),
+			}),
+			async execute(_id, params) {
+				self.ensureScopeNodes(workspaceId);
+				const rootId = self.getScopeRootId(workspaceId);
+				const nodeId = params.id?.trim() || makeDeterministicId("report", workspaceId, `${params.phase}:${params.title}`);
+				upsertOpsNode({
+					id: nodeId,
+					workspace_id: workspaceId,
+					node_type: "report",
+					subtype: params.phase || "阶段报告",
+					label: params.title,
+					status: "covered",
+					summary: params.summary,
+					body_md: params.bodyMd,
+				});
+				const parents = params.linkedNodeIds?.filter(Boolean) || [];
+				if (parents.length === 0) {
+					upsertOpsEdge({
+						workspace_id: workspaceId,
+						source_id: rootId,
+						target_id: nodeId,
+						relation: "summarizes",
+						label: params.phase || "阶段报告",
+					});
+				} else {
+					for (const p of parents) {
+						if (p !== nodeId && getOpsNodeById(p)) {
+							upsertOpsEdge({
+								workspace_id: workspaceId,
+								source_id: p,
+								target_id: nodeId,
+								relation: "summarizes",
+								label: params.phase || "阶段报告",
+							});
+						}
+					}
+				}
+				emitGraph();
+				return {
+					content: [{ type: "text" as const, text: `已生成阶段性报告节点 [${nodeId}] ${params.title}。` }],
+					details: { nodeId },
+				};
+			},
+		});
+
+		return [opsScopeGet, opsAssetUpsert, opsIntentManage, opsStepLog, opsFindingUpsert, opsPhaseReport];
+	}
+
+	createExtensionFactory(workspaceId: string): ExtensionFactory {
+		const self = this;
+		return (pi) => {
+			pi.on("before_agent_start", (event) => {
+				const scope = self.getScopeConfig(workspaceId);
+				const graph = self.getWorkspaceGraph(workspaceId);
+				const hint = [
+					"\n\n## 作战图谱与进度回填约束 (Ops Graph)",
+					`- 当前授权范围：域名 [${scope.allowedDomains.join(", ")}]，IP/CIDR [${scope.allowedIPs.join(", ")}]，种子目标 [${scope.seedTargets.join(", ") || "无"}]。`,
+					`- 当前图谱统计：资产 ${graph.stats.assetsTotal}（已覆盖 ${graph.stats.assetsCovered}），待测意图 ${graph.stats.intentsOpen}，已证实漏洞 ${graph.stats.findingsConfirmed}，阶段报告 ${graph.stats.reportsTotal}。`,
+					"- 在执行侦察、探测、验证和阶段总结时，务必主动调用 `ops_asset_upsert`、`ops_intent_manage`、`ops_step_log`、`ops_finding_upsert` 与 `ops_phase_report` 实时更新作战图谱与阶段性报告节点，方便人工实时查看进展。",
+				].join("\n");
+				return {
+					systemPrompt: `${event.systemPrompt}${hint}`,
+				};
+			});
+		};
+	}
+}

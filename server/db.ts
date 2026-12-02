@@ -1,0 +1,1435 @@
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { DB_PATH } from "./config.js";
+
+export type ApprovalMode = "supervised" | "auto";
+export type SubagentStatus = "running" | "completed" | "failed" | "aborted";
+export type AuditDecision = "allow" | "approved" | "denied" | "blocked";
+export type MemoryKind = "pinned" | "fact";
+export type DeferredTaskStatus = "running" | "resolved" | "failed" | "aborted";
+export type McpTransport = "stdio" | "http";
+export type WorkflowStatus = "running" | "completed" | "failed" | "aborted";
+
+export interface MemoryItemRow {
+	id: string;
+	workspace_id: string;
+	kind: MemoryKind;
+	category: string;
+	content: string;
+	source_session_id: string | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface CheckpointRow {
+	id: string;
+	workspace_id: string;
+	session_id: string | null;
+	tool_name: string;
+	file_path: string;
+	content: string;
+	size_bytes: number;
+	created_at: number;
+}
+
+export interface DeferredTaskRow {
+	id: string;
+	workspace_id: string;
+	parent_session_id: string;
+	kind: string;
+	label: string;
+	status: DeferredTaskStatus;
+	result_text: string | null;
+	error: string | null;
+	trigger_parent_turn: number;
+	delivered: number;
+	created_at: number;
+	completed_at: number | null;
+}
+
+export interface McpServerRow {
+	id: string;
+	workspace_id: string;
+	name: string;
+	transport: McpTransport;
+	command: string | null;
+	args_json: string;
+	url: string | null;
+	headers_json: string;
+	enabled: number;
+	disabled_tools_json: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface WorkflowRunRow {
+	id: string;
+	workspace_id: string;
+	session_id: string | null;
+	name: string;
+	status: WorkflowStatus;
+	steps_json: string;
+	current_step: number;
+	output_json: string | null;
+	error: string | null;
+	started_at: number;
+	ended_at: number | null;
+}
+
+export interface WorkspaceRow {
+	id: string;
+	name: string;
+	slug: string;
+	description: string;
+	root_dir: string;
+	target_source_dir: string;
+	approval_mode: ApprovalMode;
+	default_provider: string | null;
+	default_model: string | null;
+	default_thinking: string | null;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface SessionRow {
+	id: string;
+	workspace_id: string;
+	title: string;
+	session_file: string;
+	provider: string | null;
+	model: string | null;
+	thinking_level: string | null;
+	role_profile: string;
+	archived: number;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface WorkspaceToolpackRow {
+	id: string;
+	workspace_id: string;
+	pack_id: string;
+	enabled: number;
+	config_json: string;
+	updated_at: number;
+}
+
+export interface SubagentRunRow {
+	id: string;
+	workspace_id: string;
+	parent_session_id: string;
+	role: string;
+	task: string;
+	provider: string | null;
+	model: string | null;
+	status: SubagentStatus;
+	session_file: string | null;
+	summary: string | null;
+	error: string | null;
+	started_at: number;
+	ended_at: number | null;
+}
+
+export interface AuditLogRow {
+	id: string;
+	workspace_id: string;
+	session_id: string | null;
+	subagent_run_id: string | null;
+	tool_call_id: string | null;
+	tool_name: string;
+	args_preview: string;
+	decision: AuditDecision;
+	reason: string | null;
+	is_error: number;
+	duration_ms: number | null;
+	created_at: number;
+}
+
+export interface ProviderConfigRow {
+	id: string;
+	display_name: string;
+	base_url: string;
+	api: string;
+	api_key: string;
+	is_custom: number;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface EnabledModelRow {
+	id: string;
+	provider: string;
+	model_id: string;
+	display_name: string;
+	reasoning: number;
+	context_window: number;
+	enabled: number;
+}
+
+export interface SkillSourceRow {
+	id: string;
+	bundle_id: string;
+	name: string;
+	root_path: string;
+	mode: "reference" | "copy";
+	default_enabled: number;
+	is_builtin: number;
+	created_at: number;
+}
+
+export interface WorkspaceSkillOverrideRow {
+	workspace_id: string;
+	skill_name: string;
+	enabled: number;
+}
+
+export interface KbSourceRow {
+	id: string;
+	workspace_id: string;
+	name: string;
+	root_path: string;
+	kind: string;
+	enabled: number;
+	file_count: number;
+	indexed_at: number | null;
+	created_at: number;
+}
+
+export interface OpsNodeRow {
+	id: string;
+	workspace_id: string;
+	node_type: string;
+	subtype: string;
+	label: string;
+	status: string;
+	severity: string | null;
+	priority: string | null;
+	summary: string;
+	body_md: string;
+	meta_json: string;
+	created_at: number;
+	updated_at: number;
+}
+
+export interface OpsEdgeRow {
+	id: string;
+	workspace_id: string;
+	source_id: string;
+	target_id: string;
+	relation: string;
+	label: string;
+	created_at: number;
+}
+
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+export const db = new DatabaseSync(DB_PATH);
+
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    slug TEXT NOT NULL UNIQUE,
+    description TEXT NOT NULL DEFAULT '',
+    root_dir TEXT NOT NULL,
+    approval_mode TEXT NOT NULL DEFAULT 'supervised',
+    default_provider TEXT,
+    default_model TEXT,
+    default_thinking TEXT DEFAULT 'medium',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    session_file TEXT NOT NULL,
+    provider TEXT,
+    model TEXT,
+    thinking_level TEXT DEFAULT 'medium',
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS subagent_runs (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    task TEXT NOT NULL,
+    provider TEXT,
+    model TEXT,
+    status TEXT NOT NULL,
+    session_file TEXT,
+    summary TEXT,
+    error TEXT,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    session_id TEXT,
+    subagent_run_id TEXT,
+    tool_call_id TEXT,
+    tool_name TEXT NOT NULL,
+    args_preview TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    reason TEXT,
+    is_error INTEGER NOT NULL DEFAULT 0,
+    duration_ms INTEGER,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS memory_items (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'general',
+    content TEXT NOT NULL,
+    source_session_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS checkpoints (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    session_id TEXT,
+    tool_name TEXT NOT NULL,
+    file_path TEXT NOT NULL,
+    content TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS deferred_tasks (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    parent_session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    status TEXT NOT NULL,
+    result_text TEXT,
+    error TEXT,
+    trigger_parent_turn INTEGER NOT NULL DEFAULT 1,
+    delivered INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    completed_at INTEGER
+  );
+
+  CREATE TABLE IF NOT EXISTS mcp_servers (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    command TEXT,
+    args_json TEXT NOT NULL DEFAULT '[]',
+    url TEXT,
+    headers_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS workflow_runs (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    session_id TEXT,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL,
+    steps_json TEXT NOT NULL,
+    current_step INTEGER NOT NULL DEFAULT 0,
+    output_json TEXT,
+    error TEXT,
+    started_at INTEGER NOT NULL,
+    ended_at INTEGER
+  );
+
+  CREATE TABLE IF NOT EXISTS provider_configs (
+    id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    base_url TEXT NOT NULL,
+    api TEXT NOT NULL,
+    api_key TEXT NOT NULL DEFAULT '',
+    is_custom INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS enabled_models (
+    id TEXT PRIMARY KEY,
+    provider TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    reasoning INTEGER NOT NULL DEFAULT 0,
+    context_window INTEGER NOT NULL DEFAULT 128000,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    UNIQUE(provider, model_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS skill_sources (
+    id TEXT PRIMARY KEY,
+    bundle_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    root_path TEXT NOT NULL,
+    mode TEXT NOT NULL DEFAULT 'reference',
+    default_enabled INTEGER NOT NULL DEFAULT 0,
+    is_builtin INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS workspace_skill_overrides (
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    skill_name TEXT NOT NULL,
+    enabled INTEGER NOT NULL,
+    PRIMARY KEY(workspace_id, skill_name)
+  );
+
+  CREATE TABLE IF NOT EXISTS kb_sources (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    root_path TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'markdown',
+    enabled INTEGER NOT NULL DEFAULT 0,
+    file_count INTEGER NOT NULL DEFAULT 0,
+    indexed_at INTEGER,
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS ops_nodes (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    node_type TEXT NOT NULL,
+    subtype TEXT NOT NULL DEFAULT '',
+    label TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    severity TEXT,
+    priority TEXT,
+    summary TEXT NOT NULL DEFAULT '',
+    body_md TEXT NOT NULL DEFAULT '',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS ops_edges (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    source_id TEXT NOT NULL REFERENCES ops_nodes(id) ON DELETE CASCADE,
+    target_id TEXT NOT NULL REFERENCES ops_nodes(id) ON DELETE CASCADE,
+    relation TEXT NOT NULL DEFAULT 'relates',
+    label TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    UNIQUE(workspace_id, source_id, target_id, relation)
+  );
+
+  CREATE TABLE IF NOT EXISTS workspace_toolpacks (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    pack_id TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 0,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    updated_at INTEGER NOT NULL,
+    UNIQUE(workspace_id, pack_id)
+  );
+
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_id, updated_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_subagents_parent ON subagent_runs(parent_session_id, started_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_audit_workspace ON audit_logs(workspace_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_memory_workspace ON memory_items(workspace_id, kind, updated_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_checkpoints_workspace ON checkpoints(workspace_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_deferred_pending ON deferred_tasks(delivered, status, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_mcp_workspace ON mcp_servers(workspace_id, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_workflow_workspace ON workflow_runs(workspace_id, started_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_kb_workspace ON kb_sources(workspace_id, created_at ASC);
+  CREATE INDEX IF NOT EXISTS idx_ops_nodes_ws ON ops_nodes(workspace_id, node_type, updated_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_ops_edges_ws ON ops_edges(workspace_id);
+  CREATE INDEX IF NOT EXISTS idx_toolpacks_ws ON workspace_toolpacks(workspace_id, pack_id);
+`);
+
+function ensureColumn(table: string, column: string, definition: string): void {
+	const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+	if (!cols.some((c) => c.name === column)) {
+		db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+	}
+}
+
+ensureColumn("workspaces", "target_source_dir", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("mcp_servers", "disabled_tools_json", "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn("sessions", "role_profile", "TEXT NOT NULL DEFAULT 'general'");
+
+function toPlain<T>(row: unknown): T | undefined {
+	if (!row || typeof row !== "object") return undefined;
+	return { ...(row as Record<string, unknown>) } as T;
+}
+
+function toPlainList<T>(rows: unknown[]): T[] {
+	return rows.map((r) => ({ ...(r as Record<string, unknown>) }) as T);
+}
+
+// ── Workspaces ──
+
+export function listWorkspaces(): WorkspaceRow[] {
+	const rows = db.prepare("SELECT * FROM workspaces ORDER BY created_at ASC").all();
+	return toPlainList<WorkspaceRow>(rows);
+}
+
+export function getWorkspaceById(id: string): WorkspaceRow | undefined {
+	return toPlain<WorkspaceRow>(db.prepare("SELECT * FROM workspaces WHERE id = ?").get(id));
+}
+
+export function getWorkspaceBySlug(slug: string): WorkspaceRow | undefined {
+	return toPlain<WorkspaceRow>(db.prepare("SELECT * FROM workspaces WHERE slug = ?").get(slug));
+}
+
+export function insertWorkspace(input: {
+	id?: string;
+	name: string;
+	slug: string;
+	description?: string;
+	root_dir: string;
+	target_source_dir?: string;
+	approval_mode?: ApprovalMode;
+	default_provider?: string | null;
+	default_model?: string | null;
+	default_thinking?: string | null;
+}): WorkspaceRow {
+	const now = Date.now();
+	const id = input.id || `ws_${crypto.randomUUID().slice(0, 8)}`;
+	db.prepare(`
+    INSERT INTO workspaces (id, name, slug, description, root_dir, target_source_dir, approval_mode, default_provider, default_model, default_thinking, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+		id,
+		input.name,
+		input.slug,
+		input.description ?? "",
+		input.root_dir,
+		input.target_source_dir ?? "",
+		input.approval_mode ?? "supervised",
+		input.default_provider ?? null,
+		input.default_model ?? null,
+		input.default_thinking ?? "medium",
+		now,
+		now,
+	);
+	return getWorkspaceById(id)!;
+}
+
+export function updateWorkspace(
+	id: string,
+	patch: Partial<Pick<WorkspaceRow, "name" | "description" | "target_source_dir" | "approval_mode" | "default_provider" | "default_model" | "default_thinking">>,
+): WorkspaceRow | undefined {
+	const cur = getWorkspaceById(id);
+	if (!cur) return undefined;
+	const now = Date.now();
+	db.prepare(`
+    UPDATE workspaces
+    SET name = ?, description = ?, target_source_dir = ?, approval_mode = ?, default_provider = ?, default_model = ?, default_thinking = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+		patch.name ?? cur.name,
+		patch.description ?? cur.description,
+		patch.target_source_dir !== undefined ? patch.target_source_dir : (cur.target_source_dir ?? ""),
+		patch.approval_mode ?? cur.approval_mode,
+		patch.default_provider !== undefined ? patch.default_provider : cur.default_provider,
+		patch.default_model !== undefined ? patch.default_model : cur.default_model,
+		patch.default_thinking !== undefined ? patch.default_thinking : cur.default_thinking,
+		now,
+		id,
+	);
+	return getWorkspaceById(id);
+}
+
+export function deleteWorkspaceRow(id: string): boolean {
+	const info = db.prepare("DELETE FROM workspaces WHERE id = ?").run(id);
+	return Number(info.changes) > 0;
+}
+
+// ── Sessions ──
+
+export function listSessionsByWorkspace(workspaceId: string, includeArchived = false): SessionRow[] {
+	const sql = includeArchived
+		? "SELECT * FROM sessions WHERE workspace_id = ? ORDER BY updated_at DESC"
+		: "SELECT * FROM sessions WHERE workspace_id = ? AND archived = 0 ORDER BY updated_at DESC";
+	return toPlainList<SessionRow>(db.prepare(sql).all(workspaceId));
+}
+
+export function getSessionById(id: string): SessionRow | undefined {
+	return toPlain<SessionRow>(db.prepare("SELECT * FROM sessions WHERE id = ?").get(id));
+}
+
+export function insertSession(input: {
+	id?: string;
+	workspace_id: string;
+	title: string;
+	session_file: string;
+	provider?: string | null;
+	model?: string | null;
+	thinking_level?: string | null;
+	role_profile?: string;
+}): SessionRow {
+	const now = Date.now();
+	const id = input.id || `ses_${crypto.randomUUID().slice(0, 10)}`;
+	db.prepare(`
+    INSERT INTO sessions (id, workspace_id, title, session_file, provider, model, thinking_level, role_profile, archived, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+  `).run(
+		id,
+		input.workspace_id,
+		input.title,
+		input.session_file,
+		input.provider ?? null,
+		input.model ?? null,
+		input.thinking_level ?? "medium",
+		input.role_profile || "general",
+		now,
+		now,
+	);
+	return getSessionById(id)!;
+}
+
+export function updateSession(
+	id: string,
+	patch: Partial<Pick<SessionRow, "title" | "session_file" | "provider" | "model" | "thinking_level" | "role_profile" | "archived">>,
+): SessionRow | undefined {
+	const cur = getSessionById(id);
+	if (!cur) return undefined;
+	const now = Date.now();
+	db.prepare(`
+    UPDATE sessions
+    SET title = ?, session_file = ?, provider = ?, model = ?, thinking_level = ?, role_profile = ?, archived = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+		patch.title ?? cur.title,
+		patch.session_file ?? cur.session_file,
+		patch.provider !== undefined ? patch.provider : cur.provider,
+		patch.model !== undefined ? patch.model : cur.model,
+		patch.thinking_level !== undefined ? patch.thinking_level : cur.thinking_level,
+		patch.role_profile ?? cur.role_profile ?? "general",
+		patch.archived ?? cur.archived,
+		now,
+		id,
+	);
+	return getSessionById(id);
+}
+
+export function touchSession(id: string): void {
+	db.prepare("UPDATE sessions SET updated_at = ? WHERE id = ?").run(Date.now(), id);
+}
+
+export function deleteSessionRow(id: string): boolean {
+	const info = db.prepare("DELETE FROM sessions WHERE id = ?").run(id);
+	return Number(info.changes) > 0;
+}
+
+// ── Subagent Runs ──
+
+export function insertSubagentRun(input: {
+	id?: string;
+	workspace_id: string;
+	parent_session_id: string;
+	role: string;
+	task: string;
+	provider?: string | null;
+	model?: string | null;
+	session_file?: string | null;
+}): SubagentRunRow {
+	const id = input.id || `sub_${crypto.randomUUID().slice(0, 10)}`;
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO subagent_runs (id, workspace_id, parent_session_id, role, task, provider, model, status, session_file, started_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
+  `).run(
+		id,
+		input.workspace_id,
+		input.parent_session_id,
+		input.role,
+		input.task,
+		input.provider ?? null,
+		input.model ?? null,
+		input.session_file ?? null,
+		now,
+	);
+	return getSubagentRunById(id)!;
+}
+
+export function getSubagentRunById(id: string): SubagentRunRow | undefined {
+	return toPlain<SubagentRunRow>(db.prepare("SELECT * FROM subagent_runs WHERE id = ?").get(id));
+}
+
+export function updateSubagentRun(
+	id: string,
+	patch: Partial<Pick<SubagentRunRow, "status" | "session_file" | "summary" | "error" | "ended_at" | "provider" | "model">>,
+): SubagentRunRow | undefined {
+	const cur = getSubagentRunById(id);
+	if (!cur) return undefined;
+	db.prepare(`
+    UPDATE subagent_runs
+    SET status = ?, session_file = ?, summary = ?, error = ?, ended_at = ?, provider = ?, model = ?
+    WHERE id = ?
+  `).run(
+		patch.status ?? cur.status,
+		patch.session_file !== undefined ? patch.session_file : cur.session_file,
+		patch.summary !== undefined ? patch.summary : cur.summary,
+		patch.error !== undefined ? patch.error : cur.error,
+		patch.ended_at !== undefined ? patch.ended_at : cur.ended_at,
+		patch.provider !== undefined ? patch.provider : cur.provider,
+		patch.model !== undefined ? patch.model : cur.model,
+		id,
+	);
+	return getSubagentRunById(id);
+}
+
+export function listSubagentRunsBySession(parentSessionId: string): SubagentRunRow[] {
+	return toPlainList<SubagentRunRow>(
+		db.prepare("SELECT * FROM subagent_runs WHERE parent_session_id = ? ORDER BY started_at DESC").all(parentSessionId),
+	);
+}
+
+// ── Audit Logs ──
+
+export function insertAuditLog(input: {
+	workspace_id: string;
+	session_id?: string | null;
+	subagent_run_id?: string | null;
+	tool_call_id?: string | null;
+	tool_name: string;
+	args_preview: string;
+	decision: AuditDecision;
+	reason?: string | null;
+	is_error?: boolean;
+	duration_ms?: number | null;
+}): AuditLogRow {
+	const id = `aud_${crypto.randomUUID().slice(0, 10)}`;
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO audit_logs (id, workspace_id, session_id, subagent_run_id, tool_call_id, tool_name, args_preview, decision, reason, is_error, duration_ms, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+		id,
+		input.workspace_id,
+		input.session_id ?? null,
+		input.subagent_run_id ?? null,
+		input.tool_call_id ?? null,
+		input.tool_name,
+		input.args_preview,
+		input.decision,
+		input.reason ?? null,
+		input.is_error ? 1 : 0,
+		input.duration_ms ?? null,
+		now,
+	);
+	return toPlain<AuditLogRow>(db.prepare("SELECT * FROM audit_logs WHERE id = ?").get(id))!;
+}
+
+export function updateAuditOutcomeByCallId(
+	toolCallId: string,
+	isError: boolean,
+	durationMs: number | null,
+): void {
+	db.prepare(`
+    UPDATE audit_logs
+    SET is_error = ?, duration_ms = ?
+    WHERE tool_call_id = ?
+  `).run(isError ? 1 : 0, durationMs, toolCallId);
+}
+
+export function listAuditLogsByWorkspace(workspaceId: string, limit = 100): AuditLogRow[] {
+	return toPlainList<AuditLogRow>(
+		db.prepare("SELECT * FROM audit_logs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?").all(workspaceId, limit),
+	);
+}
+
+// ── Memory Items ──
+
+export function listMemoryItems(workspaceId: string): MemoryItemRow[] {
+	return toPlainList<MemoryItemRow>(
+		db.prepare("SELECT * FROM memory_items WHERE workspace_id = ? ORDER BY kind DESC, updated_at DESC").all(workspaceId),
+	);
+}
+
+export function insertMemoryItem(input: {
+	workspace_id: string;
+	kind: MemoryKind;
+	category?: string;
+	content: string;
+	source_session_id?: string | null;
+}): MemoryItemRow {
+	const id = `mem_${crypto.randomUUID().slice(0, 10)}`;
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO memory_items (id, workspace_id, kind, category, content, source_session_id, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+		id,
+		input.workspace_id,
+		input.kind,
+		input.category?.trim() || "general",
+		input.content.trim(),
+		input.source_session_id ?? null,
+		now,
+		now,
+	);
+	return toPlain<MemoryItemRow>(db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id))!;
+}
+
+export function deleteMemoryItem(id: string): boolean {
+	const info = db.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
+	return Number(info.changes) > 0;
+}
+
+// ── Checkpoints ──
+
+export function insertCheckpointRow(input: {
+	workspace_id: string;
+	session_id?: string | null;
+	tool_name: string;
+	file_path: string;
+	content: string;
+	size_bytes: number;
+}): CheckpointRow {
+	const id = `chk_${crypto.randomUUID().slice(0, 10)}`;
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO checkpoints (id, workspace_id, session_id, tool_name, file_path, content, size_bytes, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, input.workspace_id, input.session_id ?? null, input.tool_name, input.file_path, input.content, input.size_bytes, now);
+	return toPlain<CheckpointRow>(db.prepare("SELECT * FROM checkpoints WHERE id = ?").get(id))!;
+}
+
+export function getCheckpointById(id: string): CheckpointRow | undefined {
+	return toPlain<CheckpointRow>(db.prepare("SELECT * FROM checkpoints WHERE id = ?").get(id));
+}
+
+export function listCheckpointsByWorkspace(workspaceId: string, limit = 50): CheckpointRow[] {
+	return toPlainList<CheckpointRow>(
+		db.prepare("SELECT * FROM checkpoints WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?").all(workspaceId, limit),
+	);
+}
+
+// ── Deferred Tasks ──
+
+export function insertDeferredTask(input: {
+	id?: string;
+	workspace_id: string;
+	parent_session_id: string;
+	kind: string;
+	label: string;
+	trigger_parent_turn?: boolean;
+}): DeferredTaskRow {
+	const id = input.id || `def_${crypto.randomUUID().slice(0, 10)}`;
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO deferred_tasks (id, workspace_id, parent_session_id, kind, label, status, trigger_parent_turn, delivered, created_at)
+    VALUES (?, ?, ?, ?, ?, 'running', ?, 0, ?)
+  `).run(
+		id,
+		input.workspace_id,
+		input.parent_session_id,
+		input.kind,
+		input.label,
+		input.trigger_parent_turn === false ? 0 : 1,
+		now,
+	);
+	return getDeferredTaskById(id)!;
+}
+
+export function getDeferredTaskById(id: string): DeferredTaskRow | undefined {
+	return toPlain<DeferredTaskRow>(db.prepare("SELECT * FROM deferred_tasks WHERE id = ?").get(id));
+}
+
+export function updateDeferredTask(
+	id: string,
+	patch: Partial<Pick<DeferredTaskRow, "status" | "result_text" | "error" | "delivered" | "completed_at">>,
+): DeferredTaskRow | undefined {
+	const cur = getDeferredTaskById(id);
+	if (!cur) return undefined;
+	db.prepare(`
+    UPDATE deferred_tasks
+    SET status = ?, result_text = ?, error = ?, delivered = ?, completed_at = ?
+    WHERE id = ?
+  `).run(
+		patch.status ?? cur.status,
+		patch.result_text !== undefined ? patch.result_text : cur.result_text,
+		patch.error !== undefined ? patch.error : cur.error,
+		patch.delivered ?? cur.delivered,
+		patch.completed_at !== undefined ? patch.completed_at : cur.completed_at,
+		id,
+	);
+	return getDeferredTaskById(id);
+}
+
+export function listDeferredTasksBySession(sessionId: string): DeferredTaskRow[] {
+	return toPlainList<DeferredTaskRow>(
+		db.prepare("SELECT * FROM deferred_tasks WHERE parent_session_id = ? ORDER BY created_at DESC").all(sessionId),
+	);
+}
+
+export function listUndeliveredDeferredTasks(): DeferredTaskRow[] {
+	return toPlainList<DeferredTaskRow>(
+		db.prepare("SELECT * FROM deferred_tasks WHERE delivered = 0 AND status IN ('resolved', 'failed', 'aborted') ORDER BY created_at ASC").all(),
+	);
+}
+
+// ── MCP Servers ──
+
+export function listMcpServersByWorkspace(workspaceId: string): McpServerRow[] {
+	return toPlainList<McpServerRow>(
+		db.prepare("SELECT * FROM mcp_servers WHERE workspace_id = ? ORDER BY created_at ASC").all(workspaceId),
+	);
+}
+
+export function getMcpServerById(id: string): McpServerRow | undefined {
+	return toPlain<McpServerRow>(db.prepare("SELECT * FROM mcp_servers WHERE id = ?").get(id));
+}
+
+export function insertMcpServer(input: {
+	workspace_id: string;
+	name: string;
+	transport: McpTransport;
+	command?: string | null;
+	args?: string[];
+	url?: string | null;
+	headers?: Record<string, string>;
+	enabled?: boolean;
+}): McpServerRow {
+	const id = `mcp_${crypto.randomUUID().slice(0, 10)}`;
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO mcp_servers (id, workspace_id, name, transport, command, args_json, url, headers_json, enabled, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+		id,
+		input.workspace_id,
+		input.name.trim(),
+		input.transport,
+		input.command ?? null,
+		JSON.stringify(input.args ?? []),
+		input.url ?? null,
+		JSON.stringify(input.headers ?? {}),
+		input.enabled === false ? 0 : 1,
+		now,
+		now,
+	);
+	return getMcpServerById(id)!;
+}
+
+export function updateMcpServer(
+	id: string,
+	patch: Partial<Pick<McpServerRow, "name" | "transport" | "command" | "args_json" | "url" | "headers_json" | "enabled" | "disabled_tools_json">>,
+): McpServerRow | undefined {
+	const cur = getMcpServerById(id);
+	if (!cur) return undefined;
+	const now = Date.now();
+	db.prepare(`
+    UPDATE mcp_servers
+    SET name = ?, transport = ?, command = ?, args_json = ?, url = ?, headers_json = ?, enabled = ?, disabled_tools_json = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+		patch.name ?? cur.name,
+		patch.transport ?? cur.transport,
+		patch.command !== undefined ? patch.command : cur.command,
+		patch.args_json ?? cur.args_json,
+		patch.url !== undefined ? patch.url : cur.url,
+		patch.headers_json ?? cur.headers_json,
+		patch.enabled ?? cur.enabled,
+		patch.disabled_tools_json ?? cur.disabled_tools_json ?? "[]",
+		now,
+		id,
+	);
+	return getMcpServerById(id);
+}
+
+export function deleteMcpServerRow(id: string): boolean {
+	const info = db.prepare("DELETE FROM mcp_servers WHERE id = ?").run(id);
+	return Number(info.changes) > 0;
+}
+
+// ── Workflow Runs ──
+
+export function insertWorkflowRun(input: {
+	id?: string;
+	workspace_id: string;
+	session_id?: string | null;
+	name: string;
+	steps_json: string;
+}): WorkflowRunRow {
+	const id = input.id || `wf_${crypto.randomUUID().slice(0, 10)}`;
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO workflow_runs (id, workspace_id, session_id, name, status, steps_json, current_step, started_at)
+    VALUES (?, ?, ?, ?, 'running', ?, 0, ?)
+  `).run(id, input.workspace_id, input.session_id ?? null, input.name, input.steps_json, now);
+	return getWorkflowRunById(id)!;
+}
+
+export function getWorkflowRunById(id: string): WorkflowRunRow | undefined {
+	return toPlain<WorkflowRunRow>(db.prepare("SELECT * FROM workflow_runs WHERE id = ?").get(id));
+}
+
+export function updateWorkflowRun(
+	id: string,
+	patch: Partial<Pick<WorkflowRunRow, "status" | "steps_json" | "current_step" | "output_json" | "error" | "ended_at">>,
+): WorkflowRunRow | undefined {
+	const cur = getWorkflowRunById(id);
+	if (!cur) return undefined;
+	db.prepare(`
+    UPDATE workflow_runs
+    SET status = ?, steps_json = ?, current_step = ?, output_json = ?, error = ?, ended_at = ?
+    WHERE id = ?
+  `).run(
+		patch.status ?? cur.status,
+		patch.steps_json ?? cur.steps_json,
+		patch.current_step ?? cur.current_step,
+		patch.output_json !== undefined ? patch.output_json : cur.output_json,
+		patch.error !== undefined ? patch.error : cur.error,
+		patch.ended_at !== undefined ? patch.ended_at : cur.ended_at,
+		id,
+	);
+	return getWorkflowRunById(id);
+}
+
+export function listWorkflowRunsByWorkspace(workspaceId: string, limit = 30): WorkflowRunRow[] {
+	return toPlainList<WorkflowRunRow>(
+		db.prepare("SELECT * FROM workflow_runs WHERE workspace_id = ? ORDER BY started_at DESC LIMIT ?").all(workspaceId, limit),
+	);
+}
+
+// ── Providers & Enabled Models ──
+
+export function listProviderConfigs(): ProviderConfigRow[] {
+	return toPlainList<ProviderConfigRow>(db.prepare("SELECT * FROM provider_configs ORDER BY created_at ASC").all());
+}
+
+export function getProviderConfigById(id: string): ProviderConfigRow | undefined {
+	return toPlain<ProviderConfigRow>(db.prepare("SELECT * FROM provider_configs WHERE id = ?").get(id));
+}
+
+export function upsertProviderConfig(input: {
+	id: string;
+	display_name: string;
+	base_url: string;
+	api: string;
+	api_key?: string;
+	is_custom?: boolean;
+}): ProviderConfigRow {
+	const existing = getProviderConfigById(input.id);
+	const now = Date.now();
+	if (existing) {
+		db.prepare(`
+      UPDATE provider_configs
+      SET display_name = ?, base_url = ?, api = ?, api_key = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+			input.display_name,
+			input.base_url,
+			input.api,
+			input.api_key !== undefined ? input.api_key : existing.api_key,
+			now,
+			input.id,
+		);
+	} else {
+		db.prepare(`
+      INSERT INTO provider_configs (id, display_name, base_url, api, api_key, is_custom, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+			input.id,
+			input.display_name,
+			input.base_url,
+			input.api,
+			input.api_key ?? "",
+			input.is_custom !== false ? 1 : 0,
+			now,
+			now,
+		);
+	}
+	return getProviderConfigById(input.id)!;
+}
+
+export function deleteProviderConfig(id: string): boolean {
+	db.prepare("DELETE FROM enabled_models WHERE provider = ?").run(id);
+	const info = db.prepare("DELETE FROM provider_configs WHERE id = ?").run(id);
+	return Number(info.changes) > 0;
+}
+
+export function listEnabledModelRows(onlyEnabled = false): EnabledModelRow[] {
+	const sql = onlyEnabled
+		? "SELECT * FROM enabled_models WHERE enabled = 1 ORDER BY provider ASC, model_id ASC"
+		: "SELECT * FROM enabled_models ORDER BY provider ASC, model_id ASC";
+	return toPlainList<EnabledModelRow>(db.prepare(sql).all());
+}
+
+export function getEnabledModelRow(provider: string, modelId: string): EnabledModelRow | undefined {
+	return toPlain<EnabledModelRow>(
+		db.prepare("SELECT * FROM enabled_models WHERE provider = ? AND model_id = ?").get(provider, modelId),
+	);
+}
+
+export function upsertEnabledModel(input: {
+	provider: string;
+	model_id: string;
+	display_name: string;
+	reasoning?: boolean;
+	context_window?: number;
+	enabled?: boolean;
+}): EnabledModelRow {
+	const existing = getEnabledModelRow(input.provider, input.model_id);
+	const id = existing?.id || `${input.provider}::${input.model_id}`;
+	if (existing) {
+		db.prepare(`
+      UPDATE enabled_models
+      SET display_name = ?, reasoning = ?, context_window = ?, enabled = ?
+      WHERE provider = ? AND model_id = ?
+    `).run(
+			input.display_name,
+			input.reasoning !== undefined ? (input.reasoning ? 1 : 0) : existing.reasoning,
+			input.context_window ?? existing.context_window,
+			input.enabled !== undefined ? (input.enabled ? 1 : 0) : existing.enabled,
+			input.provider,
+			input.model_id,
+		);
+	} else {
+		db.prepare(`
+      INSERT INTO enabled_models (id, provider, model_id, display_name, reasoning, context_window, enabled)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(
+			id,
+			input.provider,
+			input.model_id,
+			input.display_name,
+			input.reasoning ? 1 : 0,
+			input.context_window ?? 128000,
+			input.enabled !== false ? 1 : 0,
+		);
+	}
+	return getEnabledModelRow(input.provider, input.model_id)!;
+}
+
+export function setModelEnabledRow(provider: string, modelId: string, enabled: boolean): boolean {
+	const info = db
+		.prepare("UPDATE enabled_models SET enabled = ? WHERE provider = ? AND model_id = ?")
+		.run(enabled ? 1 : 0, provider, modelId);
+	return Number(info.changes) > 0;
+}
+
+export function deleteEnabledModelRow(provider: string, modelId: string): boolean {
+	const info = db
+		.prepare("DELETE FROM enabled_models WHERE provider = ? AND model_id = ?")
+		.run(provider, modelId);
+	return Number(info.changes) > 0;
+}
+
+// ── Skill Sources & Workspace Overrides ──
+
+export function listSkillSources(): SkillSourceRow[] {
+	return toPlainList<SkillSourceRow>(db.prepare("SELECT * FROM skill_sources ORDER BY created_at ASC").all());
+}
+
+export function getSkillSourceById(id: string): SkillSourceRow | undefined {
+	return toPlain<SkillSourceRow>(db.prepare("SELECT * FROM skill_sources WHERE id = ?").get(id));
+}
+
+export function insertSkillSource(input: {
+	id?: string;
+	bundle_id: string;
+	name: string;
+	root_path: string;
+	mode?: "reference" | "copy";
+	default_enabled?: boolean;
+	is_builtin?: boolean;
+}): SkillSourceRow {
+	const id = input.id || `sks_${crypto.randomUUID().slice(0, 10)}`;
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO skill_sources (id, bundle_id, name, root_path, mode, default_enabled, is_builtin, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+		id,
+		input.bundle_id,
+		input.name,
+		input.root_path,
+		input.mode === "copy" ? "copy" : "reference",
+		input.default_enabled ? 1 : 0,
+		input.is_builtin ? 1 : 0,
+		now,
+	);
+	return getSkillSourceById(id)!;
+}
+
+export function deleteSkillSourceRow(id: string): boolean {
+	const info = db.prepare("DELETE FROM skill_sources WHERE id = ?").run(id);
+	return Number(info.changes) > 0;
+}
+
+export function listWorkspaceSkillOverrides(workspaceId: string): WorkspaceSkillOverrideRow[] {
+	return toPlainList<WorkspaceSkillOverrideRow>(
+		db.prepare("SELECT * FROM workspace_skill_overrides WHERE workspace_id = ?").all(workspaceId),
+	);
+}
+
+export function setWorkspaceSkillOverride(workspaceId: string, skillName: string, enabled: boolean): void {
+	db.prepare(`
+    INSERT INTO workspace_skill_overrides (workspace_id, skill_name, enabled)
+    VALUES (?, ?, ?)
+    ON CONFLICT(workspace_id, skill_name) DO UPDATE SET enabled = excluded.enabled
+  `).run(workspaceId, skillName, enabled ? 1 : 0);
+}
+
+// ── Knowledge Base Sources ──
+
+export function listKbSourcesByWorkspace(workspaceId: string): KbSourceRow[] {
+	return toPlainList<KbSourceRow>(
+		db.prepare("SELECT * FROM kb_sources WHERE workspace_id = ? ORDER BY created_at ASC").all(workspaceId),
+	);
+}
+
+export function getKbSourceById(id: string): KbSourceRow | undefined {
+	return toPlain<KbSourceRow>(db.prepare("SELECT * FROM kb_sources WHERE id = ?").get(id));
+}
+
+export function insertKbSource(input: {
+	workspace_id: string;
+	name: string;
+	root_path: string;
+	kind?: string;
+	enabled?: boolean;
+	file_count?: number;
+	indexed_at?: number | null;
+}): KbSourceRow {
+	const id = `kb_${crypto.randomUUID().slice(0, 10)}`;
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO kb_sources (id, workspace_id, name, root_path, kind, enabled, file_count, indexed_at, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+		id,
+		input.workspace_id,
+		input.name,
+		input.root_path,
+		input.kind || "markdown",
+		input.enabled ? 1 : 0,
+		input.file_count ?? 0,
+		input.indexed_at ?? null,
+		now,
+	);
+	return getKbSourceById(id)!;
+}
+
+export function updateKbSource(
+	id: string,
+	patch: Partial<Pick<KbSourceRow, "name" | "enabled" | "file_count" | "indexed_at">>,
+): KbSourceRow | undefined {
+	const cur = getKbSourceById(id);
+	if (!cur) return undefined;
+	db.prepare(`
+    UPDATE kb_sources SET name = ?, enabled = ?, file_count = ?, indexed_at = ? WHERE id = ?
+  `).run(
+		patch.name ?? cur.name,
+		patch.enabled !== undefined ? patch.enabled : cur.enabled,
+		patch.file_count ?? cur.file_count,
+		patch.indexed_at !== undefined ? patch.indexed_at : cur.indexed_at,
+		id,
+	);
+	return getKbSourceById(id);
+}
+
+export function deleteKbSourceRow(id: string): boolean {
+	const info = db.prepare("DELETE FROM kb_sources WHERE id = ?").run(id);
+	return Number(info.changes) > 0;
+}
+
+// ── Ops Graph Nodes & Edges ──
+
+export function listOpsNodesByWorkspace(workspaceId: string): OpsNodeRow[] {
+	return toPlainList<OpsNodeRow>(
+		db.prepare("SELECT * FROM ops_nodes WHERE workspace_id = ? ORDER BY created_at ASC").all(workspaceId),
+	);
+}
+
+export function getOpsNodeById(id: string): OpsNodeRow | undefined {
+	return toPlain<OpsNodeRow>(db.prepare("SELECT * FROM ops_nodes WHERE id = ?").get(id));
+}
+
+export function upsertOpsNode(input: {
+	id: string;
+	workspace_id: string;
+	node_type: string;
+	subtype?: string;
+	label: string;
+	status?: string;
+	severity?: string | null;
+	priority?: string | null;
+	summary?: string;
+	body_md?: string;
+	meta?: Record<string, unknown>;
+}): OpsNodeRow {
+	const now = Date.now();
+	const cur = getOpsNodeById(input.id);
+	const mergedMeta =
+		cur && !input.meta
+			? cur.meta_json
+			: JSON.stringify({ ...(cur ? JSON.parse(cur.meta_json || "{}") : {}), ...(input.meta || {}) });
+	db.prepare(`
+    INSERT INTO ops_nodes (
+      id, workspace_id, node_type, subtype, label, status, severity, priority, summary, body_md, meta_json, created_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      node_type = excluded.node_type,
+      subtype = excluded.subtype,
+      label = excluded.label,
+      status = excluded.status,
+      severity = excluded.severity,
+      priority = excluded.priority,
+      summary = excluded.summary,
+      body_md = excluded.body_md,
+      meta_json = excluded.meta_json,
+      updated_at = excluded.updated_at
+  `).run(
+		input.id,
+		input.workspace_id,
+		input.node_type,
+		input.subtype ?? cur?.subtype ?? "",
+		input.label,
+		input.status ?? cur?.status ?? "pending",
+		input.severity !== undefined ? input.severity : (cur?.severity ?? null),
+		input.priority !== undefined ? input.priority : (cur?.priority ?? null),
+		input.summary !== undefined ? input.summary : (cur?.summary ?? ""),
+		input.body_md !== undefined ? input.body_md : (cur?.body_md ?? ""),
+		mergedMeta,
+		cur?.created_at ?? now,
+		now,
+	);
+	return getOpsNodeById(input.id)!;
+}
+
+export function updateOpsNodeRow(
+	id: string,
+	patch: Partial<Pick<OpsNodeRow, "label" | "subtype" | "status" | "severity" | "priority" | "summary" | "body_md" | "meta_json">>,
+): OpsNodeRow | undefined {
+	const cur = getOpsNodeById(id);
+	if (!cur) return undefined;
+	db.prepare(`
+    UPDATE ops_nodes
+    SET label = ?, subtype = ?, status = ?, severity = ?, priority = ?, summary = ?, body_md = ?, meta_json = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+		patch.label ?? cur.label,
+		patch.subtype ?? cur.subtype,
+		patch.status ?? cur.status,
+		patch.severity !== undefined ? patch.severity : cur.severity,
+		patch.priority !== undefined ? patch.priority : cur.priority,
+		patch.summary ?? cur.summary,
+		patch.body_md ?? cur.body_md,
+		patch.meta_json ?? cur.meta_json,
+		Date.now(),
+		id,
+	);
+	return getOpsNodeById(id);
+}
+
+export function deleteOpsNodeRow(id: string): boolean {
+	const info = db.prepare("DELETE FROM ops_nodes WHERE id = ?").run(id);
+	return Number(info.changes) > 0;
+}
+
+export function listOpsEdgesByWorkspace(workspaceId: string): OpsEdgeRow[] {
+	return toPlainList<OpsEdgeRow>(
+		db.prepare("SELECT * FROM ops_edges WHERE workspace_id = ? ORDER BY created_at ASC").all(workspaceId),
+	);
+}
+
+export function upsertOpsEdge(input: {
+	workspace_id: string;
+	source_id: string;
+	target_id: string;
+	relation?: string;
+	label?: string;
+}): OpsEdgeRow | undefined {
+	if (!input.source_id || !input.target_id || input.source_id === input.target_id) return undefined;
+	if (!getOpsNodeById(input.source_id) || !getOpsNodeById(input.target_id)) return undefined;
+	const relation = input.relation || "relates";
+	const id = `edge_${crypto.createHash("sha1").update(`${input.workspace_id}:${input.source_id}:${input.target_id}:${relation}`).digest("hex").slice(0, 14)}`;
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO ops_edges (id, workspace_id, source_id, target_id, relation, label, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(workspace_id, source_id, target_id, relation) DO UPDATE SET
+      label = CASE WHEN excluded.label != '' THEN excluded.label ELSE ops_edges.label END
+  `).run(id, input.workspace_id, input.source_id, input.target_id, relation, input.label || "", now);
+	return toPlain<OpsEdgeRow>(db.prepare("SELECT * FROM ops_edges WHERE id = ?").get(id));
+}
+
+export function deleteOpsEdgeRow(id: string): boolean {
+	const info = db.prepare("DELETE FROM ops_edges WHERE id = ?").run(id);
+	return Number(info.changes) > 0;
+}
+
+// ── Workspace Toolpacks & App Settings ──
+
+export function listWorkspaceToolpacks(workspaceId: string): WorkspaceToolpackRow[] {
+	return toPlainList<WorkspaceToolpackRow>(
+		db.prepare("SELECT * FROM workspace_toolpacks WHERE workspace_id = ? ORDER BY pack_id ASC").all(workspaceId),
+	);
+}
+
+export function upsertWorkspaceToolpack(input: {
+	workspace_id: string;
+	pack_id: string;
+	enabled: boolean;
+	config_json?: string;
+}): WorkspaceToolpackRow {
+	const id = `tp_${crypto.createHash("sha1").update(`${input.workspace_id}:${input.pack_id}`).digest("hex").slice(0, 12)}`;
+	const now = Date.now();
+	const cfg = input.config_json ?? "{}";
+	db.prepare(`
+    INSERT INTO workspace_toolpacks (id, workspace_id, pack_id, enabled, config_json, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(workspace_id, pack_id) DO UPDATE SET
+      enabled = excluded.enabled,
+      config_json = excluded.config_json,
+      updated_at = excluded.updated_at
+  `).run(id, input.workspace_id, input.pack_id, input.enabled ? 1 : 0, cfg, now);
+	return toPlain<WorkspaceToolpackRow>(
+		db.prepare("SELECT * FROM workspace_toolpacks WHERE workspace_id = ? AND pack_id = ?").get(input.workspace_id, input.pack_id),
+	)!;
+}
+
+export function getAppSetting<T = unknown>(key: string): T | undefined {
+	const row = toPlain<{ key: string; value_json: string }>(
+		db.prepare("SELECT key, value_json FROM app_settings WHERE key = ?").get(key),
+	);
+	if (!row) return undefined;
+	try {
+		return JSON.parse(row.value_json) as T;
+	} catch {
+		return undefined;
+	}
+}
+
+export function setAppSetting(key: string, value: unknown): void {
+	const now = Date.now();
+	db.prepare(`
+    INSERT INTO app_settings (key, value_json, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value_json = excluded.value_json,
+      updated_at = excluded.updated_at
+  `).run(key, JSON.stringify(value ?? null), now);
+}

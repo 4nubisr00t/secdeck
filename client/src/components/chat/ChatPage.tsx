@@ -1,0 +1,878 @@
+import { marked } from "marked";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent } from "react";
+import { api } from "../../api";
+import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
+import type { PromptImageAttachment, ThinkingLevel } from "../../types";
+import { FloatingPanelHost } from "../panels/FloatingPanelHost";
+import { BrowserCard } from "./BrowserCard";
+
+interface ChatPageProps {
+	onSendPrompt: (text: string, mode?: "steer" | "followUp", images?: PromptImageAttachment[]) => void;
+	onAbort: () => void;
+	onCompactSession: () => void;
+	onNewSession: () => void;
+	onSelectModel: (provider: string, modelId: string) => void;
+	onSelectThinking: (level: ThinkingLevel) => void;
+	onSelectRoleProfile: (profileId: string) => void;
+}
+
+interface SlashCommandItem {
+	command: string;
+	label: string;
+	desc: string;
+	action: () => void;
+}
+
+const DRAFT_STORAGE_PREFIX = "workbench.draft.";
+
+function renderMarkdownSafe(src: string): string {
+	const escaped = src.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+	return marked.parse(escaped, { async: false }) as string;
+}
+
+function formatCompactTokens(n: number | null | undefined): string {
+	if (n == null || !Number.isFinite(n)) return "-";
+	if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+	return String(n);
+}
+
+export function ChatPage({
+	onSendPrompt,
+	onAbort,
+	onCompactSession,
+	onNewSession,
+	onSelectModel,
+	onSelectThinking,
+	onSelectRoleProfile,
+}: ChatPageProps) {
+	const [input, setInput] = useState("");
+	const [images, setImages] = useState<PromptImageAttachment[]>([]);
+	const [openBoxes, setOpenBoxes] = useState<Record<string, boolean>>({});
+	const [todoExpanded, setTodoExpanded] = useState(false);
+
+	// Find bar state
+	const [findOpen, setFindOpen] = useState(false);
+	const [findQuery, setFindQuery] = useState("");
+	const [findCursor, setFindCursor] = useState(0);
+
+	// Popover selection index
+	const [menuIndex, setMenuIndex] = useState(0);
+
+	const listRef = useRef<HTMLDivElement | null>(null);
+	const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+	const fileInputRef = useRef<HTMLInputElement | null>(null);
+	const findInputRef = useRef<HTMLInputElement | null>(null);
+
+	const workspaces = useWorkbenchStore((s) => s.workspaces);
+	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
+	const sessions = useWorkbenchStore((s) => s.sessions);
+	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+	const models = useWorkbenchStore((s) => s.models);
+	const currentModel = useWorkbenchStore((s) => s.currentModel);
+	const thinkingLevel = useWorkbenchStore((s) => s.thinkingLevel);
+	const roleProfiles = useWorkbenchStore((s) => s.roleProfiles);
+	const currentRoleProfile = useWorkbenchStore((s) => s.currentRoleProfile);
+	const isStreaming = useWorkbenchStore((s) => s.isStreaming);
+	const turns = useWorkbenchStore((s) => s.turns);
+	const todos = useWorkbenchStore((s) => s.todos);
+	const contextUsage = useWorkbenchStore((s) => s.contextUsage);
+	const sessionStats = useWorkbenchStore((s) => s.sessionStats);
+	const files = useWorkbenchStore((s) => s.files);
+	const pendingApprovals = useWorkbenchStore((s) => s.pendingApprovals);
+	const previewOpen = useWorkbenchStore((s) => s.previewOpen);
+	const previewTab = useWorkbenchStore((s) => s.previewTab);
+	const openPreview = useWorkbenchStore((s) => s.openPreview);
+	const openOps = useWorkbenchStore((s) => s.openOps);
+	const togglePanel = useWorkbenchStore((s) => s.togglePanel);
+	const pendingComposerDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
+	const consumeComposerDraft = useWorkbenchStore((s) => s.consumeComposerDraft);
+	const setWorkspaces = useWorkbenchStore((s) => s.setWorkspaces);
+	const showToast = useWorkbenchStore((s) => s.showToast);
+
+	const workspace = workspaces.find((w) => w.id === activeWsId) || null;
+	const session = sessions.find((s) => s.id === activeSessionId) || null;
+
+	// Restore draft when switching session
+	useEffect(() => {
+		if (!activeSessionId) {
+			setInput("");
+			setImages([]);
+			return;
+		}
+		try {
+			const saved = window.localStorage.getItem(`${DRAFT_STORAGE_PREFIX}${activeSessionId}`);
+			setInput(saved || "");
+		} catch {
+			setInput("");
+		}
+		setImages([]);
+	}, [activeSessionId]);
+
+	// Persist draft cleanly
+	useEffect(() => {
+		if (!activeSessionId) return;
+		try {
+			if (input) {
+				window.localStorage.setItem(`${DRAFT_STORAGE_PREFIX}${activeSessionId}`, input);
+			} else {
+				window.localStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${activeSessionId}`);
+			}
+		} catch {
+			/* ignore storage quota errors */
+		}
+	}, [activeSessionId, input]);
+
+	useEffect(() => {
+		if (!pendingComposerDraft) return;
+		const draft = consumeComposerDraft();
+		if (draft) {
+			setInput(draft);
+			setTimeout(() => textareaRef.current?.focus(), 20);
+		}
+	}, [pendingComposerDraft, consumeComposerDraft]);
+
+	// Scroll to bottom on new messages (unless actively stepping through search matches)
+	useEffect(() => {
+		if (listRef.current && !findOpen) {
+			listRef.current.scrollTop = listRef.current.scrollHeight;
+		}
+	}, [turns, pendingApprovals, findOpen]);
+
+	// Ctrl+F shortcut to open in-chat find bar
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+				e.preventDefault();
+				setFindOpen(true);
+				setTimeout(() => findInputRef.current?.focus(), 20);
+			} else if (e.key === "Escape" && findOpen) {
+				setFindOpen(false);
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [findOpen]);
+
+	const matchedTurnIds = useMemo(() => {
+		const q = findQuery.trim().toLowerCase();
+		if (!q) return [] as string[];
+		const hits: string[] = [];
+		for (const turn of turns) {
+			const haystack = [
+				turn.text,
+				turn.thinking || "",
+				...(turn.tools || []).map((t) => `${t.name} ${t.argsText} ${t.resultText}`),
+			]
+				.join("\n")
+				.toLowerCase();
+			if (haystack.includes(q)) hits.push(turn.id);
+		}
+		return hits;
+	}, [turns, findQuery]);
+
+	useEffect(() => {
+		if (matchedTurnIds.length === 0) {
+			setFindCursor(0);
+			return;
+		}
+		const idx = Math.min(findCursor, matchedTurnIds.length - 1);
+		if (idx !== findCursor) setFindCursor(idx);
+		const targetId = matchedTurnIds[idx];
+		const el = document.getElementById(`turn-${targetId}`);
+		el?.scrollIntoView({ block: "center", behavior: "smooth" });
+	}, [matchedTurnIds, findCursor]);
+
+	const slashCommands = useMemo<SlashCommandItem[]>(
+		() => [
+			{ command: "/compact", label: "/compact", desc: "压缩当前会话上下文窗口", action: onCompactSession },
+			{ command: "/new", label: "/new", desc: "在当前工作区新建对话会话", action: onNewSession },
+			{ command: "/toolpacks", label: "/toolpacks", desc: "打开模块化能力包中心 (Toolpacks)", action: () => togglePanel("toolpacks") },
+			{ command: "/skills", label: "/skills", desc: "打开技能包 (Skills) 管理浮层", action: () => togglePanel("skills") },
+			{ command: "/mcp", label: "/mcp", desc: "打开 MCP 服务运行时面板", action: () => togglePanel("mcp") },
+			{ command: "/kb", label: "/kb", desc: "打开工作区知识库检索面板", action: () => togglePanel("kb") },
+			{ command: "/ops", label: "/ops", desc: "打开独立作战图谱面板", action: () => openOps() },
+			{ command: "/browser", label: "/browser", desc: "在预览窗格打开内置浏览器", action: () => openPreview("browser") },
+			{ command: "/terminal", label: "/terminal", desc: "在预览窗格打开 PTY 终端", action: () => openPreview("terminal") },
+		],
+		[onCompactSession, onNewSession, togglePanel, openOps, openPreview],
+	);
+
+	const activeSlashMatches = useMemo(() => {
+		if (!input.startsWith("/") || input.includes("\n") || input.includes(" ")) return [];
+		const q = input.toLowerCase();
+		return slashCommands.filter((c) => c.command.startsWith(q));
+	}, [input, slashCommands]);
+
+	const activeMentionQuery = useMemo(() => {
+		if (activeSlashMatches.length > 0) return null;
+		const match = input.match(/(?:^|\s)@([^\s@]*)$/);
+		return match ? match[1].toLowerCase() : null;
+	}, [input, activeSlashMatches.length]);
+
+	const mentionMatches = useMemo(() => {
+		if (activeMentionQuery === null) return [];
+		const fileList = files.filter((f) => f.kind === "file");
+		if (!activeMentionQuery) return fileList.slice(0, 8);
+		return fileList
+			.filter((f) => f.path.toLowerCase().includes(activeMentionQuery) || f.name.toLowerCase().includes(activeMentionQuery))
+			.slice(0, 8);
+	}, [files, activeMentionQuery]);
+
+	useEffect(() => {
+		setMenuIndex(0);
+	}, [activeSlashMatches.length, mentionMatches.length]);
+
+	const groupedModels = useMemo(() => {
+		const pool = [...models];
+		if (
+			currentModel &&
+			!pool.some((m) => m.provider === currentModel.provider && m.id === currentModel.id)
+		) {
+			pool.unshift({
+				provider: currentModel.provider,
+				id: currentModel.id,
+				name: currentModel.name || currentModel.id,
+				reasoning: false,
+				input: ["text"],
+				contextWindow: 128000,
+				hasAuth: true,
+			});
+		}
+		const groups: Record<string, typeof pool> = {};
+		for (const m of pool) {
+			(groups[m.provider] = groups[m.provider] || []).push(m);
+		}
+		return Object.entries(groups).sort(([a], [b]) => a.localeCompare(b));
+	}, [models, currentModel]);
+
+	const activeModelValue = currentModel ? `${currentModel.provider}::${currentModel.id}` : "";
+
+	async function handleToggleApprovalMode() {
+		if (!workspace) return;
+		const nextMode = workspace.approval_mode === "supervised" ? "auto" : "supervised";
+		const res = await api.updateWorkspace(workspace.id, { approval_mode: nextMode });
+		setWorkspaces((prev) => prev.map((w) => (w.id === workspace.id ? res.workspace : w)));
+		showToast(`已切换审批模式：${nextMode === "supervised" ? "受控审批" : "自动放行"}`);
+	}
+
+	function toggleBox(key: string) {
+		setOpenBoxes((prev) => ({ ...prev, [key]: !prev[key] }));
+	}
+
+	function applyFileMention(filePath: string) {
+		const next = input.replace(/(^|\s)@([^\s@]*)$/, `$1@${filePath} `);
+		setInput(next);
+		setTimeout(() => textareaRef.current?.focus(), 0);
+	}
+
+	function runSlashCommand(cmd: SlashCommandItem) {
+		setInput("");
+		cmd.action();
+	}
+
+	function handleSubmit() {
+		const trimmed = input.trim();
+		if (!trimmed && images.length === 0) return;
+
+		// Single-token exact slash command execution
+		const exactCmd = slashCommands.find((c) => c.command === trimmed);
+		if (exactCmd && images.length === 0) {
+			runSlashCommand(exactCmd);
+			return;
+		}
+
+		onSendPrompt(trimmed || "[图片输入]", isStreaming ? "steer" : undefined, images);
+		setInput("");
+		setImages([]);
+		if (activeSessionId) {
+			try {
+				window.localStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${activeSessionId}`);
+			} catch {
+				/* ignore */
+			}
+		}
+	}
+
+	function readImageFile(file: File) {
+		const reader = new FileReader();
+		reader.onload = () => {
+			const res = String(reader.result || "");
+			const commaIdx = res.indexOf(",");
+			const base64 = commaIdx >= 0 ? res.slice(commaIdx + 1) : res;
+			if (!base64) return;
+			setImages((prev) => [
+				...prev.slice(0, 3),
+				{
+					type: "image",
+					data: base64,
+					mimeType: file.type || "image/png",
+					name: file.name || "pasted-image.png",
+				},
+			]);
+		};
+		reader.readAsDataURL(file);
+	}
+
+	function handlePaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+		const items = Array.from(e.clipboardData?.items || []);
+		const imageItem = items.find((item) => item.type.startsWith("image/"));
+		if (!imageItem) return;
+		const file = imageItem.getAsFile();
+		if (!file) return;
+		e.preventDefault();
+		readImageFile(file);
+		showToast("已附加剪贴板图片");
+	}
+
+	function handleImageUpload(e: ChangeEvent<HTMLInputElement>) {
+		const file = e.target.files?.[0];
+		e.target.value = "";
+		if (!file) return;
+		readImageFile(file);
+	}
+
+	// Context Ring visual metrics
+	const rawPct = contextUsage?.percent ?? 0;
+	const clampedPct = Math.max(0, Math.min(100, Math.round(rawPct)));
+	const radius = 8;
+	const circumference = 2 * Math.PI * radius;
+	const dashOffset = circumference - (clampedPct / 100) * circumference;
+	const ringLevel = clampedPct >= 85 ? "danger" : clampedPct >= 70 ? "warn" : "ok";
+	const usageTooltip = [
+		`上下文窗口：${formatCompactTokens(contextUsage?.tokens)} / ${formatCompactTokens(contextUsage?.contextWindow)} (${clampedPct}%)`,
+		sessionStats?.tokens
+			? `累计输入 ${formatCompactTokens(sessionStats.tokens.input)} / 输出 ${formatCompactTokens(sessionStats.tokens.output)}`
+			: null,
+		"点击手动压缩上下文",
+	]
+		.filter(Boolean)
+		.join(" | ");
+
+	// Todo progress metrics
+	const completedTodoCount = todos.filter((t) => t.status === "completed").length;
+	const currentTodo = todos.find((t) => t.status === "in_progress") || todos.find((t) => t.status === "pending");
+
+	const roleLabels: Record<"user" | "assistant", string> = {
+		user: "用户",
+		assistant: "助手",
+	};
+
+	const approvalText = workspace?.approval_mode === "auto" ? "自动放行" : "受控审批";
+
+	return (
+		<main className="main-content">
+			<FloatingPanelHost />
+			<BrowserCard />
+
+			{findOpen && (
+				<div className="chat-find-bar" id="chatFindBar">
+					<input
+						ref={findInputRef}
+						id="chatFindInput"
+						className="input-control"
+						style={{ width: "220px" }}
+						value={findQuery}
+						onChange={(e) => {
+							setFindQuery(e.target.value);
+							setFindCursor(0);
+						}}
+						placeholder="在当前会话中搜索消息或工具输出..."
+					/>
+					<span className="mono-sm">
+						{matchedTurnIds.length === 0 ? "0 / 0" : `${findCursor + 1} / ${matchedTurnIds.length}`}
+					</span>
+					<button
+						type="button"
+						className="btn-xs"
+						disabled={matchedTurnIds.length === 0}
+						onClick={() =>
+							setFindCursor((prev) => (prev - 1 + matchedTurnIds.length) % matchedTurnIds.length)
+						}
+					>
+						上一条
+					</button>
+					<button
+						type="button"
+						className="btn-xs"
+						disabled={matchedTurnIds.length === 0}
+						onClick={() => setFindCursor((prev) => (prev + 1) % matchedTurnIds.length)}
+					>
+						下一条
+					</button>
+					<button type="button" id="btnCloseChatFind" className="btn-xs" onClick={() => setFindOpen(false)}>
+						关闭
+					</button>
+				</div>
+			)}
+
+			<div className="chat-area" ref={listRef}>
+				<div className="chat-column">
+					{turns.length === 0 ? (
+						<div className="empty-chat">
+							<h2>工作区已就绪：{workspace?.name || "默认靶场"}</h2>
+							<p>
+								已启用工作区目录隔离、Hanako 核心守护运行态、SQLite 持久化状态、可开关技能包以及作用域受控浏览器与终端工具。
+							</p>
+							<p className="mono-sm">
+								目录：{workspace?.root_dir || "-"} | 模式：{approvalText} | 快捷：输入 `/` 调用命令，`@` 引用工作区文件，粘贴截图可随消息发送
+							</p>
+						</div>
+					) : (
+						turns.map((turn) => {
+							const isFindHit =
+								matchedTurnIds.length > 0 && matchedTurnIds[findCursor] === turn.id;
+							return (
+								<div
+									key={turn.id}
+									id={`turn-${turn.id}`}
+									className={`turn-card ${turn.role}${isFindHit ? " find-match" : ""}`}
+								>
+									<div className="turn-role">
+										<span>{roleLabels[turn.role]}</span>
+										<div className="turn-actions">
+											{turn.isStreaming && <span className="badge warn">生成中</span>}
+											{turn.text && (
+												<button
+													type="button"
+													className="btn-xs"
+													onClick={() => {
+														navigator.clipboard?.writeText(turn.text).catch(() => {});
+														showToast("已复制到剪贴板");
+													}}
+												>
+													复制
+												</button>
+											)}
+											{turn.role === "user" && turn.text && !isStreaming && (
+												<button
+													type="button"
+													className="btn-xs"
+													onClick={() => onSendPrompt(turn.text, undefined, turn.images)}
+												>
+													重发
+												</button>
+											)}
+										</div>
+									</div>
+
+									{turn.images && turn.images.length > 0 && (
+										<div className="turn-image-strip">
+											{turn.images.map((img, idx) => (
+												<img
+													key={`${turn.id}-img-${idx}`}
+													src={`data:${img.mimeType};base64,${img.data}`}
+													alt={img.name || "附件图片"}
+													className="turn-attached-image"
+												/>
+											))}
+										</div>
+									)}
+
+									{turn.thinking && (
+										<div className="thinking-box">
+											<div className="box-summary" onClick={() => toggleBox(`${turn.id}-think`)}>
+												<span>思考过程（{turn.thinking.length} 字）</span>
+												<span>{openBoxes[`${turn.id}-think`] ? "收起" : "展开"}</span>
+											</div>
+											{openBoxes[`${turn.id}-think`] && <div className="box-body">{turn.thinking}</div>}
+										</div>
+									)}
+
+									{turn.tools && turn.tools.length > 0 && (
+										<div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+											{turn.tools.map((tool) => {
+												const boxKey = `${turn.id}-${tool.id}`;
+												const statusBadgeClass =
+													tool.status === "error" ? "danger" : tool.status === "running" ? "warn" : "ok";
+												const statusLabel =
+													tool.status === "error" ? "失败" : tool.status === "running" ? "执行中" : "完成";
+												return (
+													<div key={tool.id} className="tool-box">
+														<div className="box-summary" onClick={() => toggleBox(boxKey)}>
+															<span>
+																工具：{tool.name} {tool.argsText ? `(${tool.argsText.slice(0, 72)})` : ""}
+															</span>
+															<span style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+																{tool.durationMs != null && <span>{(tool.durationMs / 1000).toFixed(2)}s</span>}
+																<span className={`badge ${statusBadgeClass}`}>{statusLabel}</span>
+															</span>
+														</div>
+														{openBoxes[boxKey] && (
+															<div className="box-body">
+																{`[参数]\n${tool.argsText || "{}"}\n\n[输出]\n${tool.resultText || "(执行中...)"}`}
+															</div>
+														)}
+													</div>
+												);
+											})}
+										</div>
+									)}
+
+									{turn.text && (
+										<div
+											className="markdown-body"
+											dangerouslySetInnerHTML={{ __html: renderMarkdownSafe(turn.text) }}
+										/>
+									)}
+								</div>
+							);
+						})
+					)}
+
+					{pendingApprovals.map((apr) => (
+						<div key={apr.approvalId} className="approval-card">
+							<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+								<strong style={{ fontSize: "12.5px" }}>
+									需要确认执行：{apr.toolName} {apr.subagentRunId ? `（子代理 ${apr.subagentRunId}）` : ""}
+								</strong>
+								<span className="badge warn">受控审批</span>
+							</div>
+							<pre className="box-body" style={{ margin: 0 }}>{apr.argsPreview}</pre>
+							<div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+								<button
+									type="button"
+									className="btn-danger"
+									onClick={() => api.resolveApproval(apr.approvalId, false)}
+								>
+									拒绝
+								</button>
+								<button
+									type="button"
+									className="btn-primary"
+									onClick={() => api.resolveApproval(apr.approvalId, true)}
+								>
+									允许执行
+								</button>
+							</div>
+						</div>
+					))}
+				</div>
+			</div>
+
+			<div className="input-area">
+				{todos.length > 0 && (
+					<div className="todo-status-bar" id="todoStatusBar">
+						<button
+							type="button"
+							className="todo-status-header"
+							onClick={() => setTodoExpanded((v) => !v)}
+						>
+							<span className="badge ok">任务 {completedTodoCount}/{todos.length}</span>
+							<span className="todo-current-text">
+								{currentTodo ? (currentTodo.status === "in_progress" ? currentTodo.activeForm : currentTodo.content) : "全部步骤已完成"}
+							</span>
+							<span className="mono-sm">{todoExpanded ? "收起" : "详情"}</span>
+						</button>
+						{todoExpanded && (
+							<div className="todo-status-list">
+								{todos.map((td, idx) => (
+									<div key={`${td.content}-${idx}`} className="todo-status-row">
+										<span className={`badge ${td.status === "completed" ? "ok" : td.status === "in_progress" ? "warn" : ""}`}>
+											{td.status === "completed" ? "已完成" : td.status === "in_progress" ? "进行中" : "待办"}
+										</span>
+										<span>{td.status === "in_progress" ? td.activeForm : td.content}</span>
+									</div>
+								))}
+							</div>
+						)}
+					</div>
+				)}
+
+				<div className="composer-surface" style={{ position: "relative" }}>
+					{activeSlashMatches.length > 0 && (
+						<div className="composer-popover-menu" id="slashCommandMenu">
+							{activeSlashMatches.map((cmd, idx) => (
+								<button
+									key={cmd.command}
+									type="button"
+									className={`composer-popover-item${idx === menuIndex ? " active" : ""}`}
+									onMouseDown={(e) => {
+										e.preventDefault();
+										runSlashCommand(cmd);
+									}}
+								>
+									<strong>{cmd.label}</strong>
+									<span className="mono-sm">{cmd.desc}</span>
+								</button>
+							))}
+						</div>
+					)}
+
+					{mentionMatches.length > 0 && (
+						<div className="composer-popover-menu" id="fileMentionMenu">
+							{mentionMatches.map((f, idx) => (
+								<button
+									key={f.path}
+									type="button"
+									className={`composer-popover-item${idx === menuIndex ? " active" : ""}`}
+									onMouseDown={(e) => {
+										e.preventDefault();
+										applyFileMention(f.path);
+									}}
+								>
+									<strong>@{f.path}</strong>
+									<span className="mono-sm">{f.size} B</span>
+								</button>
+							))}
+						</div>
+					)}
+
+					{images.length > 0 && (
+						<div className="composer-attachments" id="imageAttachmentBar">
+							{images.map((img, idx) => (
+								<div key={`att-${idx}`} className="composer-att-chip">
+									<img src={`data:${img.mimeType};base64,${img.data}`} alt={img.name || "图片"} />
+									<span className="mono-sm">{img.name || "截图"}</span>
+									<button
+										type="button"
+										className="btn-xs"
+										onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
+									>
+										x
+									</button>
+								</div>
+							))}
+						</div>
+					)}
+
+					<textarea
+						ref={textareaRef}
+						id="promptInput"
+						className="composer-input"
+						placeholder={
+							isStreaming
+								? "引导运行中的智能体..."
+								: "输入指令发送给智能体（支持 @文件、/快捷命令、Ctrl+V 粘贴截图）..."
+						}
+						value={input}
+						disabled={!session}
+						onChange={(e) => setInput(e.target.value)}
+						onPaste={handlePaste}
+						onKeyDown={(e) => {
+							if (activeSlashMatches.length > 0) {
+								if (e.key === "ArrowDown") {
+									e.preventDefault();
+									setMenuIndex((i) => (i + 1) % activeSlashMatches.length);
+									return;
+								}
+								if (e.key === "ArrowUp") {
+									e.preventDefault();
+									setMenuIndex((i) => (i - 1 + activeSlashMatches.length) % activeSlashMatches.length);
+									return;
+								}
+								if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+									e.preventDefault();
+									runSlashCommand(activeSlashMatches[menuIndex] || activeSlashMatches[0]);
+									return;
+								}
+							}
+
+							if (mentionMatches.length > 0) {
+								if (e.key === "ArrowDown") {
+									e.preventDefault();
+									setMenuIndex((i) => (i + 1) % mentionMatches.length);
+									return;
+								}
+								if (e.key === "ArrowUp") {
+									e.preventDefault();
+									setMenuIndex((i) => (i - 1 + mentionMatches.length) % mentionMatches.length);
+									return;
+								}
+								if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+									e.preventDefault();
+									const picked = mentionMatches[menuIndex] || mentionMatches[0];
+									if (picked) applyFileMention(picked.path);
+									return;
+								}
+							}
+
+							if (e.key === "Enter" && !e.shiftKey) {
+								e.preventDefault();
+								handleSubmit();
+							}
+						}}
+					/>
+					<div className="composer-toolbar">
+						<div className="composer-left-controls">
+							<select
+								id="modelSelect"
+								className="topbar-select"
+								value={activeModelValue}
+								disabled={isStreaming}
+								onChange={(e) => {
+									const val = e.target.value;
+									if (!val.includes("::")) return;
+									const [provider, ...rest] = val.split("::");
+									onSelectModel(provider, rest.join("::"));
+								}}
+							>
+								<option value="">{models.length === 0 ? "请在设置中勾选启用模型..." : "选择模型..."}</option>
+								{groupedModels.map(([provider, items]) => (
+									<optgroup key={provider} label={provider}>
+										{items.map((m) => (
+											<option key={`${m.provider}::${m.id}`} value={`${m.provider}::${m.id}`}>
+												{m.provider} / {m.name} {m.hasAuth ? "" : "(未配密钥)"}
+											</option>
+										))}
+									</optgroup>
+								))}
+							</select>
+
+							<select
+								id="thinkingSelect"
+								className="topbar-select"
+								value={thinkingLevel}
+								disabled={isStreaming}
+								onChange={(e) => onSelectThinking(e.target.value as ThinkingLevel)}
+							>
+								<option value="off">思考：关闭</option>
+								<option value="minimal">思考：极简</option>
+								<option value="low">思考：低</option>
+								<option value="medium">思考：中</option>
+								<option value="high">思考：高</option>
+							</select>
+
+							<select
+								id="roleProfileSelect"
+								className="topbar-select"
+								value={currentRoleProfile}
+								disabled={!session || isStreaming}
+								title="切换当前会话的执行角色配置（并按分层路由选择模型）"
+								onChange={(e) => onSelectRoleProfile(e.target.value)}
+							>
+								{(roleProfiles.length > 0
+									? roleProfiles
+									: [{ id: "general", name: "通用全能", shortLabel: "通用", description: "", defaultTier: "inherit", recommendedToolpacks: [] }]
+								).map((rp) => (
+									<option key={rp.id} value={rp.id} title={rp.description}>
+										角色：{rp.shortLabel}
+									</option>
+								))}
+							</select>
+
+							{workspace && (
+								<button
+									type="button"
+									id="btnApprovalMode"
+									className={`pill-toggle ${workspace.approval_mode}`}
+									title="切换工作区工具执行审批模式（受控审批 / 自动放行）"
+									onClick={handleToggleApprovalMode}
+								>
+									<span>模式：{approvalText}</span>
+								</button>
+							)}
+						</div>
+
+						<div className="composer-right-controls">
+							<button
+								type="button"
+								id="btnContextCompact"
+								className={`context-ring-btn ${ringLevel}`}
+								title={usageTooltip}
+								disabled={!session}
+								onClick={onCompactSession}
+							>
+								<svg width="18" height="18" viewBox="0 0 22 22">
+									<circle className="ring-bg" cx="11" cy="11" r={radius} strokeWidth="2.5" fill="none" />
+									<circle
+										className="ring-fg"
+										cx="11"
+										cy="11"
+										r={radius}
+										strokeWidth="2.5"
+										fill="none"
+										strokeDasharray={circumference}
+										strokeDashoffset={dashOffset}
+										transform="rotate(-90 11 11)"
+									/>
+								</svg>
+								<span>{clampedPct}%</span>
+							</button>
+
+							<button
+								type="button"
+								id="btnChatFind"
+								className={`composer-icon-btn${findOpen ? " active" : ""}`}
+								title="会内搜索 (Ctrl+F)"
+								onClick={() => {
+									setFindOpen((v) => !v);
+									setTimeout(() => findInputRef.current?.focus(), 20);
+								}}
+							>
+								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+									<circle cx="11" cy="11" r="8" />
+									<line x1="21" y1="21" x2="16.65" y2="16.65" />
+								</svg>
+							</button>
+
+							<button
+								type="button"
+								id="btnAttachImage"
+								className="composer-icon-btn"
+								title="添加截图或图片"
+								disabled={!session}
+								onClick={() => fileInputRef.current?.click()}
+							>
+								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+									<rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
+									<circle cx="8.5" cy="8.5" r="1.5" />
+									<polyline points="21 15 16 10 5 21" />
+								</svg>
+							</button>
+							<input
+								ref={fileInputRef}
+								id="imageFileInput"
+								type="file"
+								accept="image/*"
+								style={{ display: "none" }}
+								onChange={handleImageUpload}
+							/>
+
+							<button
+								type="button"
+								id="btnQuickBrowser"
+								className={`composer-icon-btn${previewOpen && previewTab === "browser" ? " active" : ""}`}
+								title="在右侧预览打开内置浏览器"
+								onClick={() => openPreview("browser")}
+							>
+								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+									<circle cx="12" cy="12" r="10" />
+									<line x1="2" y1="12" x2="22" y2="12" />
+									<path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z" />
+								</svg>
+							</button>
+
+							<button
+								type="button"
+								id="btnQuickTerminal"
+								className={`composer-icon-btn${previewOpen && previewTab === "terminal" ? " active" : ""}`}
+								title="在右侧预览打开 PTY 终端"
+								onClick={() => openPreview("terminal")}
+							>
+								<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+									<polyline points="4 17 10 11 4 5" />
+									<line x1="12" y1="19" x2="20" y2="19" />
+								</svg>
+							</button>
+
+							{isStreaming && (
+								<button type="button" className="btn-danger" onClick={onAbort}>
+									中断
+								</button>
+							)}
+							<button
+								type="button"
+								id="btnSendPrompt"
+								className="btn-primary"
+								disabled={!session || (!input.trim() && images.length === 0)}
+								onClick={handleSubmit}
+							>
+								{isStreaming ? "插话" : "发送"}
+							</button>
+						</div>
+					</div>
+				</div>
+			</div>
+		</main>
+	);
+}
