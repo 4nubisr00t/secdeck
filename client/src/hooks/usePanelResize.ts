@@ -51,14 +51,15 @@ export function usePanelResize() {
 
 		const onMove = (ev: MouseEvent) => {
 			const dx = ev.clientX - startX;
+			const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
 			if (target === "sidebar") {
-				setSidebarWidth(clamp(startWidth + dx, 180, 360));
+				setSidebarWidth(clamp(startWidth + dx, 190, Math.min(340, vw - 640)));
 			} else if (target === "preview") {
-				setPreviewWidth(clamp(startWidth - dx, 360, 760));
+				setPreviewWidth(clamp(startWidth - dx, 340, Math.max(340, Math.min(720, vw - 560))));
 			} else if (target === "ops") {
-				setOpsWidth(clamp(startWidth - dx, 420, 1080));
+				setOpsWidth(clamp(startWidth - dx, 400, Math.max(400, Math.min(960, vw - 500))));
 			} else {
-				setJianWidth(clamp(startWidth - dx, 240, 440));
+				setJianWidth(clamp(startWidth - dx, 240, Math.min(420, vw - 640)));
 			}
 		};
 

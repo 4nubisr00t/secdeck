@@ -20,6 +20,7 @@ import type {
 	OpsScopeConfig,
 	ProviderSummary,
 	RoleProfileDef,
+	RoleSkillMode,
 	Session,
 	SkillBundle,
 	SkillInfo,
@@ -84,8 +85,11 @@ export const api = {
 	createWorkspace: (payload: {
 		name: string;
 		description?: string;
+		root_dir?: string;
 		target_source_dir?: string;
 		approval_mode?: ApprovalMode;
+		exec_backend?: ExecBackendType;
+		role_profile?: string;
 		default_provider?: string | null;
 		default_model?: string | null;
 	}) =>
@@ -290,11 +294,19 @@ export const api = {
 
 	listSessions: (wsId: string) =>
 		req<{ sessions: Session[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/sessions`),
-	createSession: (wsId: string, title?: string) =>
-		req<{ session: Session }>(`/api/workspaces/${encodeURIComponent(wsId)}/sessions`, {
-			method: "POST",
-			body: JSON.stringify({ title }),
-		}),
+	createSession: (
+		wsId: string,
+		opts?: string | { title?: string; roleProfile?: string; enableRecommendedToolpacks?: boolean },
+	) => {
+		const payload = typeof opts === "string" ? { title: opts } : opts || {};
+		return req<{ session: Session; toolpacks?: ToolpackView[] }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/sessions`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		);
+	},
 	forkSession: (sessionId: string, title?: string) =>
 		req<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}/fork`, {
 			method: "POST",
@@ -398,8 +410,21 @@ export const api = {
 				body: JSON.stringify(patch),
 			},
 		),
-	listRoleProfiles: () =>
-		req<{ profiles: RoleProfileDef[]; modelRouting: ModelTierRouting }>("/api/role-profiles"),
+	listRoleProfiles: (wsId?: string) =>
+		req<{ profiles: RoleProfileDef[]; modelRouting: ModelTierRouting }>(
+			wsId ? `/api/role-profiles?workspaceId=${encodeURIComponent(wsId)}` : "/api/role-profiles",
+		),
+	updateRoleProfile: (
+		profileId: string,
+		patch: { skillMode?: RoleSkillMode; customSkills?: string[]; promptAddon?: string; workspaceId?: string },
+	) =>
+		req<{ profiles: RoleProfileDef[]; modelRouting: ModelTierRouting }>(
+			`/api/role-profiles/${encodeURIComponent(profileId)}`,
+			{
+				method: "PUT",
+				body: JSON.stringify(patch),
+			},
+		),
 	saveModelRouting: (routing: ModelTierRouting) =>
 		req<{ modelRouting: ModelTierRouting }>("/api/model-routing", {
 			method: "PUT",

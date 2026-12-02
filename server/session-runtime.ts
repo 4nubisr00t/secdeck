@@ -33,7 +33,11 @@ import { McpManager } from "./mcp-manager.js";
 import { createMemoryExtensionFactory, createMemoryTools } from "./memory-store.js";
 import { OpsGraphManager } from "./ops-graph.js";
 import { ProviderManager } from "./provider-manager.js";
-import { createRoleProfileExtensionFactory, getRoleProfileById, resolveModelForTier } from "./role-profiles.js";
+import {
+	createRoleProfileExtensionFactory,
+	getEffectiveRoleProfile,
+	resolveModelForTier,
+} from "./role-profiles.js";
 import { createRuntimeGuardsExtensionFactory } from "./runtime-guards.js";
 import { acquireSessionLock } from "./session-lock.js";
 import { SkillRegistry } from "./skill-registry.js";
@@ -43,6 +47,7 @@ import { createSubagentTools } from "./subagent-runner.js";
 import { createTodoTool, extractLatestTodosFromMessages } from "./todo-tool.js";
 import { ToolpackManager } from "./toolpack-manager.js";
 import { WorkflowEngine } from "./workflow-engine.js";
+import { getWorkspaceSessionsDir } from "./workspace-manager.js";
 import { installAssistantStreamGuard } from "../hanako/lib/pi-sdk/stream-guard.js";
 
 export interface ModelSummary {
@@ -120,19 +125,22 @@ export class SessionRuntimeManager {
 		}
 	}
 
-	createSessionRecord(workspace: WorkspaceRow, title?: string): SessionRow {
-		const sessionsDir = path.join(workspace.root_dir, "sessions");
+	createSessionRecord(workspace: WorkspaceRow, title?: string, roleProfile = "general"): SessionRow {
+		const sessionsDir = getWorkspaceSessionsDir(workspace);
 		fs.mkdirSync(sessionsDir, { recursive: true });
 		const sm = SessionManager.create(workspace.root_dir, sessionsDir);
 		const sessionFile = sm.getSessionFile() || path.join(sessionsDir, `${Date.now()}.jsonl`);
+		const profile = getEffectiveRoleProfile(roleProfile);
+		const tierModel = resolveModelForTier(this.modelRegistry, profile.defaultTier);
 
 		return insertSession({
 			workspace_id: workspace.id,
-			title: title?.trim() || "New Session",
+			title: title?.trim() || "新会话",
 			session_file: sessionFile,
-			provider: workspace.default_provider,
-			model: workspace.default_model,
+			provider: tierModel?.provider ?? workspace.default_provider,
+			model: tierModel?.id ?? workspace.default_model,
 			thinking_level: workspace.default_thinking || "medium",
+			role_profile: profile.id,
 		});
 	}
 
@@ -144,7 +152,7 @@ export class SessionRuntimeManager {
 			const ws = getWorkspaceById(source.workspace_id);
 			if (!ws) throw new Error(`Workspace not found: ${source.workspace_id}`);
 
-			const sessionsDir = path.join(ws.root_dir, "sessions");
+			const sessionsDir = getWorkspaceSessionsDir(ws);
 			fs.mkdirSync(sessionsDir, { recursive: true });
 
 			let targetFile: string;
@@ -198,13 +206,16 @@ export class SessionRuntimeManager {
 		return promise;
 	}
 
-	private async loadSessionInternal(sessionId: string): Promise<ActiveSessionEntry> {
+	private async loadSessionInternal(
+		sessionId: string,
+		preservedSubscribers?: Set<(event: unknown) => void>,
+	): Promise<ActiveSessionEntry> {
 		const row = getSessionById(sessionId);
 		if (!row) throw new Error(`Session not found: ${sessionId}`);
 		const ws = getWorkspaceById(row.workspace_id);
 		if (!ws) throw new Error(`Workspace not found for session: ${row.workspace_id}`);
 
-		const sessionsDir = path.join(ws.root_dir, "sessions");
+		const sessionsDir = getWorkspaceSessionsDir(ws);
 		fs.mkdirSync(sessionsDir, { recursive: true });
 
 		const sessionManager = fs.existsSync(row.session_file)
@@ -216,7 +227,7 @@ export class SessionRuntimeManager {
 			updateSession(row.id, { session_file: effectiveFile });
 		}
 
-		const subscribers = new Set<(event: unknown) => void>();
+		const subscribers = preservedSubscribers ?? new Set<(event: unknown) => void>();
 		const emit = (event: unknown) => {
 			this.streamStore.recordEvent(row.id, event);
 			for (const cb of subscribers) {
@@ -229,7 +240,7 @@ export class SessionRuntimeManager {
 		};
 
 		const settingsManager = SettingsManager.create(ws.root_dir, PI_AGENT_DIR);
-		const enabledSkills = this.skillRegistry.getEnabledPiSkills(ws.id);
+		const enabledSkills = this.skillRegistry.getSkillsForRole(ws.id, row.role_profile || "general").result;
 		const loader = new DefaultResourceLoader({
 			cwd: ws.root_dir,
 			agentDir: PI_AGENT_DIR,
@@ -276,6 +287,7 @@ export class SessionRuntimeManager {
 				approvalGateway: this.approvalGateway,
 				deferredCoordinator: this.deferredCoordinator,
 				executionBackend: this.executionBackend,
+				skillRegistry: this.skillRegistry,
 				emitToParent: emit,
 			}),
 			...createMemoryTools(ws.id, row.id),
@@ -466,14 +478,32 @@ export class SessionRuntimeManager {
 		model: { provider: string; id: string; name: string; reasoning: boolean } | null;
 	}> {
 		const entry = await this.getOrLoadSession(sessionId);
-		const profile = getRoleProfileById(profileId);
+		const profile = getEffectiveRoleProfile(profileId);
 		updateSession(sessionId, { role_profile: profile.id });
 		const tierModel = resolveModelForTier(this.modelRegistry, profile.defaultTier);
 		if (tierModel) {
-			await entry.agentSession.setModel(tierModel);
 			updateSession(sessionId, { provider: tierModel.provider, model: tierModel.id });
 		}
-		const activeModel = entry.agentSession.model;
+
+		// Reload idle AgentSession in-place preserving live WebSocket subscribers so the new assistant's
+		// curated skills and system prompt take effect cleanly on the next turn.
+		let activeEntry = entry;
+		if (!entry.agentSession.isStreaming) {
+			const preservedSubs = new Set(entry.subscribers);
+			entry.unsubscribePi();
+			entry.subscribers.clear();
+			entry.agentSession.dispose();
+			this.active.delete(sessionId);
+			const reloadPromise = this.loadSessionInternal(sessionId, preservedSubs).finally(() => {
+				this.loading.delete(sessionId);
+			});
+			this.loading.set(sessionId, reloadPromise);
+			activeEntry = await reloadPromise;
+		} else if (tierModel) {
+			await entry.agentSession.setModel(tierModel);
+		}
+
+		const activeModel = activeEntry.agentSession.model;
 		return {
 			roleProfile: profile.id,
 			model: activeModel

@@ -84,10 +84,14 @@ export function ChatPage({
 	const openPreview = useWorkbenchStore((s) => s.openPreview);
 	const openOps = useWorkbenchStore((s) => s.openOps);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
+	const openGuide = useWorkbenchStore((s) => s.openGuide);
+	const openNewSessionModal = useWorkbenchStore((s) => s.openNewSessionModal);
 	const togglePanel = useWorkbenchStore((s) => s.togglePanel);
 	const pendingComposerDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
 	const consumeComposerDraft = useWorkbenchStore((s) => s.consumeComposerDraft);
 	const setWorkspaces = useWorkbenchStore((s) => s.setWorkspaces);
+	const toolpacks = useWorkbenchStore((s) => s.toolpacks);
+	const opsGraph = useWorkbenchStore((s) => s.opsGraph);
 	const workspaceExecStatus = useWorkbenchStore((s) => s.workspaceExecStatus);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 
@@ -195,8 +199,9 @@ export function ChatPage({
 			{ command: "/ops", label: "/ops", desc: "打开独立作战图谱面板", action: () => openOps() },
 			{ command: "/browser", label: "/browser", desc: "在预览窗格打开内置浏览器", action: () => openPreview("browser") },
 			{ command: "/terminal", label: "/terminal", desc: "在预览窗格打开 PTY 终端", action: () => openPreview("terminal") },
+			{ command: "/help", label: "/help", desc: "打开 SecDeck 新手指南与概念速查", action: openGuide },
 		],
-		[onCompactSession, onNewSession, togglePanel, openOps, openPreview],
+		[onCompactSession, onNewSession, togglePanel, openOps, openPreview, openGuide],
 	);
 
 	const activeSlashMatches = useMemo(() => {
@@ -410,14 +415,185 @@ export function ChatPage({
 			<div className="chat-area" ref={listRef}>
 				<div className="chat-column">
 					{turns.length === 0 ? (
-						<div className="empty-chat">
-							<h2>工作区已就绪：{workspace?.name || "默认靶场"}</h2>
-							<p>
-								已启用工作区目录隔离、Hanako 核心守护运行态、SQLite 持久化状态、可开关技能包以及作用域受控浏览器与终端工具。
-							</p>
-							<p className="mono-sm">
-								目录：{workspace?.root_dir || "-"} | 模式：{approvalText} | 快捷：输入 `/` 调用命令，`@` 引用工作区文件，粘贴截图可随消息发送
-							</p>
+						<div className="onboarding-wrap" id="onboardingDashboard">
+							<div className="onboarding-hero">
+								<div style={{ minWidth: 0, flex: 1 }}>
+									<h2 className="onboarding-hero-title">
+										工作区就绪：{workspace?.name || "默认靶场"}
+									</h2>
+									<p className="onboarding-hero-sub">
+										Workspace 决定本地目录与 scope.json 边界，助手决定提示词/专属技能/模型分层，Session 仅承载本次记忆。
+									</p>
+								</div>
+								<div style={{ display: "flex", gap: "6px", flexShrink: 0, flexWrap: "wrap" }}>
+									<button
+										type="button"
+										id="btnEmptyNewSession"
+										className="btn-primary"
+										onClick={openNewSessionModal}
+									>
+										+ 选工作区/助手开新会话
+									</button>
+									<button
+										type="button"
+										id="btnEmptyOpenGuide"
+										className="btn-secondary"
+										onClick={openGuide}
+									>
+										新手上手指南
+									</button>
+								</div>
+							</div>
+
+							<div className="onboarding-section-title">
+								<span>第一步：开局就绪检查</span>
+								<span className="mono-sm">按需点右侧按钮即可直接配置</span>
+							</div>
+							<div className="onboarding-checklist" id="onboardingChecklist">
+								<div className="onboarding-step">
+									<div className="onboarding-step-meta">
+										<div className="onboarding-step-head">
+											<span>1. 模型与分层路由</span>
+											<span className={`badge ${models.some((m) => m.hasAuth) ? "ok" : "warn"}`}>
+												{models.some((m) => m.hasAuth)
+													? `已就绪 (${models.filter((m) => m.hasAuth).length})`
+													: "待配置"}
+											</span>
+										</div>
+										<div className="onboarding-step-desc">
+											至少配置一个 API Key，可选配 reasoning / fast 分层模型
+										</div>
+									</div>
+									<button type="button" className="btn-xs" onClick={() => openSettings("providers")}>
+										去配置
+									</button>
+								</div>
+
+								<div className="onboarding-step">
+									<div className="onboarding-step-meta">
+										<div className="onboarding-step-head">
+											<span>2. 目标范围 (scope.json)</span>
+											<span className={`badge ${opsGraph?.scope ? "ok" : ""}`}>
+												域名 {opsGraph?.scope.allowedDomains.length ?? 0} / 网段 {opsGraph?.scope.allowedIPs.length ?? 0}
+											</span>
+										</div>
+										<div className="onboarding-step-desc">
+											所有网络命令与 http_inspect 严格校验授权边界
+										</div>
+									</div>
+									<button type="button" className="btn-xs" onClick={() => openOps("manage")}>
+										设范围
+									</button>
+								</div>
+
+								<div className="onboarding-step">
+									<div className="onboarding-step-meta">
+										<div className="onboarding-step-head">
+											<span>3. 命令执行后端</span>
+											<span className={`badge ${workspaceExecStatus?.ready !== false ? "ok" : "warn"}`}>
+												{workspace?.exec_backend === "wsl"
+													? "WSL2"
+													: workspace?.exec_backend === "docker"
+														? "Docker"
+														: "宿主机"}
+											</span>
+										</div>
+										<div className="onboarding-step-desc">
+											{workspaceExecStatus?.summary || "支持宿主机 PowerShell、WSL2 Kali 与 Docker 容器"}
+										</div>
+									</div>
+									<button type="button" className="btn-xs" onClick={() => openSettings("workspace")}>
+										切环境
+									</button>
+								</div>
+
+								<div className="onboarding-step">
+									<div className="onboarding-step-meta">
+										<div className="onboarding-step-head">
+											<span>4. 能力包与助手技能</span>
+											<span className="badge ok">
+												能力包 {toolpacks.filter((t) => t.enabled).length}/{toolpacks.length}
+											</span>
+										</div>
+										<div className="onboarding-step-desc">
+											{workspace?.target_source_dir
+												? `已挂载只读源码，当前助手约 ${roleProfiles.find((r) => r.id === currentRoleProfile)?.activeSkillCount ?? 0} 项精简技能`
+												: `按助手精简装配技能；可在设置中微调 6 类专精助手`}
+										</div>
+									</div>
+									<button type="button" className="btn-xs" onClick={() => togglePanel("toolpacks")}>
+										开能力包
+									</button>
+								</div>
+							</div>
+
+							<div className="onboarding-section-title">
+								<span>第二步：选定助手模板快速开跑（自动切助手并填入可编辑起手指令）</span>
+							</div>
+							<div className="onboarding-missions" id="onboardingMissions">
+								{[
+									{
+										id: "web-audit",
+										title: "Web 靶场测绘与评估",
+										badge: "Web 评估助手",
+										desc: "资产梳理、认证鉴权测试与作用域内 HTTP 精细探测。",
+										prompt: "请先调用 ops_scope_get 确认当前授权范围，对种子目标进行接口与认证面测绘，将资产、可疑切入点与阶段总结实时写入作战图谱。",
+									},
+									{
+										id: "whitebox",
+										title: "白盒源码安全审计",
+										badge: "白盒审计助手",
+										desc: "基于只读源码检索高危 Sink 点与越权逻辑，绑定精确行号。",
+										prompt: "请使用 source_list 与 source_grep 梳理已挂载目标源码的路由入口、鉴权中间件与高危数据流（如命令执行/SQL/SSRF/反序列化），并将发现写入 Ops Graph。",
+									},
+									{
+										id: "miniprogram",
+										title: "微信小程序解包与逆向",
+										badge: "小程序分析助手",
+										desc: "结合 WMPF 工作台与编解码工具审计分包 JS、加签逻辑与隐藏接口。",
+										prompt: "请检查当前是否已接入 WMPF MCP 或已挂载小程序解包源码，定位全局配置与关键加签算法，使用 codec_* 解码密文与凭证，并将提取的 API 写入资产图谱。",
+									},
+									{
+										id: "mobile-re",
+										title: "移动 APK / 二进制逆向",
+										badge: "移动逆向助手",
+										desc: "盘点 adb/jadx/apktool/IDA 环境并开展静态组件或 Native 函数分析。",
+										prompt: "请先调用 mobile_env_check 核对本机 adb / jadx / apktool 与 IDA MCP 可用状态，再结合工作区目标制定静态解包与核心算法分析步骤。",
+									},
+								].map((m) => (
+									<button
+										key={m.id}
+										type="button"
+										id={`btnMission-${m.id}`}
+										className="mission-card"
+										onClick={() => {
+											if (session && currentRoleProfile !== m.id) {
+												onSelectRoleProfile(m.id);
+											}
+											setInput(m.prompt);
+											setTimeout(() => textareaRef.current?.focus(), 20);
+										}}
+									>
+										<div className="mission-card-top">
+											<span>{m.title}</span>
+											<span className="badge ok">{m.badge}</span>
+										</div>
+										<div className="mission-card-desc">{m.desc}</div>
+									</button>
+								))}
+							</div>
+
+							<div className="onboarding-zones" id="onboardingZones">
+								<div className="onboarding-zone-pill">
+									<strong>左侧栏：</strong>工作区切换、`+` 开局装配台、能力包/技能/MCP/知识库
+								</div>
+								<div className="onboarding-zone-pill">
+									<strong>中间主区：</strong>主会话 + 助手切换 + `/help` `/ops` `@文件` 快捷调用
+								</div>
+								<div className="onboarding-zone-pill">
+									<strong>右上角切换：</strong>独立作战图谱 / 浏览器与终端预览 / 右侧文件监控
+								</div>
+							</div>
 						</div>
 					) : (
 						turns.map((turn) => {
@@ -739,15 +915,15 @@ export function ChatPage({
 								className="topbar-select"
 								value={currentRoleProfile}
 								disabled={!session || isStreaming}
-								title="切换当前会话的执行角色配置（并按分层路由选择模型）"
+								title={`切换当前会话的统一助手预设（同时用于主会话提示词、专属技能与模型路由；当前约 ${roleProfiles.find((r) => r.id === currentRoleProfile)?.activeSkillCount ?? 0} 项技能）`}
 								onChange={(e) => onSelectRoleProfile(e.target.value)}
 							>
 								{(roleProfiles.length > 0
 									? roleProfiles
-									: [{ id: "general", name: "通用全能", shortLabel: "通用", description: "", defaultTier: "inherit", recommendedToolpacks: [] }]
+									: [{ id: "general", name: "通用指挥官", shortLabel: "通用指挥", description: "", defaultTier: "inherit", recommendedToolpacks: [] }]
 								).map((rp) => (
 									<option key={rp.id} value={rp.id} title={rp.description}>
-										角色：{rp.shortLabel}
+										助手：{rp.shortLabel}
 									</option>
 								))}
 							</select>

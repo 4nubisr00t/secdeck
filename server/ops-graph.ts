@@ -15,6 +15,7 @@ import {
 	upsertOpsEdge,
 	upsertOpsNode,
 } from "./db.js";
+import { getWorkspaceScopePath, getWorkspaceStateDir } from "./workspace-manager.js";
 
 export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report";
 
@@ -83,7 +84,7 @@ export class OpsGraphManager {
 	getScopeConfig(workspaceId: string): OpsScopeConfig {
 		const ws = getWorkspaceById(workspaceId);
 		if (!ws) return { ...DEFAULT_SCOPE };
-		const scopeFile = path.join(ws.root_dir, "scope.json");
+		const scopeFile = getWorkspaceScopePath(ws);
 		if (!fs.existsSync(scopeFile)) {
 			return { ...DEFAULT_SCOPE };
 		}
@@ -169,7 +170,7 @@ export class OpsGraphManager {
 		const ws = getWorkspaceById(workspaceId);
 		if (!ws) return;
 		const assets = listOpsNodesByWorkspace(workspaceId).filter((n) => n.node_type === "asset");
-		const assetsPath = path.join(ws.root_dir, "state", "assets.json");
+		const assetsPath = path.join(getWorkspaceStateDir(ws), "assets.json");
 		const payload = {
 			workspace: ws.slug,
 			updated_at: new Date().toISOString(),
@@ -204,8 +205,9 @@ export class OpsGraphManager {
 			seedTargets: nextPatch.seedTargets ? normalizeStringList(nextPatch.seedTargets, []) : current.seedTargets,
 			notes: nextPatch.notes !== undefined ? String(nextPatch.notes) : current.notes,
 		};
-		fs.mkdirSync(ws.root_dir, { recursive: true });
-		fs.writeFileSync(path.join(ws.root_dir, "scope.json"), JSON.stringify(merged, null, 2) + "\n", "utf8");
+		const scopeFile = getWorkspaceScopePath(ws);
+		fs.mkdirSync(path.dirname(scopeFile), { recursive: true });
+		fs.writeFileSync(scopeFile, JSON.stringify(merged, null, 2) + "\n", "utf8");
 		this.ensureScopeNodes(workspaceId);
 		this.syncAssetsJsonMirror(workspaceId);
 		return this.getWorkspaceGraph(workspaceId);

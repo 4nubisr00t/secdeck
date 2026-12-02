@@ -472,6 +472,7 @@ export interface ToolpackView {
 }
 
 export type ModelTier = "inherit" | "reasoning" | "fast";
+export type RoleSkillMode = "curated" | "custom" | "workspace" | "none";
 
 export interface RoleProfileDef {
 	id: string;
@@ -480,6 +481,11 @@ export interface RoleProfileDef {
 	description: string;
 	defaultTier: ModelTier;
 	recommendedToolpacks: string[];
+	skillMode?: RoleSkillMode;
+	customSkills?: string[];
+	activeSkills?: string[];
+	activeSkillCount?: number;
+	promptAddon?: string;
 }
 
 export interface ModelTierRouting {

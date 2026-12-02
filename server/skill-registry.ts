@@ -5,6 +5,7 @@ import type { LoadSkillsResult, Skill } from "@mariozechner/pi-coding-agent";
 import { loadSkillBundleStore, recordSkillBundle, saveSkillBundleStore } from "../hanako/lib/skill-bundles/store.js";
 import { parseSkillMetadata } from "../hanako/lib/skills/skill-metadata.js";
 import { DATA_DIR, loadLocalPresets } from "./config.js";
+import { getEffectiveRoleProfile, type RoleSkillMode } from "./role-profiles.js";
 import {
 	type SkillSourceRow,
 	deleteSkillSourceRow,
@@ -281,6 +282,67 @@ export class SkillRegistry {
 				},
 			}));
 		return { skills: piSkills, diagnostics: [] };
+	}
+
+	getSkillsForRole(
+		workspaceId: string,
+		roleProfileId: string,
+	): { result: LoadSkillsResult; matchedNames: string[]; skillMode: RoleSkillMode } {
+		const { skills } = this.listWorkspaceSkillBundles(workspaceId);
+		const profile = getEffectiveRoleProfile(roleProfileId);
+
+		let selected: DiscoveredSkillItem[] = [];
+		if (profile.skillMode === "none") {
+			selected = [];
+		} else if (profile.skillMode === "workspace") {
+			selected = skills.filter((s) => s.enabled);
+		} else if (profile.skillMode === "custom") {
+			const allow = new Set(profile.customSkills);
+			selected = skills.filter((s) => allow.has(s.name));
+		} else {
+			const prefBundles = new Set(profile.preferredBundles);
+			const keywords = profile.skillKeywords.map((k) => k.toLowerCase());
+			const scored = skills
+				.map((item) => {
+					const nameLower = item.name.toLowerCase();
+					const descLower = item.description.toLowerCase();
+					let score = prefBundles.has(item.bundleId) ? 4 : 0;
+					for (const kw of keywords) {
+						if (nameLower.includes(kw)) score += 3;
+						else if (descLower.includes(kw)) score += 1;
+					}
+					if (score > 0 && item.enabled) score += 1;
+					return { item, score };
+				})
+				.filter((x) => x.score > 0)
+				.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name));
+
+			if (scored.length > 0) {
+				selected = scored.slice(0, profile.maxCuratedSkills).map((x) => x.item);
+			} else {
+				selected = skills.filter((s) => s.enabled).slice(0, Math.min(6, profile.maxCuratedSkills));
+			}
+		}
+
+		const piSkills: Skill[] = selected.map((s) => ({
+			name: s.name,
+			description: s.description,
+			filePath: s.filePath,
+			baseDir: s.baseDir,
+			disableModelInvocation: s.disableModelInvocation,
+			sourceInfo: {
+				path: s.filePath,
+				source: s.sourceLabel,
+				scope: "user",
+				origin: "top-level",
+				baseDir: s.baseDir,
+			},
+		}));
+		return {
+			result: { skills: piSkills, diagnostics: [] },
+			matchedNames: selected.map((s) => s.name),
+			skillMode: profile.skillMode,
+		};
 	}
 
 	toggleSkill(workspaceId: string, skillName: string, enabled: boolean): void {

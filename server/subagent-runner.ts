@@ -1,3 +1,4 @@
+import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import {
@@ -11,7 +12,7 @@ import {
 	defineTool,
 } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
-import { EXTRA_SKILLS_DIRS, PI_AGENT_DIR } from "./config.js";
+import { PI_AGENT_DIR } from "./config.js";
 import {
 	type WorkspaceRow,
 	getSubagentRunById,
@@ -23,7 +24,9 @@ import {
 import type { ApprovalGateway } from "./approval-gateway.js";
 import type { DeferredResultCoordinator } from "./deferred-coordinator.js";
 import type { ExecutionBackendManager } from "./execution-backend.js";
-import { getRoleProfileById, resolveModelForTier } from "./role-profiles.js";
+import { getEffectiveRoleProfile, resolveModelForTier } from "./role-profiles.js";
+import type { SkillRegistry } from "./skill-registry.js";
+import { getWorkspaceSubagentsDir } from "./workspace-manager.js";
 
 interface ActiveSubagent {
 	runId: string;
@@ -70,19 +73,20 @@ export function createSubagentTools(deps: {
 	approvalGateway: ApprovalGateway;
 	deferredCoordinator: DeferredResultCoordinator;
 	executionBackend?: ExecutionBackendManager;
+	skillRegistry?: SkillRegistry;
 	emitToParent: (event: unknown) => void;
 }): ToolDefinition[] {
 	const spawnTool = defineTool({
 		name: "spawn_subagent",
 		label: "Spawn Subagent",
 		description:
-			"Delegate a bounded subtask to an isolated child AgentSession with its own context window, optional model override, and inherited workspace safety boundaries.",
+			"Delegate a bounded subtask to an isolated child AgentSession using a unified Role Assistant preset (general, web-audit, whitebox, miniprogram, mobile-re, verifier) with its curated skills, prompt addon, model tier routing, and inherited workspace safety boundaries.",
 		parameters: Type.Object({
 			role: Type.String({
-				description: "Short role label for the subagent (e.g., 'recon-parser', 'code-auditor', 'verifier').",
+				description: "Short task role label for tracking (e.g., 'recon-parser', 'source-auditor', 'poc-verifier').",
 			}),
 			task: Type.String({
-				description: "Clear, self-contained task prompt for the child agent.",
+				description: "Clear, self-contained task prompt for the child assistant.",
 			}),
 			provider: Type.Optional(
 				Type.String({ description: "Optional provider override (e.g., 'local-fast', 'deepseek')." }),
@@ -96,7 +100,7 @@ export function createSubagentTools(deps: {
 			roleProfile: Type.Optional(
 				Type.String({
 					description:
-						"Optional Role Profile ID (general, web-audit, whitebox, miniprogram, mobile-re, verifier) to apply domain prompt addon and tier model routing.",
+						"Unified Role Assistant ID (general, web-audit, whitebox, miniprogram, mobile-re, verifier). Applies the assistant's prompt addon, curated active skills, read-only defaults, and model tier routing.",
 				}),
 			),
 			readOnly: Type.Optional(
@@ -118,7 +122,7 @@ export function createSubagentTools(deps: {
 				};
 			}
 
-			const profile = params.roleProfile ? getRoleProfileById(params.roleProfile) : null;
+			const profile = params.roleProfile ? getEffectiveRoleProfile(params.roleProfile) : null;
 			const tierModel =
 				!params.provider && !params.model && profile
 					? resolveModelForTier(deps.modelRegistry, profile.defaultTier)
@@ -131,7 +135,8 @@ export function createSubagentTools(deps: {
 				selectedModel = deps.modelRegistry.getAll().find((m) => m.id === modelId);
 			}
 
-			const subagentsDir = path.join(ws.root_dir, "subagents");
+			const subagentsDir = getWorkspaceSubagentsDir(ws);
+			fs.mkdirSync(subagentsDir, { recursive: true });
 			const sessionManager = SessionManager.create(ws.root_dir, subagentsDir);
 			const sessionFile = sessionManager.getSessionFile() ?? null;
 
@@ -163,11 +168,17 @@ export function createSubagentTools(deps: {
 
 			const executeChild = async () => {
 				const settingsManager = SettingsManager.create(ws.root_dir, PI_AGENT_DIR);
+				const childRoleSkills = deps.skillRegistry
+					? deps.skillRegistry.getSkillsForRole(ws.id, profile?.id || "general").result
+					: { skills: [], diagnostics: [] };
 				const loader = new DefaultResourceLoader({
 					cwd: ws.root_dir,
 					agentDir: PI_AGENT_DIR,
 					settingsManager,
-					additionalSkillPaths: EXTRA_SKILLS_DIRS,
+					noSkills: true,
+					noThemes: true,
+					noPromptTemplates: true,
+					skillsOverride: () => childRoleSkills,
 					extensionFactories: [
 						...(deps.executionBackend ? [deps.executionBackend.createExtensionFactory(ws.id, getWorkspaceById)] : []),
 						deps.approvalGateway.createExtensionFactory({
@@ -180,10 +191,12 @@ export function createSubagentTools(deps: {
 				});
 				await loader.reload();
 
-				const toolsAllowlist = params.readOnly
+				const isReadOnly =
+					params.readOnly !== undefined ? params.readOnly : Boolean(profile?.readOnlySubagentDefault);
+				const toolsAllowlist = isReadOnly
 					? ["read", "grep", "find", "ls"]
 					: ["read", "bash", "edit", "write", "grep", "find", "ls"];
-				const customBashTool = !params.readOnly ? deps.executionBackend?.createBashToolForWorkspace(ws) : null;
+				const customBashTool = !isReadOnly ? deps.executionBackend?.createBashToolForWorkspace(ws) : null;
 
 				const { session: childSession } = await createAgentSession({
 					cwd: ws.root_dir,

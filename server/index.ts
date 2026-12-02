@@ -8,6 +8,7 @@ import { rollbackCheckpoint } from "./checkpoint-store.js";
 import { CLIENT_DIST_DIR, HOST, IDAPRO_MCP_PATH, PORT } from "./config.js";
 import {
 	type ApprovalMode,
+	type ExecBackendType,
 	type McpTransport,
 	type MemoryKind,
 	deleteMcpServerRow,
@@ -31,7 +32,14 @@ import {
 } from "./db.js";
 import type { OpsNodeType } from "./ops-graph.js";
 import { type ExecBackendConfig, validateExecBackendUpdate } from "./execution-backend.js";
-import { getModelTierRouting, listRoleProfiles, saveModelTierRouting } from "./role-profiles.js";
+import {
+	type RoleSkillMode,
+	getEffectiveRoleProfile,
+	getModelTierRouting,
+	listRoleProfiles,
+	saveModelTierRouting,
+	saveRoleProfileOverride,
+} from "./role-profiles.js";
 import { SessionRuntimeManager } from "./session-runtime.js";
 import { abortSubagentRun } from "./subagent-runner.js";
 import { type TerminalHandle, type TerminalProfile, spawnWorkspaceTerminal } from "./terminal-manager.js";
@@ -176,8 +184,11 @@ app.post("/api/workspaces", async (c) => {
 		name?: string;
 		slug?: string;
 		description?: string;
+		root_dir?: string;
 		target_source_dir?: string;
 		approval_mode?: ApprovalMode;
+		exec_backend?: ExecBackendType;
+		role_profile?: string;
 		default_provider?: string | null;
 		default_model?: string | null;
 		default_thinking?: string | null;
@@ -190,13 +201,15 @@ app.post("/api/workspaces", async (c) => {
 			name: body.name,
 			slug: body.slug,
 			description: body.description,
+			root_dir: body.root_dir,
 			target_source_dir: body.target_source_dir,
 			approval_mode: body.approval_mode,
+			exec_backend: body.exec_backend,
 			default_provider: body.default_provider,
 			default_model: body.default_model,
 			default_thinking: body.default_thinking,
 		});
-		const initialSession = runtime.createSessionRecord(ws, "Session 1");
+		const initialSession = runtime.createSessionRecord(ws, "新会话", body.role_profile || "general");
 		return c.json({ workspace: ws, initialSession }, 201);
 	} catch (err) {
 		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
@@ -732,11 +745,61 @@ app.patch("/api/workspaces/:id/toolpacks/:packId", async (c) => {
 	return c.json({ toolpack, toolpacks });
 });
 
+function buildEnrichedRoleProfiles(workspaceId?: string) {
+	const targetWsId = workspaceId || listWorkspaces()[0]?.id || "";
+	return listRoleProfiles().map((base) => {
+		const eff = getEffectiveRoleProfile(base.id);
+		const skillInfo = targetWsId
+			? runtime.skillRegistry.getSkillsForRole(targetWsId, base.id)
+			: { matchedNames: [] as string[], skillMode: eff.skillMode };
+		return {
+			id: eff.id,
+			name: eff.name,
+			shortLabel: eff.shortLabel,
+			description: eff.description,
+			defaultTier: eff.defaultTier,
+			recommendedToolpacks: eff.recommendedToolpacks,
+			skillMode: eff.skillMode,
+			customSkills: eff.customSkills,
+			activeSkills: skillInfo.matchedNames,
+			activeSkillCount: skillInfo.matchedNames.length,
+			promptAddon: eff.promptAddon,
+		};
+	});
+}
+
 app.get("/api/role-profiles", (c) => {
+	const workspaceId = c.req.query("workspaceId") || undefined;
 	return c.json({
-		profiles: listRoleProfiles(),
+		profiles: buildEnrichedRoleProfiles(workspaceId),
 		modelRouting: getModelTierRouting(),
 	});
+});
+
+app.put("/api/role-profiles/:id", async (c) => {
+	const profileId = c.req.param("id");
+	const body = (await c.req.json().catch(() => ({}))) as {
+		skillMode?: RoleSkillMode;
+		customSkills?: string[];
+		promptAddon?: string;
+		workspaceId?: string;
+	};
+	try {
+		saveRoleProfileOverride(profileId, {
+			skillMode: body.skillMode,
+			customSkills: body.customSkills,
+			promptAddon: body.promptAddon,
+		});
+		for (const ws of listWorkspaces()) {
+			runtime.refreshWorkspaceSessions(ws.id);
+		}
+		return c.json({
+			profiles: buildEnrichedRoleProfiles(body.workspaceId),
+			modelRouting: getModelTierRouting(),
+		});
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+	}
 });
 
 app.put("/api/model-routing", async (c) => {
@@ -1018,9 +1081,21 @@ app.get("/api/workspaces/:id/sessions", (c) => {
 app.post("/api/workspaces/:id/sessions", async (c) => {
 	const ws = getWorkspaceById(c.req.param("id"));
 	if (!ws) return c.json({ error: "Workspace not found" }, 404);
-	const body = (await c.req.json().catch(() => ({}))) as { title?: string };
-	const session = runtime.createSessionRecord(ws, body.title);
-	return c.json({ session }, 201);
+	const body = (await c.req.json().catch(() => ({}))) as {
+		title?: string;
+		roleProfile?: string;
+		enableRecommendedToolpacks?: boolean;
+	};
+	const session = runtime.createSessionRecord(ws, body.title, body.roleProfile || "general");
+	let toolpacks;
+	if (body.enableRecommendedToolpacks) {
+		const eff = getEffectiveRoleProfile(session.role_profile);
+		for (const packId of eff.recommendedToolpacks) {
+			await runtime.toolpackManager.updateWorkspaceToolpack(ws.id, packId, { enabled: true });
+		}
+		toolpacks = await runtime.toolpackManager.listWorkspaceToolpacks(ws.id);
+	}
+	return c.json({ session, toolpacks }, 201);
 });
 
 app.post("/api/sessions/:id/fork", async (c) => {

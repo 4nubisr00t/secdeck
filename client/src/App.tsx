@@ -4,9 +4,11 @@ import { AppTitlebar } from "./components/app/AppTitlebar";
 import { ChatSidebar } from "./components/app/ChatSidebar";
 import { ChatPage } from "./components/chat/ChatPage";
 import { RegionalErrorBoundary } from "./components/common/ErrorBoundary";
+import { QuickStartGuideModal } from "./components/guide/QuickStartGuideModal";
 import { OpsGraphPanel } from "./components/ops/OpsGraphPanel";
 import { PreviewPanel } from "./components/preview/PreviewPanel";
 import { WorkspaceCompanionRail } from "./components/right-workspace/WorkspaceCompanionRail";
+import { NewSessionModal } from "./components/session/NewSessionModal";
 import { SettingsModalShell } from "./components/settings/SettingsModalShell";
 import { usePanelResize } from "./hooks/usePanelResize";
 import { useWorkbenchStore } from "./stores/useWorkbenchStore";
@@ -26,6 +28,7 @@ export function App() {
 	const appendUserTurn = useWorkbenchStore((s) => s.appendUserTurn);
 	const setSessions = useWorkbenchStore((s) => s.setSessions);
 	const selectSession = useWorkbenchStore((s) => s.selectSession);
+	const openNewSessionModal = useWorkbenchStore((s) => s.openNewSessionModal);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 
 	const wsRef = useRef<WebSocket | null>(null);
@@ -68,10 +71,7 @@ export function App() {
 	}, []);
 
 	async function handleCreateSession() {
-		if (!activeWsId) return;
-		const res = await api.createSession(activeWsId);
-		setSessions((prev) => [res.session, ...prev]);
-		selectSession(res.session.id);
+		openNewSessionModal();
 	}
 
 	async function handleForkSession(sessionId: string) {
@@ -144,6 +144,14 @@ export function App() {
 
 			<RegionalErrorBoundary region="系统设置">
 				<SettingsModalShell />
+			</RegionalErrorBoundary>
+
+			<RegionalErrorBoundary region="新手指南">
+				<QuickStartGuideModal />
+			</RegionalErrorBoundary>
+
+			<RegionalErrorBoundary region="开局装配台">
+				<NewSessionModal />
 			</RegionalErrorBoundary>
 
 			{toast && <div className="toast-bar">{toast}</div>}

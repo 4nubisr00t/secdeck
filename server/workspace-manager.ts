@@ -51,28 +51,76 @@ function slugify(input: string): string {
 	return base || `ws-${Date.now().toString(36)}`;
 }
 
-export function initializeWorkspaceDirs(rootDir: string, name: string, slug: string): void {
+export function isManagedWorkspaceDir(rootDir: string): boolean {
+	const resolved = path.resolve(rootDir);
+	const managedRoot = path.resolve(WORKSPACES_DIR);
+	return resolved === managedRoot || resolved.startsWith(managedRoot + path.sep);
+}
+
+export function getWorkspaceMetaDir(ws: Pick<WorkspaceRow, "root_dir">): string {
+	const dotDir = path.join(ws.root_dir, ".secdeck");
+	if (fs.existsSync(dotDir) || !isManagedWorkspaceDir(ws.root_dir)) {
+		return dotDir;
+	}
+	return ws.root_dir;
+}
+
+export function getWorkspaceScopePath(ws: Pick<WorkspaceRow, "root_dir">): string {
+	const dotScope = path.join(ws.root_dir, ".secdeck", "scope.json");
+	if (fs.existsSync(dotScope)) return dotScope;
+	const rootScope = path.join(ws.root_dir, "scope.json");
+	if (fs.existsSync(rootScope)) return rootScope;
+	return path.join(getWorkspaceMetaDir(ws), "scope.json");
+}
+
+export function getWorkspaceSessionsDir(ws: Pick<WorkspaceRow, "root_dir">): string {
+	return path.join(getWorkspaceMetaDir(ws), "sessions");
+}
+
+export function getWorkspaceSubagentsDir(ws: Pick<WorkspaceRow, "root_dir">): string {
+	return path.join(getWorkspaceMetaDir(ws), "subagents");
+}
+
+export function getWorkspaceStateDir(ws: Pick<WorkspaceRow, "root_dir">): string {
+	return path.join(getWorkspaceMetaDir(ws), "state");
+}
+
+export function initializeWorkspaceDirs(
+	rootDir: string,
+	name: string,
+	slug: string,
+	options?: { useDotDir?: boolean },
+): void {
+	const hasLegacyRootScope = fs.existsSync(path.join(rootDir, "scope.json"));
+	const hasDotDir = fs.existsSync(path.join(rootDir, ".secdeck"));
+	const useDot =
+		options?.useDotDir !== undefined
+			? options.useDotDir
+			: hasDotDir || (!hasLegacyRootScope && !isManagedWorkspaceDir(rootDir));
+	const metaDir = useDot ? path.join(rootDir, ".secdeck") : rootDir;
+
 	const dirs = [
 		rootDir,
-		path.join(rootDir, "state"),
-		path.join(rootDir, "sessions"),
-		path.join(rootDir, "subagents"),
+		metaDir,
+		path.join(metaDir, "state"),
+		path.join(metaDir, "sessions"),
+		path.join(metaDir, "subagents"),
 	];
 	for (const d of dirs) {
 		fs.mkdirSync(d, { recursive: true });
 	}
 
-	const agentsPath = path.join(rootDir, "AGENTS.md");
+	const agentsPath = path.join(metaDir, "AGENTS.md");
 	if (!fs.existsSync(agentsPath)) {
 		fs.writeFileSync(agentsPath, defaultAgentsMd(name, slug), "utf8");
 	}
 
-	const scopePath = path.join(rootDir, "scope.json");
+	const scopePath = path.join(metaDir, "scope.json");
 	if (!fs.existsSync(scopePath)) {
 		fs.writeFileSync(scopePath, JSON.stringify(DEFAULT_SCOPE_JSON, null, 2) + "\n", "utf8");
 	}
 
-	const assetsPath = path.join(rootDir, "state", "assets.json");
+	const assetsPath = path.join(metaDir, "state", "assets.json");
 	if (!fs.existsSync(assetsPath)) {
 		fs.writeFileSync(
 			assetsPath,
@@ -85,12 +133,12 @@ export function initializeWorkspaceDirs(rootDir: string, name: string, slug: str
 		);
 	}
 
-	const testedPath = path.join(rootDir, "state", "tested.txt");
+	const testedPath = path.join(metaDir, "state", "tested.txt");
 	if (!fs.existsSync(testedPath)) {
 		fs.writeFileSync(testedPath, "# Tested vectors ledger\n", "utf8");
 	}
 
-	const findingsPath = path.join(rootDir, "state", "findings.md");
+	const findingsPath = path.join(metaDir, "state", "findings.md");
 	if (!fs.existsSync(findingsPath)) {
 		fs.writeFileSync(findingsPath, `# Verified Findings (${name})\n\n`, "utf8");
 	}
@@ -116,6 +164,7 @@ export function createWorkspace(input: {
 	name: string;
 	slug?: string;
 	description?: string;
+	root_dir?: string;
 	target_source_dir?: string;
 	approval_mode?: ApprovalMode;
 	exec_backend?: ExecBackendType;
@@ -129,8 +178,17 @@ export function createWorkspace(input: {
 	if (getWorkspaceBySlug(slug)) {
 		slug = `${slug}-${Date.now().toString(36).slice(-4)}`;
 	}
-	const rootDir = path.join(WORKSPACES_DIR, slug);
-	initializeWorkspaceDirs(rootDir, input.name, slug);
+	let rootDir = path.join(WORKSPACES_DIR, slug);
+	const customRoot = (input.root_dir ?? "").trim();
+	if (customRoot) {
+		const resolved = path.resolve(customRoot);
+		if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) {
+			throw new Error(`工作区目录路径不是有效的文件夹: ${customRoot}`);
+		}
+		fs.mkdirSync(resolved, { recursive: true });
+		rootDir = resolved;
+	}
+	initializeWorkspaceDirs(rootDir, input.name, slug, { useDotDir: true });
 	return insertWorkspace({
 		name: input.name.trim() || slug,
 		slug,
@@ -171,7 +229,8 @@ export function removeWorkspace(id: string): boolean {
 	const ws = getWorkspaceById(id);
 	if (!ws) return false;
 	const ok = deleteWorkspaceRow(id);
-	if (ok && fs.existsSync(ws.root_dir)) {
+	// Only remove managed workspace folders inside data/workspaces; never delete user-bound project folders
+	if (ok && isManagedWorkspaceDir(ws.root_dir) && fs.existsSync(ws.root_dir)) {
 		fs.rmSync(ws.root_dir, { recursive: true, force: true });
 	}
 	return ok;
@@ -192,9 +251,12 @@ export function listWorkspaceFiles(ws: WorkspaceRow, relDir = ""): WorkspaceFile
 	if (!fs.existsSync(dir)) return [];
 	const entries = fs.readdirSync(dir, { withFileTypes: true });
 	const results: WorkspaceFileEntry[] = [];
+	const cleanRel = relDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
 	for (const entry of entries) {
-		// Hide raw session/subagent jsonl dirs from top-level clutter unless navigated
-		if (!relDir && (entry.name === "sessions" || entry.name === "subagents")) continue;
+		// Hide raw session/subagent jsonl dirs from clutter at root or inside .secdeck/
+		if ((cleanRel === "" || cleanRel === ".secdeck") && (entry.name === "sessions" || entry.name === "subagents")) {
+			continue;
+		}
 		const full = path.join(dir, entry.name);
 		const st = fs.statSync(full);
 		results.push({
@@ -212,7 +274,13 @@ export function listWorkspaceFiles(ws: WorkspaceRow, relDir = ""): WorkspaceFile
 }
 
 export function readWorkspaceFile(ws: WorkspaceRow, relPath: string): string {
-	const target = resolveSafeWorkspacePath(ws, relPath);
+	let target = resolveSafeWorkspacePath(ws, relPath);
+	if ((!fs.existsSync(target) || fs.statSync(target).isDirectory()) && relPath === "scope.json") {
+		const fallback = getWorkspaceScopePath(ws);
+		if (fs.existsSync(fallback) && !fs.statSync(fallback).isDirectory()) {
+			target = fallback;
+		}
+	}
 	if (!fs.existsSync(target) || fs.statSync(target).isDirectory()) {
 		throw new Error(`File not found: ${relPath}`);
 	}

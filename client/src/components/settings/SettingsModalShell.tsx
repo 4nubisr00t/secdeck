@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { type SettingsTab, useWorkbenchStore } from "../../stores/useWorkbenchStore";
-import type { ApprovalMode, ExecBackendType } from "../../types";
+import type { ApprovalMode, ExecBackendType, RoleSkillMode } from "../../types";
 
 type ProviderApiProtocol =
 	| "openai-completions"
@@ -20,9 +20,16 @@ const NAV_ITEMS: NavItemDef[] = [
 	{
 		id: "workspace",
 		label: "工作区",
-		keywords: "workspace 工作区 创建 切换 scope agents.md 目录 execution wsl docker 执行后端 容器",
+		keywords: "workspace 工作区 创建 切换 scope agents.md 目录 execution wsl docker 执行后端 容器 .secdeck",
 		iconPath:
 			'<rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>',
+	},
+	{
+		id: "assistants",
+		label: "助手预设",
+		keywords: "assistant role profile 助手 角色 子代理 subagent 技能装配 skills prompt",
+		iconPath:
+			'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
 	},
 	{
 		id: "providers",
@@ -86,6 +93,8 @@ export function SettingsModalShell() {
 	const kbPresets = useWorkbenchStore((s) => s.kbPresets);
 	const browserState = useWorkbenchStore((s) => s.browserState);
 	const modelRouting = useWorkbenchStore((s) => s.modelRouting);
+	const roleProfiles = useWorkbenchStore((s) => s.roleProfiles);
+	const skills = useWorkbenchStore((s) => s.skills);
 	const execEnv = useWorkbenchStore((s) => s.execEnv);
 	const workspaceExecStatus = useWorkbenchStore((s) => s.workspaceExecStatus);
 
@@ -97,6 +106,7 @@ export function SettingsModalShell() {
 	const setKbSources = useWorkbenchStore((s) => s.setKbSources);
 	const setBrowserState = useWorkbenchStore((s) => s.setBrowserState);
 	const setModelRouting = useWorkbenchStore((s) => s.setModelRouting);
+	const setRoleProfiles = useWorkbenchStore((s) => s.setRoleProfiles);
 	const setExecEnv = useWorkbenchStore((s) => s.setExecEnv);
 	const setWorkspaceExecStatus = useWorkbenchStore((s) => s.setWorkspaceExecStatus);
 	const refreshExecutionState = useWorkbenchStore((s) => s.refreshExecutionState);
@@ -106,6 +116,7 @@ export function SettingsModalShell() {
 	// Create workspace state
 	const [wsName, setWsName] = useState("");
 	const [wsDesc, setWsDesc] = useState("");
+	const [wsRootDir, setWsRootDir] = useState("");
 	const [wsMode, setWsMode] = useState<ApprovalMode>("supervised");
 	const [wsModelKey, setWsModelKey] = useState("");
 	const [wsBusy, setWsBusy] = useState(false);
@@ -147,6 +158,26 @@ export function SettingsModalShell() {
 	const [kbName, setKbName] = useState("");
 	const [kbPath, setKbPath] = useState("");
 	const [kbKind, setKbKind] = useState("markdown");
+
+	// Unified Role Assistant editor state
+	const [selectedRoleEditId, setSelectedRoleEditId] = useState("general");
+	const [roleSkillMode, setRoleSkillMode] = useState<RoleSkillMode>("curated");
+	const [roleCustomSkills, setRoleCustomSkills] = useState<string[]>([]);
+	const [rolePromptAddon, setRolePromptAddon] = useState("");
+	const [roleSkillSearch, setRoleSkillSearch] = useState("");
+	const [roleEditBusy, setRoleEditBusy] = useState(false);
+
+	const activeRoleEdit = useMemo(() => {
+		if (roleProfiles.length === 0) return null;
+		return roleProfiles.find((r) => r.id === selectedRoleEditId) || roleProfiles[0];
+	}, [roleProfiles, selectedRoleEditId]);
+
+	useEffect(() => {
+		if (!activeRoleEdit) return;
+		setRoleSkillMode(activeRoleEdit.skillMode || "curated");
+		setRoleCustomSkills(activeRoleEdit.customSkills || activeRoleEdit.activeSkills || []);
+		setRolePromptAddon(activeRoleEdit.promptAddon || "");
+	}, [activeRoleEdit?.id, activeRoleEdit?.skillMode, activeRoleEdit?.promptAddon]);
 
 	// Execution backend state
 	const [execBackend, setExecBackend] = useState<ExecBackendType>("host");
@@ -238,6 +269,7 @@ export function SettingsModalShell() {
 			const res = await api.createWorkspace({
 				name: wsName.trim(),
 				description: wsDesc.trim(),
+				root_dir: wsRootDir.trim() || undefined,
 				approval_mode: wsMode,
 				default_provider,
 				default_model,
@@ -246,6 +278,7 @@ export function SettingsModalShell() {
 			selectWorkspace(res.workspace.id);
 			setWsName("");
 			setWsDesc("");
+			setWsRootDir("");
 			showToast(`已创建工作区：${res.workspace.name}`);
 		} finally {
 			setWsBusy(false);
@@ -802,6 +835,16 @@ export function SettingsModalShell() {
 											onChange={(e) => setWsDesc(e.target.value)}
 										/>
 									</label>
+									<label className="form-field">
+										<span>绑定本地文件夹（可选，留空则在 data/workspaces 下自动创建；运行态收敛到 .secdeck/）</span>
+										<input
+											id="wsRootDirInput"
+											className="input-control"
+											placeholder="例如：/path/to/your-project（不覆写原目录文件）"
+											value={wsRootDir}
+											onChange={(e) => setWsRootDir(e.target.value)}
+										/>
+									</label>
 									<div style={{ display: "flex", gap: "10px" }}>
 										<label className="form-field" style={{ flex: 1 }}>
 											<span>审批模式</span>
@@ -839,6 +882,163 @@ export function SettingsModalShell() {
 									</div>
 								</form>
 							</>
+						)}
+
+						{settingsTab === "assistants" && (
+							<div className="providers-split" id="assistantsSettingsPanel">
+								<div className="pv-list">
+									<div style={{ marginBottom: "4px" }}>
+										<span className="mono-sm" style={{ fontWeight: 600 }}>
+											统一助手预设 ({roleProfiles.length})
+										</span>
+									</div>
+									{roleProfiles.map((rp) => {
+										const isActive = activeRoleEdit?.id === rp.id;
+										return (
+											<button
+												key={rp.id}
+												type="button"
+												id={`btnSelectRoleEdit-${rp.id}`}
+												className={`pv-item${isActive ? " active" : ""}`}
+												onClick={() => setSelectedRoleEditId(rp.id)}
+											>
+												<span className="pv-item-left">
+													<span className="pv-item-name">{rp.name}</span>
+												</span>
+												<span className="badge">{rp.activeSkillCount ?? 0}</span>
+											</button>
+										);
+									})}
+								</div>
+
+								<div className="pv-detail">
+									{activeRoleEdit && (
+										<div className="inspector-card" style={{ gap: "10px" }}>
+											<div className="section-header">
+												<span>{activeRoleEdit.name} ({activeRoleEdit.id})</span>
+												<span className="badge ok">
+													当前激活 {activeRoleEdit.activeSkillCount ?? 0} 项技能
+												</span>
+											</div>
+											<div className="mono-sm">{activeRoleEdit.description}</div>
+
+											<div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "flex-end" }}>
+												<label className="form-field" style={{ flex: 1, minWidth: "200px" }}>
+													<span>技能装配策略</span>
+													<select
+														id="roleSkillModeSelect"
+														className="select-control"
+														value={roleSkillMode}
+														onChange={(e) => setRoleSkillMode(e.target.value as RoleSkillMode)}
+													>
+														<option value="curated">按助手领域自动精简装配（推荐）</option>
+														<option value="custom">自定义勾选专属技能集</option>
+														<option value="workspace">跟随当前工作区全部启用技能</option>
+														<option value="none">零技能模式（仅保留提示词与工具）</option>
+													</select>
+												</label>
+												<div className="mono-sm" style={{ paddingBottom: "6px" }}>
+													模型分层：{activeRoleEdit.defaultTier} | 推荐能力包：{activeRoleEdit.recommendedToolpacks.join(", ") || "无"}
+												</div>
+											</div>
+
+											<div style={{ display: "flex", gap: "4px", flexWrap: "wrap", alignItems: "center" }}>
+												<span className="mono-sm">本次注入技能：</span>
+												{(activeRoleEdit.activeSkills || []).length === 0 ? (
+													<span className="mono-sm">无</span>
+												) : (
+													(activeRoleEdit.activeSkills || []).map((name) => (
+														<code key={name} className="badge">{name}</code>
+													))
+												)}
+											</div>
+
+											{roleSkillMode === "custom" && (
+												<div style={{ display: "flex", flexDirection: "column", gap: "6px", borderTop: "1px solid var(--border)", paddingTop: "8px" }}>
+													<input
+														id="roleCustomSkillSearch"
+														className="input-control"
+														value={roleSkillSearch}
+														onChange={(e) => setRoleSkillSearch(e.target.value)}
+														placeholder="筛选技能名称以加入当前助手..."
+													/>
+													<div className="bundle-skills-list" style={{ maxHeight: "170px" }}>
+														{skills
+															.filter((s) => {
+																const q = roleSkillSearch.trim().toLowerCase();
+																return !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q);
+															})
+															.slice(0, 60)
+															.map((s) => {
+																const checked = roleCustomSkills.includes(s.name);
+																return (
+																	<label key={s.name} className="bundle-skill-row">
+																		<input
+																			type="checkbox"
+																			checked={checked}
+																			onChange={(e) => {
+																				const on = e.target.checked;
+																				setRoleCustomSkills((prev) =>
+																					on ? [...prev, s.name] : prev.filter((n) => n !== s.name),
+																				);
+																			}}
+																		/>
+																		<span className="bundle-skill-meta">
+																			<strong style={{ fontSize: "12px" }}>{s.name}</strong>
+																			<div className="mono-sm">{s.description}</div>
+																		</span>
+																	</label>
+																);
+															})}
+													</div>
+												</div>
+											)}
+
+											<label className="form-field">
+												<span>助手系统提示词（主会话与 spawn_subagent 子代理共用）</span>
+												<textarea
+													id="rolePromptAddonInput"
+													className="input-control"
+													rows={4}
+													value={rolePromptAddon}
+													onChange={(e) => setRolePromptAddon(e.target.value)}
+												/>
+											</label>
+
+											<div style={{ display: "flex", justifyContent: "flex-end" }}>
+												<button
+													type="button"
+													id="btnSaveRoleProfile"
+													className="btn-primary"
+													disabled={roleEditBusy}
+													onClick={async () => {
+														setRoleEditBusy(true);
+														try {
+															const res = await api.updateRoleProfile(
+																activeRoleEdit.id,
+																{
+																	skillMode: roleSkillMode,
+																	customSkills: roleCustomSkills,
+																	promptAddon: rolePromptAddon,
+																	workspaceId: activeWsId || undefined,
+																},
+															);
+															setRoleProfiles(res.profiles);
+															showToast(`已保存助手「${activeRoleEdit.name}」装配配置`);
+														} catch (err) {
+															showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+														} finally {
+															setRoleEditBusy(false);
+														}
+													}}
+												>
+													{roleEditBusy ? "保存中..." : "保存助手配置"}
+												</button>
+											</div>
+										</div>
+									)}
+								</div>
+							</div>
 						)}
 
 						{settingsTab === "providers" && (

@@ -13,6 +13,7 @@ import {
 	updateAuditOutcomeByCallId,
 } from "./db.js";
 import { redactSecrets } from "./redactor.js";
+import { getWorkspaceScopePath } from "./workspace-manager.js";
 
 export interface ScopeConfig {
 	enabled?: boolean;
@@ -166,7 +167,7 @@ function extractNetworkTargets(command: string, ignoredTokens: Set<string>): { i
 }
 
 function loadWorkspaceScope(ws: WorkspaceRow): { config: ScopeConfig | null; error?: string } {
-	const scopePath = path.join(ws.root_dir, "scope.json");
+	const scopePath = getWorkspaceScopePath(ws);
 	if (!fs.existsSync(scopePath)) return { config: null };
 	try {
 		return { config: JSON.parse(fs.readFileSync(scopePath, "utf8")) as ScopeConfig };

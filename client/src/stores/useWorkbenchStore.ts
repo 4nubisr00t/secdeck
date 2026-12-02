@@ -40,7 +40,7 @@ export type PreviewTab = "browser" | "terminal" | "editor";
 export type OpsViewMode = "all" | "recon" | "campaign" | "manage";
 export type RightWorkspaceTab = "files" | "checkpoints";
 export type FloatingPanelId = "activity" | "workflows" | "skills" | "mcp" | "kb" | "toolpacks" | null;
-export type SettingsTab = "workspace" | "providers" | "security" | "mcp" | "kb" | "browser" | "general";
+export type SettingsTab = "workspace" | "assistants" | "providers" | "security" | "mcp" | "kb" | "browser" | "general";
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -64,6 +64,8 @@ export interface WorkbenchState {
 	activePanel: FloatingPanelId;
 	settingsOpen: boolean;
 	settingsTab: SettingsTab;
+	guideOpen: boolean;
+	newSessionModalOpen: boolean;
 	browserCardCollapsed: boolean;
 	toast: string | null;
 
@@ -139,6 +141,11 @@ export interface WorkbenchState {
 	openSettings: (tab?: SettingsTab) => void;
 	closeSettings: () => void;
 	setSettingsTab: (tab: SettingsTab) => void;
+	openGuide: () => void;
+	closeGuide: () => void;
+	toggleGuide: () => void;
+	openNewSessionModal: () => void;
+	closeNewSessionModal: () => void;
 	resetLayout: () => void;
 	setBrowserCardCollapsed: (collapsed: boolean) => void;
 	showToast: (msg: string) => void;
@@ -170,6 +177,8 @@ export interface WorkbenchState {
 	setToolpacks: (toolpacks: ToolpackView[]) => void;
 	refreshToolpacks: () => Promise<void>;
 	setModelRouting: (routing: ModelTierRouting) => void;
+	setRoleProfiles: (profiles: RoleProfileDef[]) => void;
+	refreshRoleProfiles: (wsId?: string) => Promise<void>;
 	setCurrentRoleProfile: (profileId: string) => void;
 	setExecEnv: (env: ExecutionEnvProbe | null) => void;
 	setWorkspaceExecStatus: (status: WorkspaceExecStatus | null) => void;
@@ -183,11 +192,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	jianOpen: true,
 	jianWidth: 292,
 	previewOpen: false,
-	previewWidth: 540,
+	previewWidth: 500,
 	previewTab: "browser",
 	opsOpen: false,
 	opsFullscreen: false,
-	opsWidth: 580,
+	opsWidth: 600,
 	opsViewMode: "all",
 	selectedOpsNodeId: null,
 	pendingComposerDraft: null,
@@ -196,6 +205,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	activePanel: null,
 	settingsOpen: false,
 	settingsTab: "workspace",
+	guideOpen: false,
+	newSessionModalOpen: false,
 	browserCardCollapsed: false,
 	toast: null,
 
@@ -248,22 +259,42 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
 	// UI Actions
 	toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
-	toggleJian: () => set((s) => ({ jianOpen: !s.jianOpen })),
+	toggleJian: () =>
+		set((s) => {
+			const nextOpen = !s.jianOpen;
+			const isNarrow = typeof window === "undefined" || window.innerWidth < 1600;
+			return {
+				jianOpen: nextOpen,
+				previewOpen: nextOpen && isNarrow ? false : s.previewOpen,
+				opsOpen: nextOpen && isNarrow ? false : s.opsOpen,
+				opsFullscreen: nextOpen && isNarrow ? false : s.opsFullscreen,
+			};
+		}),
 	togglePreview: () =>
+		set((s) => {
+			const nextOpen = !s.previewOpen;
+			const isNarrow = typeof window === "undefined" || window.innerWidth < 1600;
+			return {
+				previewOpen: nextOpen,
+				opsOpen: nextOpen ? false : s.opsOpen,
+				opsFullscreen: nextOpen ? false : s.opsFullscreen,
+				activePanel: nextOpen ? null : s.activePanel,
+				jianOpen: nextOpen ? (isNarrow ? false : s.jianOpen) : true,
+			};
+		}),
+	openPreview: (tab) => {
+		const isNarrow = typeof window === "undefined" || window.innerWidth < 1600;
 		set((s) => ({
-			previewOpen: !s.previewOpen,
-			opsOpen: !s.previewOpen ? false : s.opsOpen,
-			opsFullscreen: !s.previewOpen ? false : s.opsFullscreen,
-		})),
-	openPreview: (tab) =>
-		set({
 			previewOpen: true,
 			previewTab: tab,
 			opsOpen: false,
 			opsFullscreen: false,
-			browserCardCollapsed: tab === "browser" ? false : get().browserCardCollapsed,
-		}),
-	closePreview: () => set({ previewOpen: false }),
+			activePanel: null,
+			jianOpen: isNarrow ? false : s.jianOpen,
+			browserCardCollapsed: tab === "browser" ? false : s.browserCardCollapsed,
+		}));
+	},
+	closePreview: () => set({ previewOpen: false, jianOpen: true }),
 	setSidebarWidth: (w) => set({ sidebarWidth: w }),
 	setJianWidth: (w) => set({ jianWidth: w }),
 	setPreviewWidth: (w) => set({ previewWidth: w }),
@@ -299,11 +330,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	},
 	setRightWorkspaceTab: (tab) => set({ rightWorkspaceTab: tab }),
 	setMemoryDrawerOpen: (open) => set({ memoryDrawerOpen: open }),
-	togglePanel: (panel) => set((s) => ({ activePanel: s.activePanel === panel ? null : panel })),
+	togglePanel: (panel) => set((s) => ({ activePanel: s.activePanel === panel ? null : panel, guideOpen: false })),
 	closePanel: () => set({ activePanel: null }),
-	openSettings: (tab) => set((s) => ({ activePanel: null, settingsOpen: true, settingsTab: tab ?? s.settingsTab })),
+	openSettings: (tab) => set((s) => ({ activePanel: null, guideOpen: false, settingsOpen: true, settingsTab: tab ?? s.settingsTab })),
 	closeSettings: () => set({ settingsOpen: false }),
 	setSettingsTab: (tab) => set({ settingsTab: tab }),
+	openGuide: () => set({ activePanel: null, settingsOpen: false, newSessionModalOpen: false, guideOpen: true }),
+	closeGuide: () => set({ guideOpen: false }),
+	toggleGuide: () => set((s) => ({ activePanel: null, settingsOpen: false, newSessionModalOpen: false, guideOpen: !s.guideOpen })),
+	openNewSessionModal: () => set({ activePanel: null, settingsOpen: false, guideOpen: false, newSessionModalOpen: true }),
+	closeNewSessionModal: () => set({ newSessionModalOpen: false }),
 	resetLayout: () =>
 		set({
 			sidebarOpen: true,
@@ -311,10 +347,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			jianOpen: true,
 			jianWidth: 292,
 			previewOpen: false,
-			previewWidth: 540,
+			previewWidth: 500,
 			opsOpen: false,
 			opsFullscreen: false,
-			opsWidth: 660,
+			opsWidth: 600,
 		}),
 	setBrowserCardCollapsed: (collapsed) => set({ browserCardCollapsed: collapsed }),
 	showToast: (msg) => {
@@ -361,7 +397,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	},
 
 	loadWorkspaceResources: async (wsId, fileToOpen = "scope.json") => {
-		const [sesRes, filesRes, sourceRes, skillsRes, auditRes, chkRes, memRes, mcpRes, kbRes, wfRes, brRes, opsRes, tpRes, execRes] = await Promise.all([
+		const [sesRes, filesRes, sourceRes, skillsRes, auditRes, chkRes, memRes, mcpRes, kbRes, wfRes, brRes, opsRes, tpRes, execRes, rpRes] = await Promise.all([
 			api.listSessions(wsId),
 			api.listWorkspaceFiles(wsId),
 			api.listTargetSourceFiles(wsId).catch(() => ({ root: "", files: [] })),
@@ -376,6 +412,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			api.getOpsGraph(wsId).catch(() => ({ graph: null })),
 			api.listToolpacks(wsId).catch(() => ({ toolpacks: [] })),
 			api.getWorkspaceExecution(wsId).catch(() => ({ env: null, status: null })),
+			api.listRoleProfiles(wsId).catch(() => ({ profiles: [], modelRouting: get().modelRouting })),
 		]);
 
 		let fileContent = "";
@@ -405,6 +442,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			browserState: brRes.state,
 			opsGraph: opsRes.graph,
 			toolpacks: tpRes.toolpacks,
+			roleProfiles: rpRes.profiles.length > 0 ? rpRes.profiles : s.roleProfiles,
+			modelRouting: rpRes.modelRouting,
 			execEnv: execRes.env ?? get().execEnv,
 			workspaceExecStatus: execRes.status,
 			selectedOpsNodeId: null,
@@ -667,6 +706,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 		set({ toolpacks: res.toolpacks });
 	},
 	setModelRouting: (modelRouting) => set({ modelRouting }),
+	setRoleProfiles: (roleProfiles) => set({ roleProfiles }),
+	refreshRoleProfiles: async (wsId) => {
+		const id = wsId ?? get().activeWsId ?? undefined;
+		const res = await api.listRoleProfiles(id).catch(() => null);
+		if (res) {
+			set({ roleProfiles: res.profiles, modelRouting: res.modelRouting });
+		}
+	},
 	setCurrentRoleProfile: (currentRoleProfile) => set({ currentRoleProfile }),
 	setExecEnv: (execEnv) => set({ execEnv }),
 	setWorkspaceExecStatus: (workspaceExecStatus) => set({ workspaceExecStatus }),

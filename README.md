@@ -18,9 +18,9 @@
     - `wmpf-pack`: Probes local WMPF Mini-Program HTTP MCP endpoint and provides one-click workspace HTTP MCP binding.
     - `mobile-re-pack`: Probes `adb`, `jadx`, `apktool`, and optional IDA Pro MCP server path (`mobile_env_check`).
     - `http-pack`: Scope-checked `http_inspect` tool supporting direct requests or local proxy routing (e.g., Yakit / Burp).
-- **Composable Role Profiles & Model Tier Routing (`角色配置与分层路由`)**
-  - 6 built-in execution profiles (`general`, `web-audit`, `whitebox`, `miniprogram`, `mobile-re`, `verifier`) selectable per session and in `spawn_subagent(roleProfile=...)`.
-  - Global Model Tier Routing (`reasoning` vs `fast`) in Settings so profile switches and subagent spawns automatically select matching models when configured.
+- **Unified Role Assistants & Curated Skill Loadouts (`统一助手预设与按角色装配`)**
+  - Workspaces bind any local project folder cleanly (`scope.json`, session JSONL, and state converge under `.secdeck/` without modifying project files); Sessions carry conversation memory while Role Assistants (`general`, `web-audit`, `whitebox`, `miniprogram`, `mobile-re`, `verifier`) share the same system prompt, curated skill set (`curated` / `custom` / `workspace` / `none`), and model tier routing across both main sessions and `spawn_subagent`.
+  - Pre-session Launcher (`+`) lets operators pick the target workspace and opening assistant with optional one-click activation of recommended toolpacks, paired with an interactive onboarding dashboard and Quick-Start Guide (`/help`).
 - **Read-Only Target Source Mount (`目标源码只读挂载`)**
   - Attach a local source directory or decompiled output folder per workspace; inspect cleanly via `source_list`, `source_read`, `source_grep`, and a read-only editor lock in the UI without risking accidental modification.
 - **Granular MCP Tool Filtering & Dynamic Extensions**
