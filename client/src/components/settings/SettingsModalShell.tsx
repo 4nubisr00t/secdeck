@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { type SettingsTab, useWorkbenchStore } from "../../stores/useWorkbenchStore";
-import type { ApprovalMode } from "../../types";
+import type { ApprovalMode, ExecBackendType } from "../../types";
 
 type ProviderApiProtocol =
 	| "openai-completions"
@@ -20,7 +20,7 @@ const NAV_ITEMS: NavItemDef[] = [
 	{
 		id: "workspace",
 		label: "工作区",
-		keywords: "workspace 工作区 创建 切换 scope agents.md 目录",
+		keywords: "workspace 工作区 创建 切换 scope agents.md 目录 execution wsl docker 执行后端 容器",
 		iconPath:
 			'<rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>',
 	},
@@ -86,6 +86,8 @@ export function SettingsModalShell() {
 	const kbPresets = useWorkbenchStore((s) => s.kbPresets);
 	const browserState = useWorkbenchStore((s) => s.browserState);
 	const modelRouting = useWorkbenchStore((s) => s.modelRouting);
+	const execEnv = useWorkbenchStore((s) => s.execEnv);
+	const workspaceExecStatus = useWorkbenchStore((s) => s.workspaceExecStatus);
 
 	const setWorkspaces = useWorkbenchStore((s) => s.setWorkspaces);
 	const selectWorkspace = useWorkbenchStore((s) => s.selectWorkspace);
@@ -95,6 +97,9 @@ export function SettingsModalShell() {
 	const setKbSources = useWorkbenchStore((s) => s.setKbSources);
 	const setBrowserState = useWorkbenchStore((s) => s.setBrowserState);
 	const setModelRouting = useWorkbenchStore((s) => s.setModelRouting);
+	const setExecEnv = useWorkbenchStore((s) => s.setExecEnv);
+	const setWorkspaceExecStatus = useWorkbenchStore((s) => s.setWorkspaceExecStatus);
+	const refreshExecutionState = useWorkbenchStore((s) => s.refreshExecutionState);
 
 	const [searchQuery, setSearchQuery] = useState("");
 
@@ -142,6 +147,38 @@ export function SettingsModalShell() {
 	const [kbName, setKbName] = useState("");
 	const [kbPath, setKbPath] = useState("");
 	const [kbKind, setKbKind] = useState("markdown");
+
+	// Execution backend state
+	const [execBackend, setExecBackend] = useState<ExecBackendType>("host");
+	const [execWslDistro, setExecWslDistro] = useState("kali-linux");
+	const [execWslWorkdir, setExecWslWorkdir] = useState("");
+	const [execDockerContainer, setExecDockerContainer] = useState("");
+	const [execDockerImage, setExecDockerImage] = useState("kalilinux/kali-rolling");
+	const [execDockerWorkdir, setExecDockerWorkdir] = useState("/workspace");
+	const [execDockerNetwork, setExecDockerNetwork] = useState<"bridge" | "host" | "none">("bridge");
+	const [execMountWorkspace, setExecMountWorkspace] = useState(true);
+	const [execMountSourceRo, setExecMountSourceRo] = useState(true);
+	const [execBusy, setExecBusy] = useState(false);
+	const [execTestResult, setExecTestResult] = useState<{
+		ok: boolean;
+		exitCode: number | null;
+		output: string;
+		durationMs: number;
+	} | null>(null);
+
+	useEffect(() => {
+		if (!workspaceExecStatus) return;
+		setExecBackend(workspaceExecStatus.backend || "host");
+		setExecWslDistro(workspaceExecStatus.config.wslDistro || "kali-linux");
+		setExecWslWorkdir(workspaceExecStatus.config.wslWorkdir || "");
+		setExecDockerContainer(workspaceExecStatus.config.dockerContainer || "");
+		setExecDockerImage(workspaceExecStatus.config.dockerImage || "kalilinux/kali-rolling");
+		setExecDockerWorkdir(workspaceExecStatus.config.dockerWorkdir || "/workspace");
+		setExecDockerNetwork(workspaceExecStatus.config.dockerNetwork || "bridge");
+		setExecMountWorkspace(workspaceExecStatus.config.mountWorkspace !== false);
+		setExecMountSourceRo(workspaceExecStatus.config.mountTargetSourceRo !== false);
+		setExecTestResult(null);
+	}, [workspaceExecStatus, activeWsId]);
 
 	useEffect(() => {
 		if (!settingsOpen) return;
@@ -403,6 +440,343 @@ export function SettingsModalShell() {
 										)}
 									</div>
 								</form>
+
+								<div className="inspector-card" id="workspaceExecBackendCard" style={{ gap: "10px" }}>
+									<div className="section-header">
+										<span>执行后端 (Execution Backend)</span>
+										<div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+											<span className={`badge ${workspaceExecStatus?.ready ? "ok" : "warn"}`}>
+												{workspaceExecStatus?.summary || "未探测"}
+											</span>
+											<button
+												type="button"
+												id="btnRefreshExecEnv"
+												className="btn-xs"
+												disabled={execBusy}
+												onClick={async () => {
+													setExecBusy(true);
+													try {
+														await refreshExecutionState();
+														showToast("已刷新本地 WSL2 / Docker 环境状态");
+													} finally {
+														setExecBusy(false);
+													}
+												}}
+											>
+												重新探测
+											</button>
+										</div>
+									</div>
+
+									<div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "flex-end" }}>
+										<label className="form-field" style={{ flex: 1, minWidth: "200px" }}>
+											<span>命令路由目标</span>
+											<select
+												id="wsExecBackendSelect"
+												className="select-control"
+												value={execBackend}
+												disabled={execBusy || !activeWorkspace}
+												onChange={(e) => setExecBackend(e.target.value as ExecBackendType)}
+											>
+												<option value="host">宿主机 (Host PowerShell / Shell)</option>
+												<option value="wsl">WSL2 Linux ({execEnv?.wslDistros[0] || "kali-linux"})</option>
+												<option value="docker">Docker 容器 (持久化隔离沙箱)</option>
+											</select>
+										</label>
+										<div className="mono-sm" style={{ flex: 2, minWidth: "220px", paddingBottom: "6px" }}>
+											环境探测：WSL2 {execEnv?.wslAvailable ? `可用 (${execEnv.wslDistros.join(", ")})` : "不可用"} | Docker {execEnv?.dockerAvailable ? execEnv.dockerVersion : "未检测到"}
+										</div>
+									</div>
+
+									{execBackend === "wsl" && (
+										<div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+											<label className="form-field" style={{ flex: 1, minWidth: "180px" }}>
+												<span>WSL2 发行版</span>
+												<select
+													id="execWslDistroSelect"
+													className="select-control"
+													value={execWslDistro}
+													onChange={(e) => setExecWslDistro(e.target.value)}
+												>
+													{Array.from(new Set([execWslDistro, ...(execEnv?.wslDistros || ["kali-linux"])])).map((d) => (
+														<option key={d} value={d}>{d}</option>
+													))}
+												</select>
+											</label>
+											<label className="form-field" style={{ flex: 2, minWidth: "220px" }}>
+												<span>Linux 工作目录（留空则自动映射当前工作区）</span>
+												<input
+													id="execWslWorkdirInput"
+													className="input-control"
+													value={execWslWorkdir}
+													onChange={(e) => setExecWslWorkdir(e.target.value)}
+													placeholder="可选，例如 ~/pentest-workspace"
+												/>
+											</label>
+										</div>
+									)}
+
+									{execBackend === "docker" && (
+										<div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+											<div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+												<label className="form-field" style={{ flex: 1, minWidth: "170px" }}>
+													<span>容器名称</span>
+													<input
+														id="execDockerContainerInput"
+														className="input-control"
+														value={execDockerContainer}
+														onChange={(e) => setExecDockerContainer(e.target.value)}
+														placeholder="secdeck-default-lab"
+													/>
+												</label>
+												<label className="form-field" style={{ flex: 1, minWidth: "170px" }}>
+													<span>绑定已有容器（可选）</span>
+													<select
+														id="execDockerExistingSelect"
+														className="select-control"
+														value=""
+														onChange={(e) => {
+															const picked = execEnv?.dockerContainers.find((c) => c.name === e.target.value);
+															if (!picked) return;
+															setExecDockerContainer(picked.name);
+															setExecDockerImage(picked.image);
+														}}
+													>
+														<option value="">从本机容器列表填入...</option>
+														{(execEnv?.dockerContainers || []).map((c) => (
+															<option key={c.name} value={c.name}>
+																{c.name} ({c.state} / {c.image})
+															</option>
+														))}
+													</select>
+												</label>
+												<label className="form-field" style={{ flex: 1, minWidth: "170px" }}>
+													<span>镜像名称</span>
+													<input
+														id="execDockerImageInput"
+														className="input-control"
+														value={execDockerImage}
+														onChange={(e) => setExecDockerImage(e.target.value)}
+														placeholder="kalilinux/kali-rolling"
+													/>
+												</label>
+											</div>
+
+											<div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "flex-end" }}>
+												<label className="form-field" style={{ flex: 1, minWidth: "160px" }}>
+													<span>容器内工作目录</span>
+													<input
+														id="execDockerWorkdirInput"
+														className="input-control"
+														value={execDockerWorkdir}
+														onChange={(e) => setExecDockerWorkdir(e.target.value)}
+														placeholder="/workspace"
+													/>
+												</label>
+												<label className="form-field" style={{ width: "140px" }}>
+													<span>网络模式</span>
+													<select
+														id="execDockerNetworkSelect"
+														className="select-control"
+														value={execDockerNetwork}
+														onChange={(e) => setExecDockerNetwork(e.target.value as "bridge" | "host" | "none")}
+													>
+														<option value="bridge">bridge (默认)</option>
+														<option value="host">host</option>
+														<option value="none">none (断网隔离)</option>
+													</select>
+												</label>
+												<label className="mono-sm" style={{ display: "flex", alignItems: "center", gap: "4px", paddingBottom: "6px" }}>
+													<input
+														type="checkbox"
+														checked={execMountWorkspace}
+														onChange={(e) => setExecMountWorkspace(e.target.checked)}
+													/>
+													挂载工作区目录
+												</label>
+												<label className="mono-sm" style={{ display: "flex", alignItems: "center", gap: "4px", paddingBottom: "6px" }}>
+													<input
+														type="checkbox"
+														checked={execMountSourceRo}
+														onChange={(e) => setExecMountSourceRo(e.target.checked)}
+													/>
+													只读挂载源码至 /target-src
+												</label>
+											</div>
+
+											<div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
+												<button
+													type="button"
+													id="btnDockerStart"
+													className="btn-secondary"
+													disabled={execBusy || !activeWorkspace || !execEnv?.dockerAvailable}
+													onClick={async () => {
+														if (!activeWorkspace) return;
+														setExecBusy(true);
+														try {
+															await api.updateWorkspaceExecution(activeWorkspace.id, {
+																backend: execBackend,
+																config: {
+																	wslDistro: execWslDistro,
+																	wslWorkdir: execWslWorkdir,
+																	dockerContainer: execDockerContainer,
+																	dockerImage: execDockerImage,
+																	dockerWorkdir: execDockerWorkdir,
+																	dockerNetwork: execDockerNetwork,
+																	mountWorkspace: execMountWorkspace,
+																	mountTargetSourceRo: execMountSourceRo,
+																},
+															});
+															const res = await api.manageWorkspaceContainer(activeWorkspace.id, "start");
+															setExecEnv(res.env);
+															setWorkspaceExecStatus(res.status);
+															showToast(res.message);
+														} catch (err) {
+															showToast(`容器操作失败：${err instanceof Error ? err.message : String(err)}`);
+														} finally {
+															setExecBusy(false);
+														}
+													}}
+												>
+													启动 / 创建容器
+												</button>
+												<button
+													type="button"
+													id="btnDockerStop"
+													className="btn-xs"
+													disabled={execBusy || !activeWorkspace || workspaceExecStatus?.containerState !== "running"}
+													onClick={async () => {
+														if (!activeWorkspace) return;
+														setExecBusy(true);
+														try {
+															const res = await api.manageWorkspaceContainer(activeWorkspace.id, "stop");
+															setExecEnv(res.env);
+															setWorkspaceExecStatus(res.status);
+															showToast(res.message);
+														} catch (err) {
+															showToast(`停止容器失败：${err instanceof Error ? err.message : String(err)}`);
+														} finally {
+															setExecBusy(false);
+														}
+													}}
+												>
+													停止容器
+												</button>
+												<button
+													type="button"
+													id="btnDockerRemove"
+													className="btn-xs"
+													disabled={
+														execBusy ||
+														!activeWorkspace ||
+														workspaceExecStatus?.containerState === "missing" ||
+														!workspaceExecStatus?.containerManaged
+													}
+													title="出于安全保护，仅允许销毁由 SecDeck 创建并托管的容器"
+													onClick={async () => {
+														if (!activeWorkspace) return;
+														setExecBusy(true);
+														try {
+															const res = await api.manageWorkspaceContainer(activeWorkspace.id, "remove");
+															setExecEnv(res.env);
+															setWorkspaceExecStatus(res.status);
+															showToast(res.message);
+														} catch (err) {
+															showToast(`删除容器失败：${err instanceof Error ? err.message : String(err)}`);
+														} finally {
+															setExecBusy(false);
+														}
+													}}
+												>
+													删除托管容器
+												</button>
+											</div>
+										</div>
+									)}
+
+									<div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", flexWrap: "wrap" }}>
+										<button
+											type="button"
+											id="btnTestExecBackend"
+											className="btn-secondary"
+											disabled={execBusy || !activeWorkspace}
+											onClick={async () => {
+												if (!activeWorkspace) return;
+												setExecBusy(true);
+												try {
+													const saved = await api.updateWorkspaceExecution(activeWorkspace.id, {
+														backend: execBackend,
+														config: {
+															wslDistro: execWslDistro,
+															wslWorkdir: execWslWorkdir,
+															dockerContainer: execDockerContainer,
+															dockerImage: execDockerImage,
+															dockerWorkdir: execDockerWorkdir,
+															dockerNetwork: execDockerNetwork,
+															mountWorkspace: execMountWorkspace,
+															mountTargetSourceRo: execMountSourceRo,
+														},
+													});
+													setWorkspaces((prev) =>
+														prev.map((w) => (w.id === activeWorkspace.id ? saved.workspace : w)),
+													);
+													setWorkspaceExecStatus(saved.status);
+													const testRes = await api.testWorkspaceExecution(activeWorkspace.id);
+													setExecTestResult(testRes.result);
+													showToast(testRes.result.ok ? `连通性测试通过 (${testRes.result.durationMs}ms)` : "连通性测试未通过");
+												} catch (err) {
+													showToast(`测试失败：${err instanceof Error ? err.message : String(err)}`);
+												} finally {
+													setExecBusy(false);
+												}
+											}}
+										>
+											测试连通性
+										</button>
+										<button
+											type="button"
+											id="btnSaveExecBackend"
+											className="btn-primary"
+											disabled={execBusy || !activeWorkspace}
+											onClick={async () => {
+												if (!activeWorkspace) return;
+												setExecBusy(true);
+												try {
+													const res = await api.updateWorkspaceExecution(activeWorkspace.id, {
+														backend: execBackend,
+														config: {
+															wslDistro: execWslDistro,
+															wslWorkdir: execWslWorkdir,
+															dockerContainer: execDockerContainer,
+															dockerImage: execDockerImage,
+															dockerWorkdir: execDockerWorkdir,
+															dockerNetwork: execDockerNetwork,
+															mountWorkspace: execMountWorkspace,
+															mountTargetSourceRo: execMountSourceRo,
+														},
+													});
+													setWorkspaces((prev) =>
+														prev.map((w) => (w.id === activeWorkspace.id ? res.workspace : w)),
+													);
+													setWorkspaceExecStatus(res.status);
+													showToast(`执行后端已保存：${res.status.summary}`);
+												} catch (err) {
+													showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+												} finally {
+													setExecBusy(false);
+												}
+											}}
+										>
+											{execBusy ? "处理中..." : "保存执行后端"}
+										</button>
+									</div>
+
+									{execTestResult && (
+										<pre id="execTestResultPre" className="kb-preview-pre" style={{ maxHeight: "140px", marginTop: "4px" }}>
+											{`[${execTestResult.ok ? "OK" : "FAIL"} | ${execTestResult.durationMs}ms | exit=${execTestResult.exitCode}]\n${execTestResult.output}`}
+										</pre>
+									)}
+								</div>
 
 								<form className="inspector-card" onSubmit={handleCreateWorkspace}>
 									<div className="section-header">

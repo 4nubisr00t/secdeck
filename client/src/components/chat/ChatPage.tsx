@@ -83,10 +83,12 @@ export function ChatPage({
 	const previewTab = useWorkbenchStore((s) => s.previewTab);
 	const openPreview = useWorkbenchStore((s) => s.openPreview);
 	const openOps = useWorkbenchStore((s) => s.openOps);
+	const openSettings = useWorkbenchStore((s) => s.openSettings);
 	const togglePanel = useWorkbenchStore((s) => s.togglePanel);
 	const pendingComposerDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
 	const consumeComposerDraft = useWorkbenchStore((s) => s.consumeComposerDraft);
 	const setWorkspaces = useWorkbenchStore((s) => s.setWorkspaces);
+	const workspaceExecStatus = useWorkbenchStore((s) => s.workspaceExecStatus);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 
 	const workspace = workspaces.find((w) => w.id === activeWsId) || null;
@@ -751,15 +753,30 @@ export function ChatPage({
 							</select>
 
 							{workspace && (
-								<button
-									type="button"
-									id="btnApprovalMode"
-									className={`pill-toggle ${workspace.approval_mode}`}
-									title="切换工作区工具执行审批模式（受控审批 / 自动放行）"
-									onClick={handleToggleApprovalMode}
-								>
-									<span>模式：{approvalText}</span>
-								</button>
+								<>
+									<button
+										type="button"
+										id="btnApprovalMode"
+										className={`pill-toggle ${workspace.approval_mode}`}
+										title="切换工作区工具执行审批模式（受控审批 / 自动放行）"
+										onClick={handleToggleApprovalMode}
+									>
+										<span>模式：{approvalText}</span>
+									</button>
+									<button
+										type="button"
+										id="btnExecBackendBadge"
+										className="btn-xs"
+										title={workspaceExecStatus?.summary || "配置工作区命令执行后端（宿主机 / WSL2 / Docker）"}
+										onClick={() => openSettings("workspace")}
+									>
+										{workspace.exec_backend === "wsl"
+											? "执行：WSL2"
+											: workspace.exec_backend === "docker"
+												? "执行：Docker"
+												: "执行：宿主机"}
+									</button>
+								</>
 							)}
 						</div>
 

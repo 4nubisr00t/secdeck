@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { DB_PATH } from "./config.js";
 
 export type ApprovalMode = "supervised" | "auto";
+export type ExecBackendType = "host" | "wsl" | "docker";
 export type SubagentStatus = "running" | "completed" | "failed" | "aborted";
 export type AuditDecision = "allow" | "approved" | "denied" | "blocked";
 export type MemoryKind = "pinned" | "fact";
@@ -86,6 +87,8 @@ export interface WorkspaceRow {
 	root_dir: string;
 	target_source_dir: string;
 	approval_mode: ApprovalMode;
+	exec_backend: ExecBackendType;
+	exec_config_json: string;
 	default_provider: string | null;
 	default_model: string | null;
 	default_thinking: string | null;
@@ -470,6 +473,8 @@ function ensureColumn(table: string, column: string, definition: string): void {
 }
 
 ensureColumn("workspaces", "target_source_dir", "TEXT NOT NULL DEFAULT ''");
+ensureColumn("workspaces", "exec_backend", "TEXT NOT NULL DEFAULT 'host'");
+ensureColumn("workspaces", "exec_config_json", "TEXT NOT NULL DEFAULT '{}'");
 ensureColumn("mcp_servers", "disabled_tools_json", "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn("sessions", "role_profile", "TEXT NOT NULL DEFAULT 'general'");
 
@@ -505,6 +510,8 @@ export function insertWorkspace(input: {
 	root_dir: string;
 	target_source_dir?: string;
 	approval_mode?: ApprovalMode;
+	exec_backend?: ExecBackendType;
+	exec_config_json?: string;
 	default_provider?: string | null;
 	default_model?: string | null;
 	default_thinking?: string | null;
@@ -512,8 +519,8 @@ export function insertWorkspace(input: {
 	const now = Date.now();
 	const id = input.id || `ws_${crypto.randomUUID().slice(0, 8)}`;
 	db.prepare(`
-    INSERT INTO workspaces (id, name, slug, description, root_dir, target_source_dir, approval_mode, default_provider, default_model, default_thinking, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO workspaces (id, name, slug, description, root_dir, target_source_dir, approval_mode, exec_backend, exec_config_json, default_provider, default_model, default_thinking, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
 		id,
 		input.name,
@@ -522,6 +529,8 @@ export function insertWorkspace(input: {
 		input.root_dir,
 		input.target_source_dir ?? "",
 		input.approval_mode ?? "supervised",
+		input.exec_backend ?? "host",
+		input.exec_config_json ?? "{}",
 		input.default_provider ?? null,
 		input.default_model ?? null,
 		input.default_thinking ?? "medium",
@@ -533,20 +542,22 @@ export function insertWorkspace(input: {
 
 export function updateWorkspace(
 	id: string,
-	patch: Partial<Pick<WorkspaceRow, "name" | "description" | "target_source_dir" | "approval_mode" | "default_provider" | "default_model" | "default_thinking">>,
+	patch: Partial<Pick<WorkspaceRow, "name" | "description" | "target_source_dir" | "approval_mode" | "exec_backend" | "exec_config_json" | "default_provider" | "default_model" | "default_thinking">>,
 ): WorkspaceRow | undefined {
 	const cur = getWorkspaceById(id);
 	if (!cur) return undefined;
 	const now = Date.now();
 	db.prepare(`
     UPDATE workspaces
-    SET name = ?, description = ?, target_source_dir = ?, approval_mode = ?, default_provider = ?, default_model = ?, default_thinking = ?, updated_at = ?
+    SET name = ?, description = ?, target_source_dir = ?, approval_mode = ?, exec_backend = ?, exec_config_json = ?, default_provider = ?, default_model = ?, default_thinking = ?, updated_at = ?
     WHERE id = ?
   `).run(
 		patch.name ?? cur.name,
 		patch.description ?? cur.description,
 		patch.target_source_dir !== undefined ? patch.target_source_dir : (cur.target_source_dir ?? ""),
 		patch.approval_mode ?? cur.approval_mode,
+		patch.exec_backend ?? cur.exec_backend ?? "host",
+		patch.exec_config_json !== undefined ? patch.exec_config_json : (cur.exec_config_json ?? "{}"),
 		patch.default_provider !== undefined ? patch.default_provider : cur.default_provider,
 		patch.default_model !== undefined ? patch.default_model : cur.default_model,
 		patch.default_thinking !== undefined ? patch.default_thinking : cur.default_thinking,

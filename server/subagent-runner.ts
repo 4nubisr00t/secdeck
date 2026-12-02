@@ -22,6 +22,7 @@ import {
 } from "./db.js";
 import type { ApprovalGateway } from "./approval-gateway.js";
 import type { DeferredResultCoordinator } from "./deferred-coordinator.js";
+import type { ExecutionBackendManager } from "./execution-backend.js";
 import { getRoleProfileById, resolveModelForTier } from "./role-profiles.js";
 
 interface ActiveSubagent {
@@ -68,6 +69,7 @@ export function createSubagentTools(deps: {
 	modelRegistry: ModelRegistry;
 	approvalGateway: ApprovalGateway;
 	deferredCoordinator: DeferredResultCoordinator;
+	executionBackend?: ExecutionBackendManager;
 	emitToParent: (event: unknown) => void;
 }): ToolDefinition[] {
 	const spawnTool = defineTool({
@@ -167,6 +169,7 @@ export function createSubagentTools(deps: {
 					settingsManager,
 					additionalSkillPaths: EXTRA_SKILLS_DIRS,
 					extensionFactories: [
+						...(deps.executionBackend ? [deps.executionBackend.createExtensionFactory(ws.id, getWorkspaceById)] : []),
 						deps.approvalGateway.createExtensionFactory({
 							workspaceId: ws.id,
 							sessionId: deps.parentSessionId,
@@ -180,6 +183,7 @@ export function createSubagentTools(deps: {
 				const toolsAllowlist = params.readOnly
 					? ["read", "grep", "find", "ls"]
 					: ["read", "bash", "edit", "write", "grep", "find", "ls"];
+				const customBashTool = !params.readOnly ? deps.executionBackend?.createBashToolForWorkspace(ws) : null;
 
 				const { session: childSession } = await createAgentSession({
 					cwd: ws.root_dir,
@@ -189,6 +193,7 @@ export function createSubagentTools(deps: {
 					model: selectedModel,
 					thinkingLevel: (params.thinkingLevel as ThinkingLevel | undefined) || (ws.default_thinking as ThinkingLevel | undefined) || "medium",
 					tools: toolsAllowlist,
+					...(customBashTool ? { customTools: [customBashTool] } : {}),
 					resourceLoader: loader,
 					sessionManager,
 					settingsManager,

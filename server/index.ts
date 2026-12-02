@@ -30,6 +30,7 @@ import {
 	upsertOpsEdge,
 } from "./db.js";
 import type { OpsNodeType } from "./ops-graph.js";
+import { type ExecBackendConfig, validateExecBackendUpdate } from "./execution-backend.js";
 import { getModelTierRouting, listRoleProfiles, saveModelTierRouting } from "./role-profiles.js";
 import { SessionRuntimeManager } from "./session-runtime.js";
 import { abortSubagentRun } from "./subagent-runner.js";
@@ -235,6 +236,75 @@ app.delete("/api/workspaces/:id", async (c) => {
 	const ok = removeWorkspace(id);
 	if (!ok) return c.json({ error: "Workspace not found" }, 404);
 	return c.json({ ok: true });
+});
+
+// ── Execution Backends (Host / WSL2 / Docker) ──
+
+app.get("/api/execution/env", async (c) => {
+	const env = await runtime.executionBackend.probeEnvironment();
+	return c.json({ env });
+});
+
+app.get("/api/workspaces/:id/execution", async (c) => {
+	const ws = getWorkspaceById(c.req.param("id"));
+	if (!ws) return c.json({ error: "Workspace not found" }, 404);
+	const env = await runtime.executionBackend.probeEnvironment();
+	const status = await runtime.executionBackend.getWorkspaceStatus(ws, env);
+	return c.json({ env, status });
+});
+
+app.patch("/api/workspaces/:id/execution", async (c) => {
+	const ws = getWorkspaceById(c.req.param("id"));
+	if (!ws) return c.json({ error: "Workspace not found" }, 404);
+	const body = (await c.req.json().catch(() => ({}))) as {
+		backend?: string;
+		config?: Partial<ExecBackendConfig>;
+	};
+	try {
+		const validated = validateExecBackendUpdate(ws, body.backend, body.config);
+		const updated = patchWorkspace(ws.id, {
+			exec_backend: validated.backend,
+			exec_config_json: JSON.stringify(validated.config),
+		});
+		if (!updated) return c.json({ error: "Workspace not found" }, 404);
+		runtime.refreshWorkspaceSessions(ws.id);
+		const status = await runtime.executionBackend.getWorkspaceStatus(updated);
+		return c.json({ workspace: updated, status });
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+	}
+});
+
+app.post("/api/workspaces/:id/execution/container", async (c) => {
+	const ws = getWorkspaceById(c.req.param("id"));
+	if (!ws) return c.json({ error: "Workspace not found" }, 404);
+	const body = (await c.req.json().catch(() => ({}))) as {
+		action?: "start" | "stop" | "remove";
+	};
+	try {
+		let result: { ok: boolean; action?: string; message: string };
+		if (body.action === "start") {
+			result = await runtime.executionBackend.startWorkspaceContainer(ws);
+		} else if (body.action === "stop") {
+			result = await runtime.executionBackend.stopWorkspaceContainer(ws);
+		} else if (body.action === "remove") {
+			result = await runtime.executionBackend.removeWorkspaceContainer(ws);
+		} else {
+			return c.json({ error: "Unsupported container action" }, 400);
+		}
+		const env = await runtime.executionBackend.probeEnvironment();
+		const status = await runtime.executionBackend.getWorkspaceStatus(ws, env);
+		return c.json({ ...result, env, status });
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+	}
+});
+
+app.post("/api/workspaces/:id/execution/test", async (c) => {
+	const ws = getWorkspaceById(c.req.param("id"));
+	if (!ws) return c.json({ error: "Workspace not found" }, 404);
+	const result = await runtime.executionBackend.testExecution(ws);
+	return c.json({ result });
 });
 
 app.get("/api/workspaces/:id/files", (c) => {
@@ -1157,7 +1227,10 @@ app.get(
 	"/ws/terminal",
 	upgradeWebSocket((c) => {
 		const workspaceId = c.req.query("workspaceId") || "";
-		const profile = (c.req.query("profile") === "kali" ? "kali" : "pwsh") as TerminalProfile;
+		const rawProfile = c.req.query("profile");
+		const profile = (
+			rawProfile === "docker" ? "docker" : rawProfile === "kali" ? "kali" : "pwsh"
+		) as TerminalProfile;
 		const cols = Number(c.req.query("cols") || 100);
 		const rows = Number(c.req.query("rows") || 28);
 		let handle: TerminalHandle | null = null;

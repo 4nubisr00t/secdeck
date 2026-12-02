@@ -9,8 +9,15 @@ interface TerminalPanelProps {
 }
 
 export function TerminalPanel({ workspace }: TerminalPanelProps) {
-	const [profile, setProfile] = useState<"pwsh" | "kali">("pwsh");
+	const [profile, setProfile] = useState<"pwsh" | "kali" | "docker">("pwsh");
 	const [connected, setConnected] = useState(false);
+
+	useEffect(() => {
+		if (connected || !workspace) return;
+		if (workspace.exec_backend === "wsl") setProfile("kali");
+		else if (workspace.exec_backend === "docker") setProfile("docker");
+		else setProfile("pwsh");
+	}, [workspace?.id, workspace?.exec_backend, connected]);
 	const [sessionKey, setSessionKey] = useState(0);
 	const hostRef = useRef<HTMLDivElement | null>(null);
 	const wsRef = useRef<WebSocket | null>(null);
@@ -104,10 +111,11 @@ export function TerminalPanel({ workspace }: TerminalPanelProps) {
 						className="topbar-select"
 						value={profile}
 						disabled={connected}
-						onChange={(e) => setProfile(e.target.value as "pwsh" | "kali")}
+						onChange={(e) => setProfile(e.target.value as "pwsh" | "kali" | "docker")}
 					>
 						<option value="pwsh">Windows PowerShell</option>
 						<option value="kali">WSL2 kali-linux</option>
+						<option value="docker">Docker 容器终端</option>
 					</select>
 					<span className={`badge ${connected ? "ok" : ""}`}>{connected ? "已连接" : "未连接"}</span>
 				</div>

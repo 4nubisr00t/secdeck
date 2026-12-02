@@ -27,6 +27,7 @@ import {
 	updateSession,
 } from "./db.js";
 import { DeferredResultCoordinator } from "./deferred-coordinator.js";
+import { ExecutionBackendManager } from "./execution-backend.js";
 import { KbManager } from "./kb-manager.js";
 import { McpManager } from "./mcp-manager.js";
 import { createMemoryExtensionFactory, createMemoryTools } from "./memory-store.js";
@@ -83,6 +84,7 @@ export class SessionRuntimeManager {
 	readonly kbManager = new KbManager();
 	readonly opsGraph = new OpsGraphManager();
 	readonly toolpackManager = new ToolpackManager();
+	readonly executionBackend = new ExecutionBackendManager();
 
 	private active = new Map<string, ActiveSessionEntry>();
 	private loading = new Map<string, Promise<ActiveSessionEntry>>();
@@ -245,6 +247,7 @@ export class SessionRuntimeManager {
 					getRoleProfileId: () => getSessionById(row.id)?.role_profile || "general",
 					toolpackManager: this.toolpackManager,
 				}),
+				this.executionBackend.createExtensionFactory(ws.id, getWorkspaceById),
 				this.approvalGateway.createExtensionFactory({
 					workspaceId: ws.id,
 					sessionId: row.id,
@@ -262,7 +265,9 @@ export class SessionRuntimeManager {
 			: undefined;
 
 		const mcpTools = await this.mcpManager.getWorkspaceMcpTools(ws.id, ws.root_dir).catch(() => [] as ToolDefinition[]);
+		const customBashTool = this.executionBackend.createBashToolForWorkspace(ws);
 		const customTools: ToolDefinition[] = [
+			...(customBashTool ? [customBashTool] : []),
 			...createSubagentTools({
 				workspaceId: ws.id,
 				parentSessionId: row.id,
@@ -270,6 +275,7 @@ export class SessionRuntimeManager {
 				modelRegistry: this.modelRegistry,
 				approvalGateway: this.approvalGateway,
 				deferredCoordinator: this.deferredCoordinator,
+				executionBackend: this.executionBackend,
 				emitToParent: emit,
 			}),
 			...createMemoryTools(ws.id, row.id),

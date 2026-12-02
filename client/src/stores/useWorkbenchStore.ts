@@ -8,6 +8,7 @@ import type {
 	Checkpoint,
 	ContextUsageInfo,
 	DeferredTask,
+	ExecutionEnvProbe,
 	KbPreset,
 	KbSource,
 	McpPreset,
@@ -30,6 +31,7 @@ import type {
 	ToolpackView,
 	WorkflowRun,
 	Workspace,
+	WorkspaceExecStatus,
 	WorkspaceFileEntry,
 } from "../types";
 import { applyStreamEventToTurns, messagesToTurns } from "./chat-helpers";
@@ -94,6 +96,8 @@ export interface WorkbenchState {
 	toolpacks: ToolpackView[];
 	roleProfiles: RoleProfileDef[];
 	modelRouting: ModelTierRouting;
+	execEnv: ExecutionEnvProbe | null;
+	workspaceExecStatus: WorkspaceExecStatus | null;
 
 	// Chat / Session Slice
 	wsConnected: boolean;
@@ -167,6 +171,9 @@ export interface WorkbenchState {
 	refreshToolpacks: () => Promise<void>;
 	setModelRouting: (routing: ModelTierRouting) => void;
 	setCurrentRoleProfile: (profileId: string) => void;
+	setExecEnv: (env: ExecutionEnvProbe | null) => void;
+	setWorkspaceExecStatus: (status: WorkspaceExecStatus | null) => void;
+	refreshExecutionState: () => Promise<void>;
 }
 
 export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
@@ -221,6 +228,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	toolpacks: [],
 	roleProfiles: [],
 	modelRouting: { reasoningModel: "", fastModel: "" },
+	execEnv: null,
+	workspaceExecStatus: null,
 
 	// Chat defaults
 	wsConnected: false,
@@ -318,13 +327,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
 	// Data Actions
 	initLoad: async () => {
-		const [wsRes, mRes, pRes, mcpPreRes, kbPreRes, rpRes] = await Promise.all([
+		const [wsRes, mRes, pRes, mcpPreRes, kbPreRes, rpRes, execEnvRes] = await Promise.all([
 			api.listWorkspaces(),
 			api.listModels(),
 			api.listProviders(),
 			api.listMcpPresets().catch(() => ({ presets: [] })),
 			api.listKbPresets().catch(() => ({ presets: [] })),
 			api.listRoleProfiles().catch(() => ({ profiles: [], modelRouting: { reasoningModel: "", fastModel: "" } })),
+			api.getExecutionEnv().catch(() => ({ env: null })),
 		]);
 		const firstWsId = wsRes.workspaces[0]?.id || null;
 		set({
@@ -335,6 +345,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			kbPresets: kbPreRes.presets,
 			roleProfiles: rpRes.profiles,
 			modelRouting: rpRes.modelRouting,
+			execEnv: execEnvRes.env,
 			activeWsId: firstWsId,
 		});
 		if (firstWsId) {
@@ -350,7 +361,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	},
 
 	loadWorkspaceResources: async (wsId, fileToOpen = "scope.json") => {
-		const [sesRes, filesRes, sourceRes, skillsRes, auditRes, chkRes, memRes, mcpRes, kbRes, wfRes, brRes, opsRes, tpRes] = await Promise.all([
+		const [sesRes, filesRes, sourceRes, skillsRes, auditRes, chkRes, memRes, mcpRes, kbRes, wfRes, brRes, opsRes, tpRes, execRes] = await Promise.all([
 			api.listSessions(wsId),
 			api.listWorkspaceFiles(wsId),
 			api.listTargetSourceFiles(wsId).catch(() => ({ root: "", files: [] })),
@@ -364,6 +375,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			api.browserState(wsId).catch(() => ({ state: null })),
 			api.getOpsGraph(wsId).catch(() => ({ graph: null })),
 			api.listToolpacks(wsId).catch(() => ({ toolpacks: [] })),
+			api.getWorkspaceExecution(wsId).catch(() => ({ env: null, status: null })),
 		]);
 
 		let fileContent = "";
@@ -393,6 +405,8 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			browserState: brRes.state,
 			opsGraph: opsRes.graph,
 			toolpacks: tpRes.toolpacks,
+			execEnv: execRes.env ?? get().execEnv,
+			workspaceExecStatus: execRes.status,
 			selectedOpsNodeId: null,
 			selectedFilePath: selectedPath,
 			fileContent,
@@ -654,4 +668,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	},
 	setModelRouting: (modelRouting) => set({ modelRouting }),
 	setCurrentRoleProfile: (currentRoleProfile) => set({ currentRoleProfile }),
+	setExecEnv: (execEnv) => set({ execEnv }),
+	setWorkspaceExecStatus: (workspaceExecStatus) => set({ workspaceExecStatus }),
+	refreshExecutionState: async () => {
+		const wsId = get().activeWsId;
+		if (!wsId) {
+			const res = await api.getExecutionEnv().catch(() => ({ env: null }));
+			set({ execEnv: res.env });
+			return;
+		}
+		const res = await api.getWorkspaceExecution(wsId).catch(() => ({ env: null, status: null }));
+		set({ execEnv: res.env, workspaceExecStatus: res.status });
+	},
 }));

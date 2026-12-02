@@ -179,7 +179,8 @@ function loadWorkspaceScope(ws: WorkspaceRow): { config: ScopeConfig | null; err
 }
 
 export function checkCommandBoundary(command: string, ws: WorkspaceRow): { ok: boolean; reason?: string } {
-	if (process.platform === "win32") {
+	const backend = ws.exec_backend || "host";
+	if (process.platform === "win32" && backend === "host") {
 		try {
 			assertSafeWin32BashCommand(command);
 		} catch (err) {
@@ -193,12 +194,14 @@ export function checkCommandBoundary(command: string, ws: WorkspaceRow): { ok: b
 		}
 	}
 
-	for (const pattern of MNT_WRITE_PATTERNS) {
-		if (pattern.test(command)) {
-			return {
-				ok: false,
-				reason: "Writing WSL2 outputs to /mnt/<drive>/ is forbidden. Store WSL2 outputs under ~/pentest-workspace/output/.",
-			};
+	if (backend !== "docker") {
+		for (const pattern of MNT_WRITE_PATTERNS) {
+			if (pattern.test(command)) {
+				return {
+					ok: false,
+					reason: "Writing WSL2 outputs to /mnt/<drive>/ is forbidden. Store WSL2 outputs under ~/pentest-workspace/output/.",
+				};
+			}
 		}
 	}
 

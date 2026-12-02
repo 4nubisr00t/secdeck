@@ -1,5 +1,43 @@
 export type ApprovalMode = "supervised" | "auto";
+export type ExecBackendType = "host" | "wsl" | "docker";
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
+
+export interface ExecBackendConfig {
+	wslDistro?: string;
+	wslWorkdir?: string;
+	dockerContainer?: string;
+	dockerImage?: string;
+	dockerWorkdir?: string;
+	dockerNetwork?: "bridge" | "host" | "none";
+	mountWorkspace?: boolean;
+	mountTargetSourceRo?: boolean;
+}
+
+export interface DockerContainerInfo {
+	name: string;
+	image: string;
+	status: string;
+	state: string;
+	managed: boolean;
+}
+
+export interface ExecutionEnvProbe {
+	platform: string;
+	wslAvailable: boolean;
+	wslDistros: string[];
+	dockerAvailable: boolean;
+	dockerVersion: string;
+	dockerContainers: DockerContainerInfo[];
+}
+
+export interface WorkspaceExecStatus {
+	backend: ExecBackendType;
+	config: Required<ExecBackendConfig>;
+	ready: boolean;
+	summary: string;
+	containerState?: "running" | "exited" | "missing";
+	containerManaged?: boolean;
+}
 
 export interface Workspace {
 	id: string;
@@ -9,6 +47,8 @@ export interface Workspace {
 	root_dir: string;
 	target_source_dir?: string;
 	approval_mode: ApprovalMode;
+	exec_backend?: ExecBackendType;
+	exec_config_json?: string;
 	default_provider: string | null;
 	default_model: string | null;
 	default_thinking: string | null;

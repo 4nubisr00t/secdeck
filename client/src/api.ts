@@ -4,6 +4,9 @@ import type {
 	BrowserState,
 	Checkpoint,
 	DeferredTask,
+	ExecBackendConfig,
+	ExecBackendType,
+	ExecutionEnvProbe,
 	KbPreset,
 	KbSearchHit,
 	KbSource,
@@ -25,6 +28,7 @@ import type {
 	ToolpackView,
 	WorkflowRun,
 	Workspace,
+	WorkspaceExecStatus,
 	WorkspaceFileEntry,
 } from "./types";
 
@@ -401,4 +405,34 @@ export const api = {
 			method: "PUT",
 			body: JSON.stringify(routing),
 		}),
+
+	getExecutionEnv: () => req<{ env: ExecutionEnvProbe }>("/api/execution/env"),
+	getWorkspaceExecution: (wsId: string) =>
+		req<{ env: ExecutionEnvProbe; status: WorkspaceExecStatus }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/execution`,
+		),
+	updateWorkspaceExecution: (
+		wsId: string,
+		payload: { backend?: ExecBackendType; config?: Partial<ExecBackendConfig> },
+	) =>
+		req<{ workspace: Workspace; status: WorkspaceExecStatus }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/execution`,
+			{
+				method: "PATCH",
+				body: JSON.stringify(payload),
+			},
+		),
+	manageWorkspaceContainer: (wsId: string, action: "start" | "stop" | "remove") =>
+		req<{ ok: boolean; action?: string; message: string; env: ExecutionEnvProbe; status: WorkspaceExecStatus }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/execution/container`,
+			{
+				method: "POST",
+				body: JSON.stringify({ action }),
+			},
+		),
+	testWorkspaceExecution: (wsId: string) =>
+		req<{ result: { ok: boolean; exitCode: number | null; output: string; durationMs: number } }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/execution/test`,
+			{ method: "POST" },
+		),
 };

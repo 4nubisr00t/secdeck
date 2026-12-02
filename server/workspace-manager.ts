@@ -4,6 +4,7 @@ import { canonicalFilesystemPathSync } from "../hanako/shared/link-aware-fs.js";
 import { WORKSPACES_DIR } from "./config.js";
 import {
 	type ApprovalMode,
+	type ExecBackendType,
 	type WorkspaceRow,
 	deleteWorkspaceRow,
 	getWorkspaceById,
@@ -117,6 +118,8 @@ export function createWorkspace(input: {
 	description?: string;
 	target_source_dir?: string;
 	approval_mode?: ApprovalMode;
+	exec_backend?: ExecBackendType;
+	exec_config_json?: string;
 	default_provider?: string | null;
 	default_model?: string | null;
 	default_thinking?: string | null;
@@ -135,6 +138,8 @@ export function createWorkspace(input: {
 		root_dir: rootDir,
 		target_source_dir: cleanSourceDir,
 		approval_mode: input.approval_mode ?? "supervised",
+		exec_backend: input.exec_backend ?? "host",
+		exec_config_json: input.exec_config_json ?? "{}",
 		default_provider: input.default_provider ?? null,
 		default_model: input.default_model ?? null,
 		default_thinking: input.default_thinking ?? "medium",
@@ -153,7 +158,7 @@ export function validateTargetSourceDir(raw?: string): string {
 
 export function patchWorkspace(
 	id: string,
-	patch: Partial<Pick<WorkspaceRow, "name" | "description" | "target_source_dir" | "approval_mode" | "default_provider" | "default_model" | "default_thinking">>,
+	patch: Partial<Pick<WorkspaceRow, "name" | "description" | "target_source_dir" | "approval_mode" | "exec_backend" | "exec_config_json" | "default_provider" | "default_model" | "default_thinking">>,
 ): WorkspaceRow | undefined {
 	const nextPatch = { ...patch };
 	if (nextPatch.target_source_dir !== undefined) {

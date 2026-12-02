@@ -25,6 +25,10 @@
   - Attach a local source directory or decompiled output folder per workspace; inspect cleanly via `source_list`, `source_read`, `source_grep`, and a read-only editor lock in the UI without risking accidental modification.
 - **Granular MCP Tool Filtering & Dynamic Extensions**
   - Connect stdio/HTTP MCP servers per workspace with per-tool disable filtering (`disabled_tools_json`), toggleable Skill bundles, isolated local Knowledge Bases (`kb_list`, `kb_search`, `kb_read`), checkpoints & rollback, persistent memory, embedded Chromium browser (`playwright-core`), and embedded PTY terminal (`node-pty`).
+- **Pluggable Execution Backends (`执行后端抽象`)**
+  - Switch per workspace between **Host Shell**, **WSL2 Linux (`wsl`)**, and persistent **Docker Sandbox Containers (`docker`)**.
+  - Main agent sessions, non-read-only subagents, and the embedded PTY terminal automatically inherit the active backend while keeping `scope.json` target boundaries enforced.
+  - Managed Docker containers support read-only `/target-src:ro` source mounts, memory/PID limits, start/stop/remove lifecycle controls, and connectivity smoke testing.
 
 ---
 
