@@ -82,6 +82,7 @@ export function ChatPage({
 	const [openBoxes, setOpenBoxes] = useState<Record<string, boolean>>({});
 	const [todoExpanded, setTodoExpanded] = useState(false);
 	const [showAdvancedComposer, setShowAdvancedComposer] = useState(false);
+	const [checklistOpenOverride, setChecklistOpenOverride] = useState<boolean | null>(null);
 
 	// Find bar state
 	const [findOpen, setFindOpen] = useState(false);
@@ -112,6 +113,8 @@ export function ChatPage({
 	const sessionStats = useWorkbenchStore((s) => s.sessionStats);
 	const files = useWorkbenchStore((s) => s.files);
 	const pendingApprovals = useWorkbenchStore((s) => s.pendingApprovals);
+	const subagents = useWorkbenchStore((s) => s.subagents);
+	const subagentProgress = useWorkbenchStore((s) => s.subagentProgress);
 	const previewOpen = useWorkbenchStore((s) => s.previewOpen);
 	const previewTab = useWorkbenchStore((s) => s.previewTab);
 	const openPreview = useWorkbenchStore((s) => s.openPreview);
@@ -530,10 +533,24 @@ export function ChatPage({
 								</div>
 							</div>
 
-							<div className="onboarding-section-title">
-								<span>第一步：开局就绪检查</span>
-								<span className="mono-sm">按需点右侧按钮即可直接配置</span>
-							</div>
+							{(() => {
+								const hasReadyModel = models.some((m) => m.hasAuth);
+								const isEnvReady = hasReadyModel && workspaceExecStatus?.ready !== false;
+								const showChecklist = checklistOpenOverride !== null ? checklistOpenOverride : !isEnvReady;
+								return (
+									<div className="onboarding-section-title" style={{ cursor: "pointer" }} onClick={() => setChecklistOpenOverride(!showChecklist)}>
+										<span>
+											{isEnvReady
+												? `[就绪] 环境已就绪（${models.filter((m) => m.hasAuth).length} 可用模型 · 能力包 ${toolpacks.filter((t) => t.enabled).length}/${toolpacks.length}）`
+												: "第一步：开局就绪检查（有待配置项）"}
+										</span>
+										<button type="button" className="btn-xs">
+											{showChecklist ? "收起检查" : "展开检查"}
+										</button>
+									</div>
+								);
+							})()}
+							{(checklistOpenOverride !== null ? checklistOpenOverride : !(models.some((m) => m.hasAuth) && workspaceExecStatus?.ready !== false)) && (
 							<div className="onboarding-checklist" id="onboardingChecklist">
 								<div className="onboarding-step">
 									<div className="onboarding-step-meta">
@@ -611,6 +628,8 @@ export function ChatPage({
 									</button>
 								</div>
 							</div>
+
+							)}
 
 							<div className="onboarding-section-title">
 								<span>第二步：选定助手模板快速开跑（自动切助手并填入可编辑起手指令）</span>
@@ -860,6 +879,26 @@ export function ChatPage({
 			</div>
 
 			<div className="input-area">
+				{subagents.some((r) => r.status === "running") && (
+					<div
+						className="todo-status-bar"
+						id="liveSubagentStrip"
+						style={{ cursor: "pointer", padding: "6px 10px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}
+						onClick={() => togglePanel("workflows")}
+					>
+						<span className="mono-sm" style={{ display: "flex", alignItems: "center", gap: "6px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+							<span className="badge warn">协同中</span>
+							{subagents
+								.filter((r) => r.status === "running")
+								.map((r) => {
+									const prog = subagentProgress[r.id];
+									return prog?.toolName ? `${r.role} (${prog.toolName})` : r.role;
+								})
+								.join(" · ")}
+						</span>
+						<span className="mono-sm" style={{ flexShrink: 0, opacity: 0.75 }}>查看详情 ▸</span>
+					</div>
+				)}
 				{todos.length > 0 && (
 					<div className="todo-status-bar" id="todoStatusBar">
 						<button

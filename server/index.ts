@@ -31,7 +31,7 @@ import {
 	updateSession,
 	upsertOpsEdge,
 } from "./db.js";
-import type { OpsNodeType } from "./ops-graph.js";
+import { type OpsNodeType, isPentestPhase } from "./ops-graph.js";
 import { type ExecBackendConfig, validateExecBackendUpdate } from "./execution-backend.js";
 import {
 	type RoleSkillMode,
@@ -993,6 +993,47 @@ app.get("/api/workspaces/:id/ops-graph", (c) => {
 	const ws = getWorkspaceById(c.req.param("id"));
 	if (!ws) return c.json({ error: "Workspace not found" }, 404);
 	return c.json({ graph: runtime.opsGraph.getWorkspaceGraph(ws.id) });
+});
+
+app.put("/api/workspaces/:id/ops-graph/phase", async (c) => {
+	const ws = getWorkspaceById(c.req.param("id"));
+	if (!ws) return c.json({ error: "Workspace not found" }, 404);
+	const body = (await c.req.json().catch(() => ({}))) as { phase?: string };
+	if (!isPentestPhase(body.phase)) {
+		return c.json({ error: "Invalid phase. Allowed: recon, attack_surface, exploitation, verification, reporting" }, 400);
+	}
+	const graph = runtime.opsGraph.setWorkspacePhase(ws.id, body.phase);
+	runtime.broadcastWorkspaceEvent(ws.id, { type: "ops_graph_updated", workspaceId: ws.id, graph });
+	return c.json({ graph });
+});
+
+app.post("/api/workspaces/:id/ops-graph/launch-campaign", async (c) => {
+	const ws = getWorkspaceById(c.req.param("id"));
+	if (!ws) return c.json({ error: "Workspace not found" }, 404);
+	const body = (await c.req.json().catch(() => ({}))) as { sessionId?: string | null; input?: string };
+	const scope = runtime.opsGraph.getScopeConfig(ws.id);
+	const defaultInput =
+		body.input?.trim() ||
+		`授权域名: ${scope.allowedDomains.join(", ")} | 授权IP: ${scope.allowedIPs.join(", ")} | 种子目标: ${scope.seedTargets.join(", ") || "请从工作区与scope.json发现"}`;
+	runtime.opsGraph.setWorkspacePhase(ws.id, "recon");
+	runtime.broadcastWorkspaceEvent(ws.id, {
+		type: "ops_graph_updated",
+		workspaceId: ws.id,
+		graph: runtime.opsGraph.getWorkspaceGraph(ws.id),
+	});
+	const steps = runtime.opsGraph.buildStandardPentestCampaignSteps(ws.id);
+	const run = await runtime.workflowEngine.runWorkflow({
+		workspaceId: ws.id,
+		sessionId: body.sessionId ?? null,
+		name: `标准五阶段渗透战役 (${ws.name})`,
+		input: defaultInput,
+		steps,
+		agentFactory: runtime.agentFactory,
+		emit: (ev) => runtime.broadcastWorkspaceEvent(ws.id, ev),
+		deferredCoordinator: runtime.deferredCoordinator,
+		asyncTask: true,
+	});
+	return c.json({ run }, 202);
 });
 
 app.put("/api/workspaces/:id/ops-graph/scope", async (c) => {

@@ -171,7 +171,7 @@ export class AgentSessionFactory {
 			}),
 			createMemoryExtensionFactory(ws.id),
 			...(toolGroups.has("ops") || opts.mode === "main"
-				? [this.deps.opsGraph.createExtensionFactory(ws.id)]
+				? [this.deps.opsGraph.createExtensionFactory(ws.id, this.deps.skillRegistry)]
 				: []),
 			createRoleProfileExtensionFactory({
 				workspaceId: ws.id,
@@ -200,7 +200,9 @@ export class AgentSessionFactory {
 		await loader.reload();
 
 		// 4. Assemble domain custom tools declaratively
-		const customTools: ToolDefinition[] = [];
+		const customTools: ToolDefinition[] = [
+			...this.deps.skillRegistry.createSkillTools(ws.id),
+		];
 
 		if (!isReadOnly) {
 			const customBashTool = this.deps.executionBackend.createBashToolForWorkspace(ws);

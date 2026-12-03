@@ -461,6 +461,7 @@ function createHttpInspectTool(workspaceId: string, config: Record<string, unkno
 			method: Type.Optional(Type.String({ description: "HTTP method (GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS)." })),
 			headers: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Optional request headers." })),
 			body: Type.Optional(Type.String({ description: "Optional request body text." })),
+			followRedirects: Type.Optional(Type.Boolean({ description: "If true, follow up to 5 scope-checked 30x redirects. Default false (returns raw 30x + Location header)." })),
 			useProxy: Type.Optional(Type.Boolean({ description: "Override pack proxy setting for this request." })),
 			timeoutMs: Type.Optional(Type.Number({ description: "Request timeout in milliseconds (default 10000, max 25000)." })),
 		}),
@@ -509,24 +510,61 @@ function createHttpInspectTool(workspaceId: string, config: Record<string, unkno
 
 				try {
 					const started = Date.now();
-					const res = await undiciFetch(params.url, {
-						method,
+					const followRedirects = Boolean(params.followRedirects);
+					let currentUrl = params.url;
+					let currentMethod = method;
+					const redirectChain: string[] = [];
+					let res = await undiciFetch(currentUrl, {
+						method: currentMethod,
 						headers: params.headers,
-						body: method === "GET" || method === "HEAD" ? undefined : params.body,
+						body: currentMethod === "GET" || currentMethod === "HEAD" ? undefined : params.body,
+						redirect: "manual",
 						dispatcher,
 						signal: ac.signal,
 					});
+
+					while (followRedirects && res.status >= 300 && res.status < 400 && redirectChain.length < 5) {
+						const loc = res.headers.get("location");
+						if (!loc) break;
+						const nextUrl = new URL(loc, currentUrl).toString();
+						const hopScope = checkUrlAgainstWorkspaceScope(ws, nextUrl);
+						if (!hopScope.ok) {
+							return {
+								content: [{ type: "text", text: `Scope check blocked redirect hop -> ${nextUrl}: ${hopScope.reason}` }],
+								details: { ok: false, blocked: true, redirectChain, reason: hopScope.reason } as Record<string, unknown>,
+								isError: true,
+							};
+						}
+						redirectChain.push(`${res.status} -> ${nextUrl}`);
+						currentUrl = nextUrl;
+						if (res.status === 301 || res.status === 302 || res.status === 303) {
+							currentMethod = "GET";
+						}
+						res = await undiciFetch(currentUrl, {
+							method: currentMethod,
+							headers: params.headers,
+							redirect: "manual",
+							dispatcher,
+							signal: ac.signal,
+						});
+					}
+
 					const elapsedMs = Date.now() - started;
 					const rawText = await res.text();
 					const truncated = rawText.length > 24_000;
 					const bodyPreview = truncated ? `${rawText.slice(0, 24_000)}\n...[truncated ${rawText.length - 24_000} chars]` : rawText;
-					const resHeaders: Record<string, string> = {};
+					const resHeaders: Record<string, string | string[]> = {};
 					res.headers.forEach((v, k) => {
-						resHeaders[k] = v;
+						if (k.toLowerCase() !== "set-cookie") resHeaders[k] = v;
 					});
+					const setCookies = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
+					if (setCookies.length > 0) {
+						resHeaders["set-cookie"] = setCookies;
+					}
 
 					const textOut = [
 						`HTTP ${res.status} ${res.statusText} (${elapsedMs}ms)${useProxy && proxyUrl ? ` via ${proxyUrl}` : ""}`,
+						...(redirectChain.length > 0 ? [`Redirect Chain: ${redirectChain.join(" | ")}`] : []),
 						"",
 						"Response Headers:",
 						JSON.stringify(resHeaders, null, 2),

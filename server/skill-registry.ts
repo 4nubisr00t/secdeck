@@ -1,7 +1,8 @@
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { LoadSkillsResult, Skill } from "@mariozechner/pi-coding-agent";
+import { type LoadSkillsResult, type Skill, type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
+import { Type } from "typebox";
 import { loadSkillBundleStore, recordSkillBundle, saveSkillBundleStore } from "../hanako/lib/skill-bundles/store.js";
 import { parseSkillMetadata } from "../hanako/lib/skills/skill-metadata.js";
 import { DATA_DIR, loadLocalPresets } from "./config.js";
@@ -302,7 +303,8 @@ export class SkillRegistry {
 		} else {
 			const prefBundles = new Set(profile.preferredBundles);
 			const keywords = profile.skillKeywords.map((k) => k.toLowerCase());
-			const scored = skills
+			const enabledPool = skills.filter((item) => item.enabled);
+			const scored = enabledPool
 				.map((item) => {
 					const nameLower = item.name.toLowerCase();
 					const descLower = item.description.toLowerCase();
@@ -343,6 +345,154 @@ export class SkillRegistry {
 			matchedNames: selected.map((s) => s.name),
 			skillMode: profile.skillMode,
 		};
+	}
+
+	searchSkills(workspaceId: string, query: string, limit = 10): DiscoveredSkillItem[] {
+		const { skills } = this.listWorkspaceSkillBundles(workspaceId);
+		const enabledSkills = skills.filter((s) => s.enabled);
+		const q = query.trim().toLowerCase();
+		if (!q) return enabledSkills.slice(0, limit);
+		const tokens = q
+			.split(/[\s,._:/-]+/)
+			.map((t) => t.trim())
+			.filter((t) => t.length >= 2);
+
+		return enabledSkills
+			.map((item) => {
+				const name = item.name.toLowerCase();
+				const desc = item.description.toLowerCase();
+				const bundle = item.bundleId.toLowerCase();
+				let score = 0;
+				if (name === q) score += 20;
+				if (name.includes(q)) score += 10;
+				if (desc.includes(q)) score += 5;
+				if (bundle.includes(q)) score += 3;
+				for (const tok of tokens) {
+					if (name.includes(tok)) score += 4;
+					else if (desc.includes(tok)) score += 2;
+					else if (bundle.includes(tok)) score += 1;
+				}
+				return { item, score };
+			})
+			.filter((x) => x.score > 0)
+			.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
+			.slice(0, limit)
+			.map((x) => x.item);
+	}
+
+	recommendSkillsForContext(workspaceId: string, contextText: string, limit = 5): DiscoveredSkillItem[] {
+		const rawTokens = contextText
+			.toLowerCase()
+			.split(/[^a-z0-9\u4e00-\u9fff_-]+/)
+			.map((t) => t.trim())
+			.filter((t) => t.length >= 3 && !/^(http|https|www|com|net|org|local|localhost|asset|host|port|pending|covered|unscanned|webapp|endpoint)$/.test(t));
+		const uniqueTokens = Array.from(new Set(rawTokens)).slice(0, 40);
+		if (uniqueTokens.length === 0) return [];
+
+		const { skills } = this.listWorkspaceSkillBundles(workspaceId);
+		return skills
+			.filter((s) => s.enabled && !s.disableModelInvocation)
+			.map((item) => {
+				const name = item.name.toLowerCase();
+				const desc = item.description.toLowerCase();
+				let score = 0;
+				for (const tok of uniqueTokens) {
+					if (name.includes(tok)) score += 5;
+					else if (desc.includes(tok)) score += 2;
+				}
+				return { item, score };
+			})
+			.filter((x) => x.score >= 5)
+			.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
+			.slice(0, limit)
+			.map((x) => x.item);
+	}
+
+	createSkillTools(workspaceId: string): ToolDefinition[] {
+		const registry = this;
+
+		const searchTool = defineTool({
+			name: "skill_search",
+			label: "Search Security Skills",
+			description:
+				"Search across all enabled workspace SKILL.md playbooks by technology, vulnerability class, CVE, or protocol (e.g., 'spring', 'shiro', 'jwt', 'wxapkg', 'frida', 'ssrf'). Use this whenever you discover a specific stack or service before crafting raw exploits.",
+			parameters: Type.Object({
+				query: Type.String({ description: "Keyword, framework, CVE, or attack class to search." }),
+				limit: Type.Optional(Type.Number({ description: "Maximum skills to return (default 10, max 25)." })),
+			}),
+			async execute(_toolCallId, params) {
+				const maxRes = Math.min(25, Math.max(1, Math.floor(params.limit ?? 10)));
+				const hits = registry.searchSkills(workspaceId, params.query, maxRes);
+				if (hits.length === 0) {
+					return {
+						content: [{ type: "text", text: `No enabled skills matched "${params.query}".` }],
+						details: { count: 0 },
+					};
+				}
+				const lines = hits.map(
+					(s) => `- ${s.name} [${s.bundleId}]: ${s.description || "(no description)"}`,
+				);
+				return {
+					content: [{ type: "text", text: `${lines.join("\n")}\n\nCall skill_read(name) to load the full playbook & checklists.` }],
+					details: { count: hits.length },
+				};
+			},
+		});
+
+		const readTool = defineTool({
+			name: "skill_read",
+			label: "Read Skill Playbook",
+			description:
+				"Load the full SKILL.md instructions, checklists, and bundled script/reference paths for a specific enabled skill.",
+			parameters: Type.Object({
+				name: Type.String({ description: "Exact skill name from skill_search or OpsGraph recommendations." }),
+			}),
+			async execute(_toolCallId, params) {
+				const { skills } = registry.listWorkspaceSkillBundles(workspaceId);
+				const target = skills.find(
+					(s) => s.enabled && s.name.toLowerCase() === params.name.trim().toLowerCase(),
+				);
+				if (!target) {
+					return {
+						content: [{ type: "text", text: `Enabled skill "${params.name}" not found. Run skill_search first.` }],
+						details: { ok: false, name: params.name },
+						isError: true,
+					};
+				}
+				let content = "";
+				try {
+					content = fs.readFileSync(target.filePath, "utf8");
+				} catch (err) {
+					return {
+						content: [{ type: "text", text: `Failed to read skill file: ${err instanceof Error ? err.message : String(err)}` }],
+						details: { ok: false, name: target.name },
+						isError: true,
+					};
+				}
+				const clipped = content.length > 24_000 ? `${content.slice(0, 24_000)}\n\n...[truncated]` : content;
+				const extras: string[] = [];
+				try {
+					for (const sub of fs.readdirSync(target.baseDir, { withFileTypes: true })) {
+						if (sub.name === "SKILL.md" || sub.name.startsWith(".")) continue;
+						extras.push(path.join(target.baseDir, sub.name));
+					}
+				} catch {
+					/* ignore */
+				}
+				const header = [
+					`# Skill: ${target.name} (${target.bundleId})`,
+					`BaseDir: ${target.baseDir}`,
+					extras.length > 0 ? `Bundled Assets: ${extras.join(", ")}` : "",
+					"",
+				].filter(Boolean).join("\n");
+				return {
+					content: [{ type: "text", text: `${header}\n${clipped}` }],
+					details: { ok: true, name: target.name },
+				};
+			},
+		});
+
+		return [searchTool, readTool] as unknown as ToolDefinition[];
 	}
 
 	toggleSkill(workspaceId: string, skillName: string, enabled: boolean): void {

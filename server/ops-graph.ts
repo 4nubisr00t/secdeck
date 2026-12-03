@@ -15,9 +15,44 @@ import {
 	upsertOpsEdge,
 	upsertOpsNode,
 } from "./db.js";
+import type { SkillRegistry } from "./skill-registry.js";
+import type { WorkflowStepSpec } from "./workflow-engine.js";
 import { getWorkspaceScopePath, getWorkspaceStateDir } from "./workspace-manager.js";
 
 export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report";
+export type PentestPhase = "recon" | "attack_surface" | "exploitation" | "verification" | "reporting";
+
+export const PENTEST_PHASES: Array<{ id: PentestPhase; label: string; guidance: string }> = [
+	{
+		id: "recon",
+		label: "1. 信息收集与资产测绘",
+		guidance: "先全面盘点授权范围内的域名、端口、路由、技术栈、认证方式与源码入口，全部通过 ops_asset_upsert 落盘，不要跳过资产测绘直接盲打漏洞。",
+	},
+	{
+		id: "attack_surface",
+		label: "2. 攻击面建模与意图排队",
+		guidance: "基于已落盘资产与源码入口梳理高价值攻击面，用 ops_intent_manage 按 high/medium/low 优先级建立待测意图队列并产出阶段报告。",
+	},
+	{
+		id: "exploitation",
+		label: "3. 定向探测与漏洞验证",
+		guidance: "按高优意图逐项开展最小化探测与利用验证，记录 ops_step_log，发现漏洞用 ops_finding_upsert 写入结构化复现回执（reproCommand/reproHttpUrl/expectedIndicator）。",
+	},
+	{
+		id: "verification",
+		label: "4. 独立复核与误报剔除",
+		guidance: "不扩散新攻击面；委派只读 verifier 逐条复测 hypothesis/verified_poc，剔除无法复现的 false_positive。",
+	},
+	{
+		id: "reporting",
+		label: "5. 证据汇总与报告交付",
+		guidance: "核对所有 verified_poc 证据与影响面，调用 ops_phase_report 输出最终可执行交付报告。",
+	},
+];
+
+export function isPentestPhase(v: unknown): v is PentestPhase {
+	return PENTEST_PHASES.some((p) => p.id === v);
+}
 
 export interface OpsScopeConfig {
 	enabled: boolean;
@@ -42,6 +77,7 @@ export interface OpsGraphStats {
 
 export interface OpsGraphSnapshot {
 	scope: OpsScopeConfig;
+	currentPhase: PentestPhase;
 	nodes: OpsNodeRow[];
 	edges: OpsEdgeRow[];
 	stats: OpsGraphStats;
@@ -126,6 +162,16 @@ export class OpsGraphManager {
 			scope.notes ? `\n## 备注\n${scope.notes}` : "",
 		].join("\n");
 
+		const existingRoot = getOpsNodeById(rootId);
+		let preservedPhase: PentestPhase = "recon";
+		if (existingRoot?.meta_json) {
+			try {
+				const parsedMeta = JSON.parse(existingRoot.meta_json) as { currentPhase?: unknown };
+				if (isPentestPhase(parsedMeta.currentPhase)) preservedPhase = parsedMeta.currentPhase;
+			} catch {
+				/* ignore */
+			}
+		}
 		upsertOpsNode({
 			id: rootId,
 			workspace_id: workspaceId,
@@ -139,6 +185,7 @@ export class OpsGraphManager {
 				allowedDomains: scope.allowedDomains,
 				allowedIPs: scope.allowedIPs,
 				seedTargets: scope.seedTargets,
+				currentPhase: preservedPhase,
 			},
 		});
 
@@ -235,7 +282,118 @@ export class OpsGraphManager {
 			reportsTotal: reports.length,
 		};
 
-		return { scope, nodes, edges, stats };
+		const currentPhase = this.getWorkspacePhase(workspaceId);
+		return { scope, currentPhase, nodes, edges, stats };
+	}
+
+	getWorkspacePhase(workspaceId: string): PentestPhase {
+		const root = getOpsNodeById(this.getScopeRootId(workspaceId));
+		if (root?.meta_json) {
+			try {
+				const meta = JSON.parse(root.meta_json) as { currentPhase?: unknown };
+				if (isPentestPhase(meta.currentPhase)) return meta.currentPhase;
+			} catch {
+				/* ignore */
+			}
+		}
+		return "recon";
+	}
+
+	setWorkspacePhase(workspaceId: string, phase: PentestPhase): OpsGraphSnapshot {
+		this.ensureScopeNodes(workspaceId);
+		const rootId = this.getScopeRootId(workspaceId);
+		const root = getOpsNodeById(rootId);
+		let meta: Record<string, unknown> = {};
+		if (root?.meta_json) {
+			try {
+				meta = JSON.parse(root.meta_json) as Record<string, unknown>;
+			} catch {
+				meta = {};
+			}
+		}
+		meta.currentPhase = phase;
+		if (root) {
+			upsertOpsNode({
+				id: root.id,
+				workspace_id: workspaceId,
+				node_type: "scope",
+				subtype: root.subtype,
+				label: root.label,
+				status: root.status,
+				summary: root.summary,
+				body_md: root.body_md,
+				meta,
+			});
+		}
+		return this.getWorkspaceGraph(workspaceId);
+	}
+
+	buildStandardPentestCampaignSteps(workspaceId: string): WorkflowStepSpec[] {
+		const ws = getWorkspaceById(workspaceId);
+		const hasSource = Boolean(ws?.target_source_dir);
+		const steps: WorkflowStepSpec[] = [
+			{
+				id: "recon",
+				role: "web-audit",
+				roleProfile: "web-audit",
+				dependsOn: [],
+				promptTemplate: [
+					"【阶段一：信息收集与资产测绘】",
+					"目标上下文：{{input}}",
+					"1. 先调用 ops_scope_get 确认授权范围与起始种子目标。",
+					"2. 对目标开展可控的信息收集（端口、子域、Web 路由、技术栈、认证机制），将每个发现的资产实时通过 ops_asset_upsert 写入 OpsGraph。",
+					"3. 梳理首批高价值测试切入点，调用 ops_intent_manage 写入意图队列（按 high/medium/low 标优先级）。",
+					"4. 完成后调用 ops_phase_advance(phase='attack_surface') 并调用 ops_phase_report 产出《阶段一：信息收集与资产清单》节点。",
+				].join("\n"),
+			},
+		];
+
+		if (hasSource) {
+			steps.push({
+				id: "whitebox_map",
+				role: "whitebox",
+				roleProfile: "whitebox",
+				readOnly: true,
+				dependsOn: [],
+				promptTemplate: [
+					"【并行阶段：白盒源码攻击面建模】",
+					"1. 使用 source_list / source_grep / source_read 梳理已挂载目标源码的路由入口、鉴权中间件与高危 Sink。",
+					"2. 将定位到的敏感路由写入 ops_asset_upsert，将可疑漏洞链按优先级写入 ops_intent_manage（附精确文件路径与行号）。",
+					"3. 严禁修改源码，最后输出结构化白盒高危线索摘要。",
+				].join("\n"),
+			});
+		}
+
+		steps.push(
+			{
+				id: "exploit_probe",
+				role: "web-audit",
+				roleProfile: "web-audit",
+				dependsOn: hasSource ? ["recon", "whitebox_map"] : ["recon"],
+				promptTemplate: [
+					"【阶段三：定向探测与漏洞验证】",
+					"上游侦察/建模结果：\n{{prev}}",
+					"1. 调用 ops_phase_advance(phase='exploitation') 进入定向验证阶段。",
+					"2. 严格按 OpsGraph 中高优先级 intent 逐项执行最小化验证（优先使用 http_inspect 或授权内工具），每条验证记录 ops_step_log。",
+					"3. 发现疑似或证实漏洞时，务必调用 ops_finding_upsert 并填写 reproCommand / reproHttpUrl / expectedIndicator 复现回执。",
+					"4. 完成后调用 ops_phase_advance(phase='verification')。",
+				].join("\n"),
+			},
+			{
+				id: "verify_report",
+				role: "verifier",
+				roleProfile: "verifier",
+				dependsOn: ["exploit_probe"],
+				promptTemplate: [
+					"【阶段四 & 五：独立复核去误报与最终报告落盘】",
+					"验证阶段输出：\n{{prev}}",
+					"1. 不扩展新攻击面；对 OpsGraph 中的所有 hypothesis / verified_poc 逐条按回执复核，无法复现的标记为 false_positive。",
+					"2. 调用 ops_phase_advance(phase='reporting')，并调用 ops_phase_report 输出最终中文阶段交付报告节点。",
+				].join("\n"),
+			},
+		);
+
+		return steps;
 	}
 
 	upsertManualNode(
@@ -330,7 +488,11 @@ export class OpsGraphManager {
 		const slug = ws?.slug || "workspace";
 		const graph = this.getWorkspaceGraph(workspaceId);
 		const assets = graph.nodes.filter((n) => n.node_type === "asset");
-		const findings = graph.nodes.filter((n) => n.node_type === "finding");
+		const allFindings = graph.nodes.filter((n) => n.node_type === "finding");
+		const verifiedFindings = allFindings.filter((n) => n.status === "verified_poc");
+		const hypothesisFindings = allFindings.filter((n) => n.status !== "verified_poc" && n.status !== "false_positive");
+		const falsePositiveFindings = allFindings.filter((n) => n.status === "false_positive");
+		const findings = [...verifiedFindings, ...hypothesisFindings];
 		const reports = graph.nodes.filter((n) => n.node_type === "report");
 		const steps = graph.nodes.filter((n) => n.node_type === "step");
 
@@ -352,15 +514,28 @@ export class OpsGraphManager {
 			`- 已证实漏洞：${graph.stats.findingsConfirmed} | 疑似假设：${graph.stats.findingsHypothesis}`,
 			`- 阶段性报告节点：${graph.stats.reportsTotal}`,
 			"",
-			"## 三、漏洞清单与 PoC 证据",
-			...(findings.length === 0
-				? ["暂无漏洞记录。"]
-				: findings.flatMap((f, idx) => [
-						`### ${idx + 1}. [${(f.severity || "info").toUpperCase()}] ${f.label} (${f.status})`,
+			"## 三、已证实漏洞清单与 PoC 证据 (Verified)",
+			...(verifiedFindings.length === 0
+				? ["暂无已证实漏洞。"]
+				: verifiedFindings.flatMap((f, idx) => [
+						`### ${idx + 1}. [${(f.severity || "info").toUpperCase()}] ${f.label}`,
 						f.summary ? `- 摘要：${f.summary}` : "",
 						f.body_md ? `\n${f.body_md}` : "",
 						"",
 				  ])),
+			...(hypothesisFindings.length > 0
+				? [
+						"### 待进一步确认的疑似线索 (Hypothesis)",
+						...hypothesisFindings.map((f) => `- [${(f.severity || "info").toUpperCase()}] ${f.label}${f.summary ? ` — ${f.summary}` : ""}`),
+						"",
+				  ]
+				: []),
+			...(falsePositiveFindings.length > 0
+				? [
+						`> 注：已排除误报 ${falsePositiveFindings.length} 项（未计入正式漏洞与 SARIF 导出）。`,
+						"",
+				  ]
+				: []),
 			"## 四、阶段性报告",
 			...(reports.length === 0
 				? ["暂无阶段性报告节点。"]
@@ -760,23 +935,112 @@ export class OpsGraphManager {
 			},
 		});
 
-		return [opsScopeGet, opsAssetUpsert, opsIntentManage, opsStepLog, opsFindingUpsert, opsPhaseReport];
+		const opsPhaseAdvance = defineTool({
+			name: "ops_phase_advance",
+			label: "推进渗透阶段",
+			description:
+				"Transition the workspace OpsGraph engagement phase (recon -> attack_surface -> exploitation -> verification -> reporting) so the visual phase stepper updates live for the human operator.",
+			parameters: Type.Object({
+				phase: Type.String({
+					description: "Target phase: recon | attack_surface | exploitation | verification | reporting",
+				}),
+				note: Type.Optional(Type.String({ description: "Optional brief rationale for transitioning to this phase" })),
+			}),
+			async execute(_id, params) {
+				if (!isPentestPhase(params.phase)) {
+					return {
+						content: [{ type: "text" as const, text: `无效阶段：${params.phase}。允许值：recon, attack_surface, exploitation, verification, reporting。` }],
+						details: { ok: false, phase: "" },
+						isError: true,
+					};
+				}
+				self.setWorkspacePhase(workspaceId, params.phase);
+				emitGraph();
+				const meta = PENTEST_PHASES.find((p) => p.id === params.phase)!;
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text: `已将作战图谱阶段推进至【${meta.label}】${params.note ? `（${params.note}）` : ""}。`,
+						},
+					],
+					details: { ok: true, phase: params.phase },
+				};
+			},
+		});
+
+		return [opsScopeGet, opsAssetUpsert, opsIntentManage, opsStepLog, opsFindingUpsert, opsPhaseReport, opsPhaseAdvance];
 	}
 
-	createExtensionFactory(workspaceId: string): ExtensionFactory {
+	createExtensionFactory(workspaceId: string, skillRegistry?: SkillRegistry): ExtensionFactory {
 		const self = this;
 		return (pi) => {
 			pi.on("before_agent_start", (event) => {
 				const scope = self.getScopeConfig(workspaceId);
 				const graph = self.getWorkspaceGraph(workspaceId);
-				const hint = [
-					"\n\n## 作战图谱与进度回填约束 (Ops Graph)",
-					`- 当前授权范围：域名 [${scope.allowedDomains.join(", ")}]，IP/CIDR [${scope.allowedIPs.join(", ")}]，种子目标 [${scope.seedTargets.join(", ") || "无"}]。`,
-					`- 当前图谱统计：资产 ${graph.stats.assetsTotal}（已覆盖 ${graph.stats.assetsCovered}），待测意图 ${graph.stats.intentsOpen}，已证实漏洞 ${graph.stats.findingsConfirmed}，阶段报告 ${graph.stats.reportsTotal}。`,
-					"- 在执行侦察、探测、验证和阶段总结时，务必主动调用 `ops_asset_upsert`、`ops_intent_manage`、`ops_step_log`、`ops_finding_upsert` 与 `ops_phase_report` 实时更新作战图谱与阶段性报告节点，方便人工实时查看进展。",
-				].join("\n");
+				const phaseDef = PENTEST_PHASES.find((p) => p.id === graph.currentPhase) ?? PENTEST_PHASES[0];
+
+				const priorityRank: Record<string, number> = { high: 0, medium: 1, low: 2 };
+				const topAssets = graph.nodes
+					.filter((n) => n.node_type === "asset")
+					.slice(0, 10)
+					.map((a) => `  - [${a.id}] ${a.label} (${a.subtype || "asset"}, ${a.status})`);
+
+				const openIntents = graph.nodes
+					.filter((n) => n.node_type === "intent" && (n.status === "pending" || n.status === "in_progress"))
+					.sort((a, b) => (priorityRank[a.priority || "medium"] ?? 1) - (priorityRank[b.priority || "medium"] ?? 1))
+					.slice(0, 8)
+					.map((i) => `  - [${i.id}] (${i.priority || "medium"}) ${i.label} [${i.status}]`);
+
+				const activeFindings = graph.nodes
+					.filter((n) => n.node_type === "finding" && n.status !== "false_positive")
+					.slice(0, 8)
+					.map((f) => `  - [${f.id}] [${f.severity || "info"}] ${f.label} (${f.status})`);
+
+				const ruledOut = graph.nodes
+					.filter((n) => n.node_type === "finding" && n.status === "false_positive")
+					.slice(0, 5)
+					.map((f) => `  - ${f.label}`);
+
+				const lines: string[] = [
+					"\n\n## 共享作战图谱与当前阶段纪律 (Shared OpsGraph Whiteboard)",
+					`- 当前渗透阶段：【${phaseDef.label}】(${phaseDef.id})`,
+					`- 阶段纪律：${phaseDef.guidance}`,
+					`- 授权范围：域名 [${scope.allowedDomains.join(", ")}]，IP/CIDR [${scope.allowedIPs.join(", ")}]，种子目标 [${scope.seedTargets.join(", ") || "无"}]。`,
+					`- 实时统计：资产 ${graph.stats.assetsTotal}（已覆盖 ${graph.stats.assetsCovered}），待测意图 ${graph.stats.intentsOpen}，已证实漏洞 ${graph.stats.findingsConfirmed}，疑似线索 ${graph.stats.findingsHypothesis}，阶段报告 ${graph.stats.reportsTotal}。`,
+				];
+				if (topAssets.length > 0) {
+					lines.push("- 已落盘关键资产（避免重复测绘）：", ...topAssets);
+				}
+				if (openIntents.length > 0) {
+					lines.push("- 待推进高优攻击意图（优先领取）：", ...openIntents);
+				}
+				if (activeFindings.length > 0) {
+					lines.push("- 已有漏洞/线索：", ...activeFindings);
+				}
+				if (ruledOut.length > 0) {
+					lines.push("- 已排除误报/死胡同（勿重复验证）：", ...ruledOut);
+				}
+				if (skillRegistry) {
+					const assetContextText = graph.nodes
+						.filter((n) => n.node_type === "asset" || n.node_type === "intent")
+						.map((n) => `${n.subtype} ${n.label} ${n.summary}`)
+						.join(" ");
+					const recSkills = skillRegistry.recommendSkillsForContext(workspaceId, assetContextText, 5);
+					if (recSkills.length > 0) {
+						lines.push(
+							"- 命中已知资产的推荐专项技能（优先调用 skill_read 加载打法）：",
+							...recSkills.map((s) => `  - ${s.name}: ${s.description.slice(0, 100)}`),
+						);
+					}
+				}
+				lines.push(
+					"- 资产优先利用纪律：面对新技术栈/组件/漏洞类型，先查 `skill_search`/`skill_read` 与 `kb_search` 复用成熟打法，再用 `tool_search` 检查现成 MCP/能力包工具，避免盲目手写脚本；同时尊重上方已覆盖资产与已排除误报，禁止重复踩坑。",
+					"- 协作落盘纪律：每完成发现/验证/阶段切换，务必主动调用 `ops_asset_upsert`、`ops_intent_manage`、`ops_step_log`、`ops_finding_upsert`、`ops_phase_advance`、`ops_phase_report` 实时写入图谱，保证人工与多子代理共享同一战情视图。",
+				);
+
 				return {
-					systemPrompt: `${event.systemPrompt}${hint}`,
+					systemPrompt: `${event.systemPrompt}${lines.join("\n")}`,
 				};
 			});
 		};

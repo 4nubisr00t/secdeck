@@ -428,6 +428,7 @@ export interface ChatTurnItem {
 }
 
 export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report";
+export type PentestPhase = "recon" | "attack_surface" | "exploitation" | "verification" | "reporting";
 
 export interface OpsNode {
 	id: string;
@@ -478,6 +479,7 @@ export interface OpsGraphStats {
 
 export interface OpsGraphSnapshot {
 	scope: OpsScopeConfig;
+	currentPhase?: PentestPhase;
 	nodes: OpsNode[];
 	edges: OpsEdge[];
 	stats: OpsGraphStats;

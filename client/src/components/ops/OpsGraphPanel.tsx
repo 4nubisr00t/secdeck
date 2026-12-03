@@ -13,7 +13,7 @@ import { renderMarkdownSafe } from "../../utils/markdownSafe";
 import { useMemo, useState } from "react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
-import type { OpsNode, OpsNodeType } from "../../types";
+import type { OpsNode, OpsNodeType, PentestPhase } from "../../types";
 import { OpsNodeCard } from "./OpsNodeCard";
 import { OpsScopeManager } from "./OpsScopeManager";
 
@@ -119,6 +119,9 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const selectedOpsNodeId = useWorkbenchStore((s) => s.selectedOpsNodeId);
 	const opsGraph = useWorkbenchStore((s) => s.opsGraph);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
+	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+	const setWorkflows = useWorkbenchStore((s) => s.setWorkflows);
+	const togglePanel = useWorkbenchStore((s) => s.togglePanel);
 
 	const closeOps = useWorkbenchStore((s) => s.closeOps);
 	const toggleOpsFullscreen = useWorkbenchStore((s) => s.toggleOpsFullscreen);
@@ -130,6 +133,7 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 
 	const [layoutSeed, setLayoutSeed] = useState(0);
 	const [showStepNodes, setShowStepNodes] = useState(false);
+	const [campaignBusy, setCampaignBusy] = useState(false);
 
 	const filteredRaw = useMemo(() => {
 		if (!opsGraph) return { nodes: [] as OpsNode[], edges: [] };
@@ -283,6 +287,80 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 							关闭
 						</button>
 					</div>
+				</div>
+
+				<div
+					id="opsPhaseStepper"
+					style={{
+						display: "flex",
+						alignItems: "center",
+						justifyContent: "space-between",
+						gap: "8px",
+						padding: "6px 12px",
+						borderBottom: "1px solid var(--border)",
+						flexWrap: "wrap",
+					}}
+				>
+					<div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+						{(
+							[
+								["recon", "1. 信息收集"],
+								["attack_surface", "2. 攻击面建模"],
+								["exploitation", "3. 定向验证"],
+								["verification", "4. 独立复核"],
+								["reporting", "5. 报告交付"],
+							] as Array<[PentestPhase, string]>
+						).map(([phaseId, label], idx) => {
+							const phasesOrder: PentestPhase[] = ["recon", "attack_surface", "exploitation", "verification", "reporting"];
+							const curIdx = phasesOrder.indexOf(opsGraph?.currentPhase || "recon");
+							const isCurrent = idx === curIdx;
+							const isDone = idx < curIdx;
+							return (
+								<button
+									key={phaseId}
+									type="button"
+									className={`btn-xs${isCurrent ? " active" : ""}`}
+									style={isDone ? { opacity: 0.85, borderColor: "rgba(74, 222, 128, 0.4)" } : undefined}
+									title="点击切换当前渗透阶段（同步更新所有智能体的共享战情纪律）"
+									onClick={async () => {
+										if (!activeWsId) return;
+										try {
+											const res = await api.setOpsPhase(activeWsId, phaseId);
+											setOpsGraph(res.graph);
+											showToast(`当前渗透阶段已切换为：${label}`);
+										} catch (err) {
+											showToast(`切换阶段失败：${err instanceof Error ? err.message : String(err)}`);
+										}
+									}}
+								>
+									{isDone ? "[完成] " : ""}{label}
+								</button>
+							);
+						})}
+					</div>
+					<button
+						type="button"
+						id="btnLaunchPentestCampaign"
+						className="btn-primary"
+						disabled={!activeWsId || campaignBusy}
+						title="启动标准五阶段 DAG 渗透协同流程（侦察/白盒并行 -> 定向验证 -> 独立复核 -> 图谱报告落盘）"
+						onClick={async () => {
+							if (!activeWsId) return;
+							setCampaignBusy(true);
+							try {
+								const res = await api.launchOpsCampaign(activeWsId, { sessionId: activeSessionId });
+								setWorkflows((prev) => [res.run, ...prev.filter((w) => w.id !== res.run.id)]);
+								showToast("已启动标准五阶段 DAG 渗透流程，各阶段进展将实时写入作战图谱");
+								togglePanel("workflows");
+							} catch (err) {
+								showToast(`启动失败：${err instanceof Error ? err.message : String(err)}`);
+							} finally {
+								setCampaignBusy(false);
+							}
+						}}
+					>
+						{campaignBusy ? "启动中..." : "▶ 启动五阶段渗透"}
+					</button>
 				</div>
 
 				<div className="ops-view-tabs">

@@ -5,6 +5,7 @@ import { type BrowserContext, type Page, chromium } from "playwright-core";
 import { Type } from "typebox";
 import { checkCommandBoundary } from "./approval-gateway.js";
 import { type WorkspaceRow, getWorkspaceById } from "./db.js";
+import { getWorkspaceMetaDir } from "./workspace-manager.js";
 
 export interface BrowserNetworkEntry {
 	id: number;
@@ -12,6 +13,8 @@ export interface BrowserNetworkEntry {
 	url: string;
 	status: number | null;
 	resourceType: string;
+	postData?: string;
+	responsePreview?: string;
 	timestamp: number;
 }
 
@@ -71,7 +74,7 @@ export class BrowserManager {
 			throw new Error("No system Chrome/Edge executable found for playwright-core.");
 		}
 
-		const profileDir = path.join(ws.root_dir, "browser-profile");
+		const profileDir = path.join(getWorkspaceMetaDir(ws), "browser-profile");
 		fs.mkdirSync(profileDir, { recursive: true });
 
 		const context = await chromium.launchPersistentContext(profileDir, {
@@ -98,15 +101,25 @@ export class BrowserManager {
 
 		page.on("response", (res) => {
 			const req = res.request();
-			slot.network.push({
+			const rtype = req.resourceType();
+			const entry: BrowserNetworkEntry = {
 				id: slot.nextNetId++,
 				method: req.method(),
 				url: res.url(),
 				status: res.status(),
-				resourceType: req.resourceType(),
+				resourceType: rtype,
+				postData: req.postData()?.slice(0, 2000) || undefined,
 				timestamp: Date.now(),
-			});
+			};
+			slot.network.push(entry);
 			if (slot.network.length > 100) slot.network.shift();
+			if (rtype === "xhr" || rtype === "fetch") {
+				res.text()
+					.then((txt) => {
+						if (txt) entry.responsePreview = txt.slice(0, 3000);
+					})
+					.catch(() => {});
+			}
 		});
 
 		page.on("requestfailed", (req) => {
@@ -369,6 +382,39 @@ export class BrowserManager {
 			},
 		});
 
-		return [navTool, snapTool, clickTool, typeTool, evalTool, netTool] as unknown as ToolDefinition[];
+		const cookiesTool = defineTool({
+			name: "browser_get_cookies",
+			label: "Browser Get Auth Cookies & Storage",
+			description:
+				"Export current browser cookies (formatted as Cookie header + structured list) and localStorage tokens so authenticated sessions can be replayed directly in http_inspect.",
+			parameters: Type.Object({}),
+			async execute() {
+				const slot = await manager.ensureSlot(getWs());
+				const currentUrl = slot.page.url();
+				const cookies = await slot.context.cookies(currentUrl ? [currentUrl] : undefined);
+				const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+				const storage = await slot.page
+					.evaluate(() => {
+						const ls: Record<string, string> = {};
+						for (let i = 0; i < Math.min(localStorage.length, 40); i++) {
+							const k = localStorage.key(i);
+							if (k) ls[k] = String(localStorage.getItem(k) || "").slice(0, 500);
+						}
+						return ls;
+					})
+					.catch(() => ({}));
+				return {
+					content: [
+						{
+							type: "text",
+							text: JSON.stringify({ url: currentUrl, cookieHeader, cookies, localStorage: storage }, null, 2),
+						},
+					],
+					details: { ok: true, count: cookies.length },
+				};
+			},
+		});
+
+		return [navTool, snapTool, clickTool, typeTool, evalTool, netTool, cookiesTool] as unknown as ToolDefinition[];
 	}
 }

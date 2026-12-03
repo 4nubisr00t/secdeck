@@ -552,6 +552,7 @@ export class ExecutionBackendManager {
 					lines.push(
 						`当前命令执行后端：WSL2 Linux（发行版：${config.wslDistro}）。`,
 						`bash 工具已自动将命令路由到 WSL2 (${config.wslDistro}) 中运行，请直接编写原生 Linux 命令（无需再套 wsl.exe 前缀）。`,
+						"网络视角提示：http_inspect 与内置浏览器运行在宿主机进程；若目标仅在 WSL2 内部网络可达，请直接在 bash 中使用 curl/Python 发包。",
 						config.wslWorkdir
 							? `默认工作目录：${config.wslWorkdir}。`
 							: `当前工作区已自动映射为命令工作目录（扫描产物建议写至 ~/pentest-workspace/output/）。`,
@@ -560,6 +561,7 @@ export class ExecutionBackendManager {
 					lines.push(
 						`当前命令执行后端：Docker 隔离容器（容器：${config.dockerContainer}，工作目录：${config.dockerWorkdir}）。`,
 						"bash 工具已在持久化 Linux 容器内执行，请直接运行原生 Linux 安全工具命令（若提示容器未运行，请提醒用户在 工作区设置 -> 执行后端 点击启动容器）。",
+						"网络视角提示：http_inspect 与内置浏览器运行在宿主机进程；若目标仅在 Docker 容器内网可达，请直接在 bash 中使用 curl/Python 发包。",
 					);
 					if (config.mountTargetSourceRo && ws.target_source_dir) {
 						lines.push(`目标源码已以容器内只读卷挂载于 /target-src（也可结合 source_list/source_read/source_grep 工具检索）。`);

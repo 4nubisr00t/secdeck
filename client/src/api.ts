@@ -18,6 +18,7 @@ import type {
 	OpsGraphSnapshot,
 	OpsNodeType,
 	OpsScopeConfig,
+	PentestPhase,
 	ProviderFetchModelsResult,
 	ProviderSummary,
 	ProviderTestResult,
@@ -406,6 +407,16 @@ export const api = {
 
 	getOpsGraph: (wsId: string) =>
 		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph`),
+	setOpsPhase: (wsId: string, phase: PentestPhase) =>
+		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/phase`, {
+			method: "PUT",
+			body: JSON.stringify({ phase }),
+		}),
+	launchOpsCampaign: (wsId: string, payload?: { sessionId?: string | null; input?: string }) =>
+		req<{ run: WorkflowRun }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/launch-campaign`, {
+			method: "POST",
+			body: JSON.stringify(payload ?? {}),
+		}),
 	saveOpsScope: (wsId: string, scope: Partial<OpsScopeConfig>) =>
 		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/scope`, {
 			method: "PUT",

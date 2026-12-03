@@ -118,6 +118,7 @@ export interface WorkbenchState {
 	sessionStats: SessionUsageStats | null;
 	pendingApprovals: ApprovalRequest[];
 	subagents: SubagentRun[];
+	subagentProgress: Record<string, { role: string; toolName: string; eventType: string }>;
 	deferredTasks: DeferredTask[];
 
 	// UI Actions
@@ -267,6 +268,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	sessionStats: null,
 	pendingApprovals: [],
 	subagents: [],
+	subagentProgress: {},
 	deferredTasks: [],
 
 	// UI Actions
@@ -510,6 +512,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			contextUsage: null,
 			sessionStats: null,
 			subagents: [],
+			subagentProgress: {},
 			deferredTasks: [],
 			pendingApprovals: [],
 			streamingTurnId: null,
@@ -600,15 +603,32 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 				if (chk) set((s) => ({ checkpoints: [chk, ...s.checkpoints].slice(0, 50) }));
 				break;
 			}
+			case "subagent_progress": {
+				const runId = String(msg.runId || "");
+				if (!runId) break;
+				set((s) => ({
+					subagentProgress: {
+						...s.subagentProgress,
+						[runId]: {
+							role: String(msg.role || "subagent"),
+							toolName: String(msg.toolName || ""),
+							eventType: String(msg.eventType || ""),
+						},
+					},
+				}));
+				break;
+			}
 			case "subagent_event": {
 				const run = msg.run as SubagentRun | undefined;
 				if (!run) break;
 				set((s) => {
 					const idx = s.subagents.findIndex((r) => r.id === run.id);
+					const nextProgress = { ...s.subagentProgress };
+					if (run.status !== "running") delete nextProgress[run.id];
 					if (idx >= 0) {
 						const copy = [...s.subagents];
 						copy[idx] = run;
-						return { subagents: copy };
+						return { subagents: copy, subagentProgress: nextProgress };
 					}
 					return { subagents: [run, ...s.subagents] };
 				});
