@@ -13,6 +13,7 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 	const previewTab = useWorkbenchStore((s) => s.previewTab);
 	const workspaces = useWorkbenchStore((s) => s.workspaces);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
+	const files = useWorkbenchStore((s) => s.files);
 	const selectedFilePath = useWorkbenchStore((s) => s.selectedFilePath);
 	const fileContent = useWorkbenchStore((s) => s.fileContent);
 	const selectedFileReadOnly = useWorkbenchStore((s) => s.selectedFileReadOnly);
@@ -25,13 +26,25 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 	const activeWorkspace = workspaces.find((w) => w.id === activeWsId) || null;
 	const [draft, setDraft] = useState(fileContent);
 	const [saving, setSaving] = useState(false);
+	const [terminalMounted, setTerminalMounted] = useState(false);
+
+	const isDirty = !selectedFileReadOnly && draft !== fileContent;
 
 	useEffect(() => {
 		setDraft(fileContent);
 	}, [fileContent, selectedFilePath]);
 
+	useEffect(() => {
+		if (previewOpen && previewTab === "terminal") {
+			setTerminalMounted(true);
+		}
+	}, [previewOpen, previewTab]);
+
 	async function handleSelectQuickFile(relPath: string) {
 		if (!activeWsId) return;
+		if (isDirty && !window.confirm(`当前文件 ${selectedFilePath} 有未保存修改，确定放弃并切换吗？`)) {
+			return;
+		}
 		try {
 			const res = await api.readWorkspaceFile(activeWsId, relPath);
 			setSelectedFile(res.path, res.content);
@@ -53,6 +66,8 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 			setSaving(false);
 		}
 	}
+
+	const showTerminal = previewOpen && previewTab === "terminal";
 
 	return (
 		<section className={`preview-panel${previewOpen ? "" : " collapsed"}`} id="previewPanel">
@@ -82,7 +97,7 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 							className={`preview-mode-btn${previewTab === "editor" ? " active" : ""}`}
 							onClick={() => openPreview("editor")}
 						>
-							文件编辑
+							文件编辑{isDirty ? " *" : ""}
 						</button>
 					</div>
 
@@ -105,8 +120,10 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 						/>
 					)}
 
-					{previewOpen && previewTab === "terminal" && (
-						<TerminalPanel workspace={activeWorkspace} />
+					{terminalMounted && (
+						<div style={{ display: showTerminal ? "flex" : "none", flexDirection: "column", flex: 1, height: "100%" }}>
+							<TerminalPanel workspace={activeWorkspace} />
+						</div>
 					)}
 
 					{previewOpen && previewTab === "editor" && (
@@ -114,23 +131,32 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 							<div className="section-header">
 								<span>{selectedFileReadOnly ? "目标源码只读预览" : "工作区文件编辑器"}</span>
 								<div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+									{isDirty && <span className="badge warn">未保存</span>}
 									{selectedFileReadOnly && <span className="badge ok">只读源码</span>}
 									<span className="mono-sm">{activeWorkspace?.slug || "-"}</span>
 								</div>
 							</div>
 
 							<div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-								{["scope.json", "AGENTS.md", "state/assets.json", "state/findings.md"].map((f) => (
-									<button
-										key={f}
-										type="button"
-										className="btn-xs"
-										style={!selectedFileReadOnly && selectedFilePath === f ? { borderColor: "var(--accent)", color: "var(--accent)" } : undefined}
-										onClick={() => handleSelectQuickFile(f)}
-									>
-										{f}
-									</button>
-								))}
+								{(() => {
+									const metaPrefix = files.some((item) => item.name === ".secdeck" && item.kind === "dir") ? ".secdeck/" : "";
+									return [
+										{ label: "scope.json", path: `${metaPrefix}scope.json` },
+										{ label: "AGENTS.md", path: `${metaPrefix}AGENTS.md` },
+										{ label: "assets.json", path: `${metaPrefix}state/assets.json` },
+										{ label: "findings.md", path: `${metaPrefix}state/findings.md` },
+									].map((f) => (
+										<button
+											key={f.path}
+											type="button"
+											className="btn-xs"
+											style={!selectedFileReadOnly && selectedFilePath === f.path ? { borderColor: "var(--accent)", color: "var(--accent)" } : undefined}
+											onClick={() => handleSelectQuickFile(f.path)}
+										>
+											{f.label}
+										</button>
+									));
+								})()}
 							</div>
 
 							<textarea

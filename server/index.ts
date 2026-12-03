@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import { serve } from "@hono/node-server";
@@ -268,6 +269,61 @@ app.delete("/api/providers/:id/models/:modelId", (c) => {
 
 // ── Workspaces ──
 
+app.get("/api/workspaces/sessions", (c) => {
+	const workspaces = listWorkspaces();
+	const sessionsByWorkspace: Record<string, ReturnType<typeof listSessionsByWorkspace>> = {};
+	for (const ws of workspaces) {
+		sessionsByWorkspace[ws.id] = listSessionsByWorkspace(ws.id);
+	}
+	return c.json({ sessionsByWorkspace });
+});
+
+app.get("/api/fs/browse", (c) => {
+	const homePath = os.homedir();
+	const requested = (c.req.query("path") || "").trim();
+	let targetDir = requested ? path.resolve(requested) : homePath;
+
+	if (!fs.existsSync(targetDir)) {
+		targetDir = homePath;
+	}
+	try {
+		if (!fs.statSync(targetDir).isDirectory()) {
+			targetDir = path.dirname(targetDir);
+		}
+	} catch {
+		targetDir = homePath;
+	}
+
+	const parent = path.dirname(targetDir);
+	const parentPath = parent && parent !== targetDir ? parent : null;
+
+	const entries: Array<{ name: string; path: string; hasSecdeck: boolean; hasGit: boolean }> = [];
+	try {
+		const rawEntries = fs.readdirSync(targetDir, { withFileTypes: true });
+		for (const entry of rawEntries) {
+			if (!entry.isDirectory()) continue;
+			if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "$RECYCLE.BIN" || entry.name === "System Volume Information") {
+				continue;
+			}
+			const full = path.join(targetDir, entry.name);
+			let hasSecdeck = false;
+			let hasGit = false;
+			try {
+				hasSecdeck = fs.existsSync(path.join(full, ".secdeck"));
+				hasGit = fs.existsSync(path.join(full, ".git"));
+			} catch {
+				/* ignore permission errors */
+			}
+			entries.push({ name: entry.name, path: full, hasSecdeck, hasGit });
+		}
+		entries.sort((a, b) => a.name.localeCompare(b.name));
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : "Failed to read directory" }, 403);
+	}
+
+	return c.json({ currentPath: targetDir, parentPath, homePath, entries });
+});
+
 app.get("/api/workspaces", (c) => {
 	const items = listWorkspaces().map((ws) => ({
 		...ws,
@@ -408,6 +464,13 @@ app.post("/api/workspaces/:id/execution/container", async (c) => {
 	} catch (err) {
 		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
 	}
+});
+
+app.post("/api/workspaces/:id/execution/docker/apply-firewall", async (c) => {
+	const ws = getWorkspaceById(c.req.param("id"));
+	if (!ws) return c.json({ error: "Workspace not found" }, 404);
+	const res = await runtime.executionBackend.applyDockerScopeFirewall(ws);
+	return c.json(res, res.ok ? 200 : 400);
 });
 
 app.post("/api/workspaces/:id/execution/test", async (c) => {
@@ -1059,6 +1122,7 @@ app.post("/api/workspaces/:id/workflows/run", async (c) => {
 		sessionId?: string | null;
 		name?: string;
 		input?: string;
+		resumeFromRunId?: string;
 		steps?: WorkflowStepSpec[];
 	};
 	if (!body.name || !Array.isArray(body.steps) || body.steps.length === 0) {
@@ -1069,10 +1133,10 @@ app.post("/api/workspaces/:id/workflows/run", async (c) => {
 		sessionId: body.sessionId ?? null,
 		name: body.name,
 		input: body.input,
+		resumeFromRunId: body.resumeFromRunId,
 		steps: body.steps,
-		authStorage: runtime.authStorage,
-		modelRegistry: runtime.modelRegistry,
-		approvalGateway: runtime.approvalGateway,
+		agentFactory: runtime.agentFactory,
+		emit: (ev) => runtime.broadcastWorkspaceEvent(ws.id, ev),
 		deferredCoordinator: runtime.deferredCoordinator,
 		asyncTask: true,
 	});
@@ -1082,6 +1146,27 @@ app.post("/api/workspaces/:id/workflows/run", async (c) => {
 app.post("/api/workflows/:runId/abort", async (c) => {
 	const ok = await runtime.workflowEngine.abortWorkflow(c.req.param("runId"));
 	return c.json({ ok });
+});
+
+app.post("/api/workflows/:runId/resume", async (c) => {
+	const runId = c.req.param("runId");
+	try {
+		const run = await runtime.workflowEngine.resumeWorkflow({
+			runId,
+			agentFactory: runtime.agentFactory,
+			emit: (ev) => {
+				if (ev && typeof ev === "object" && "run" in ev) {
+					const r = (ev as { run?: { workspace_id?: string } }).run;
+					if (r?.workspace_id) runtime.broadcastWorkspaceEvent(r.workspace_id, ev);
+				}
+			},
+			deferredCoordinator: runtime.deferredCoordinator,
+			asyncTask: true,
+		});
+		return c.json({ run }, 202);
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+	}
 });
 
 // ── Built-in Browser ──
@@ -1254,8 +1339,10 @@ app.post("/api/subagents/:runId/abort", async (c) => {
 
 app.post("/api/approvals/:approvalId", async (c) => {
 	const approvalId = c.req.param("approvalId");
-	const body = (await c.req.json().catch(() => ({}))) as { approved?: boolean };
-	const ok = runtime.approvalGateway.resolveApproval(approvalId, Boolean(body.approved));
+	const body = (await c.req.json().catch(() => ({}))) as { approved?: boolean; rememberForSession?: boolean };
+	const ok = runtime.approvalGateway.resolveApproval(approvalId, Boolean(body.approved), {
+		rememberForSession: Boolean(body.rememberForSession),
+	});
 	if (!ok) return c.json({ error: "Pending approval not found or already resolved" }, 404);
 	return c.json({ ok: true });
 });

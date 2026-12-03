@@ -2,7 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { type SettingsTab, useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { ApprovalMode, ExecBackendType, RoleSkillMode } from "../../types";
+import { BrowserSettingsTab } from "./BrowserSettingsTab";
+import { GeneralSettingsTab } from "./GeneralSettingsTab";
 import { ProvidersSettingsPanel } from "./ProvidersSettingsPanel";
+import { SecuritySettingsTab } from "./SecuritySettingsTab";
 
 interface NavItemDef {
 	id: SettingsTab;
@@ -1013,33 +1016,10 @@ export function SettingsModalShell() {
 						)}
 
 						{settingsTab === "security" && (
-							<div className="inspector-card">
-								<div className="section-header">
-									<span>执行策略与 Hanako 安全护栏</span>
-									<span className={`pill-toggle ${activeWorkspace?.approval_mode || "supervised"}`}>
-										{activeWorkspace?.approval_mode === "auto" ? "自动放行" : "受控审批"}
-									</span>
-								</div>
-								<div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-									<button
-										type="button"
-										className={activeWorkspace?.approval_mode === "supervised" ? "btn-primary" : "btn-secondary"}
-										onClick={() => handleToggleMode("supervised")}
-									>
-										受控审批（写文件 / 执行命令前需确认）
-									</button>
-									<button
-										type="button"
-										className={activeWorkspace?.approval_mode === "auto" ? "btn-primary" : "btn-secondary"}
-										onClick={() => handleToggleMode("auto")}
-									>
-										自动放行（仅限作用域内目标自动执行）
-									</button>
-								</div>
-								<div className="mono-sm">
-									已强制启用模块：win32-bash-guard（&gt;nul 重定向防护）、link-aware-fs 符号链接路径校验、scope.json 网段/域名严格校验、log-redactor + pii-guard + secret-fingerprint 自动脱敏。可在左侧“活动记录”查看工具调用审计日志。
-								</div>
-							</div>
+							<SecuritySettingsTab
+								activeWorkspace={activeWorkspace}
+								onToggleMode={handleToggleMode}
+							/>
 						)}
 
 						{settingsTab === "mcp" && (
@@ -1456,69 +1436,22 @@ export function SettingsModalShell() {
 						)}
 
 						{settingsTab === "browser" && (
-							<div className="inspector-card">
-								<div className="section-header">
-									<span>内置作用域受控浏览器配置</span>
-									<span className={`badge ${browserState?.active ? "ok" : ""}`}>
-										{browserState?.active ? "运行中" : "空闲"}
-									</span>
-								</div>
-								<div className="mono-sm">
-									数据目录：{activeWorkspace ? `${activeWorkspace.root_dir}\\browser-profile` : "-"}
-								</div>
-								<div className="mono-sm">当前地址：{browserState?.url || "(无)"}</div>
-								<div style={{ display: "flex", gap: "8px", marginTop: "4px" }}>
-									<button
-										type="button"
-										className="btn-primary"
-										onClick={() => {
-											closeSettings();
-											openPreview("browser");
-										}}
-									>
-										在右侧预览打开浏览器
-									</button>
-									{browserState?.active && activeWsId && (
-										<button
-											type="button"
-											className="btn-danger"
-											onClick={async () => {
-												await api.browserClose(activeWsId);
-												const res = await api.browserState(activeWsId);
-												setBrowserState(res.state);
-												showToast("浏览器会话已关闭");
-											}}
-										>
-											关闭浏览器会话
-										</button>
-									)}
-								</div>
-							</div>
+							<BrowserSettingsTab
+								activeWorkspace={activeWorkspace}
+								activeWsId={activeWsId}
+								browserState={browserState}
+								onCloseSettings={closeSettings}
+								onOpenBrowserPreview={() => openPreview("browser")}
+								onBrowserStateChange={setBrowserState}
+								onToast={showToast}
+							/>
 						)}
 
 						{settingsTab === "general" && (
-							<div className="inspector-card">
-								<div className="section-header">
-									<span>界面与核心运行时</span>
-									<span className="badge ok">34 个 Hanako 核心模块</span>
-								</div>
-								<div className="mono-sm">
-									核心引擎：Pi Coding Agent SDK + OpenHanako 核心原语（StreamStore、SessionLock、CheckpointStore、DeferredCoordinator、WorkflowJournal、McpStdio/AutoHttp、PinnedMemory、TerminalSessionManager、SkillBundles、StreamGuard、ToolProtocolSanitizer、ToolPairing）。
-								</div>
-								<div style={{ display: "flex", gap: "8px", marginTop: "6px" }}>
-									<button
-										type="button"
-										id="btnResetLayout"
-										className="btn-secondary"
-										onClick={() => {
-											resetLayout();
-											showToast("面板布局已重置为默认尺寸");
-										}}
-									>
-										重置面板布局
-									</button>
-								</div>
-							</div>
+							<GeneralSettingsTab
+								onResetLayout={resetLayout}
+								onToast={showToast}
+							/>
 						)}
 					</div>
 				</div>

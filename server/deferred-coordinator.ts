@@ -1,8 +1,3 @@
-import * as path from "node:path";
-import { DeferredResultCoordinator as HanakoDeferredCoordinator } from "../hanako/lib/deferred-result-coordinator.js";
-import { normalizeDeferredResolveResult } from "../hanako/lib/deferred-result-payload.js";
-import { DeferredResultStore } from "../hanako/lib/deferred-result-store.js";
-import { DATA_DIR } from "./config.js";
 import {
 	type DeferredTaskRow,
 	insertDeferredTask,
@@ -16,60 +11,56 @@ export type DeferredDeliveryHandler = (
 	task: DeferredTaskRow,
 ) => Promise<void>;
 
-export class DeferredResultCoordinator {
-	private store: InstanceType<typeof DeferredResultStore>;
-	private coordinator: InstanceType<typeof HanakoDeferredCoordinator>;
-	private deliverHandler: DeferredDeliveryHandler | null = null;
-	private tasksById = new Map<string, DeferredTaskRow>();
+const COALESCE_WINDOW_MS = 800;
+const RETRY_INTERVAL_MS = 10_000;
 
-	constructor() {
-		this.store = new DeferredResultStore(
-			null,
-			path.join(DATA_DIR, "deferred-results.json"),
-			{ getSessionIdForPath: (sessionId: string) => sessionId },
-		);
-
-		this.coordinator = new HanakoDeferredCoordinator({
-			store: this.store,
-			retryIntervalMs: 5000,
-			sessionCoordinator: {
-				isRunnableSessionPath: () => Boolean(this.deliverHandler),
-				deliverCustomMessage: async (sessionId: string, customMsg: { content?: string; taskId?: string }) => {
-					if (!this.deliverHandler) {
-						throw new Error("No delivery handler registered");
-					}
-					const taskId = customMsg?.taskId || "";
-					const row = this.tasksById.get(taskId)
-						?? listUndeliveredDeferredTasks().find((t) => t.id === taskId);
-					if (!row) {
-						return { mode: "suppressed" };
-					}
-					await this.deliverHandler(sessionId, customMsg?.content || "", row);
-					updateDeferredTask(row.id, { delivered: 1 });
-					this.tasksById.delete(row.id);
-					return { mode: "delivered" };
-				},
-			},
-			recordCustomEntry: async (_sessionPath: string, _type: string, data: { taskId?: string }) => {
-				if (data?.taskId) {
-					updateDeferredTask(data.taskId, { delivered: 1 });
-					this.tasksById.delete(data.taskId);
-				}
-			},
-		});
+function formatTaskSummaryBlock(task: DeferredTaskRow): string {
+	const header = `[${task.kind}] ${task.label} (${task.id}) -> ${task.status}`;
+	if (task.status === "resolved") {
+		const body = (task.result_text || "(no output)").trim();
+		return `${header}\n${body.length > 4000 ? `${body.slice(0, 4000)}\n...[truncated]` : body}`;
 	}
+	return `${header}\nError: ${task.error || "Unknown error"}`;
+}
+
+function buildBatchedWakeupMessage(tasks: DeferredTaskRow[]): string {
+	if (tasks.length === 1) {
+		const t = tasks[0];
+		return `<deferred_result task_id="${t.id}" kind="${t.kind}" status="${t.status}">\n${formatTaskSummaryBlock(t)}\n</deferred_result>`;
+	}
+	const blocks = tasks.map((t, idx) => `--- Task ${idx + 1}/${tasks.length} ---\n${formatTaskSummaryBlock(t)}`);
+	return `<deferred_results count="${tasks.length}">\n${blocks.join("\n\n")}\n</deferred_results>`;
+}
+
+export class DeferredResultCoordinator {
+	private deliverHandler: DeferredDeliveryHandler | null = null;
+	private pendingQueues = new Map<string, DeferredTaskRow[]>();
+	private coalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private deliveringSessions = new Set<string>();
+	private retryTimer: ReturnType<typeof setInterval> | null = null;
 
 	setDeliverHandler(handler: DeferredDeliveryHandler): void {
 		this.deliverHandler = handler;
 	}
 
 	start(): void {
-		this.coordinator.start();
+		if (this.retryTimer) return;
+		this.retryTimer = setInterval(() => {
+			this.flushPending().catch(() => {});
+		}, RETRY_INTERVAL_MS);
+		this.retryTimer.unref?.();
 	}
 
 	stop(): void {
-		this.coordinator.dispose();
-		this.store.dispose();
+		if (this.retryTimer) {
+			clearInterval(this.retryTimer);
+			this.retryTimer = null;
+		}
+		for (const timer of this.coalesceTimers.values()) {
+			clearTimeout(timer);
+		}
+		this.coalesceTimers.clear();
+		this.pendingQueues.clear();
 	}
 
 	createTask(opts: {
@@ -79,21 +70,13 @@ export class DeferredResultCoordinator {
 		label: string;
 		triggerParentTurn?: boolean;
 	}): DeferredTaskRow {
-		const row = insertDeferredTask({
+		return insertDeferredTask({
 			workspace_id: opts.workspaceId,
 			parent_session_id: opts.parentSessionId,
 			kind: opts.kind,
 			label: opts.label,
 			trigger_parent_turn: opts.triggerParentTurn !== false,
 		});
-		this.tasksById.set(row.id, row);
-		this.store.defer(row.id, opts.parentSessionId, {
-			kind: opts.kind,
-			label: opts.label,
-			triggerParentTurn: opts.triggerParentTurn !== false,
-			deliveryIntent: opts.triggerParentTurn === false ? "notify_ui_only" : "trigger_parent_turn",
-		});
-		return row;
 	}
 
 	async completeTask(taskId: string, resultText: string): Promise<DeferredTaskRow | undefined> {
@@ -102,9 +85,7 @@ export class DeferredResultCoordinator {
 			result_text: resultText,
 			completed_at: Date.now(),
 		});
-		if (row) this.tasksById.set(taskId, row);
-		this.store.resolve(taskId, normalizeDeferredResolveResult({ result: resultText }));
-		await this.coordinator.deliverTask(taskId);
+		if (row) this.enqueueForDelivery(row);
 		return row;
 	}
 
@@ -114,17 +95,78 @@ export class DeferredResultCoordinator {
 			error,
 			completed_at: Date.now(),
 		});
-		if (row) this.tasksById.set(taskId, row);
-		if (aborted) {
-			this.store.abort(taskId, error);
-		} else {
-			this.store.fail(taskId, error);
-		}
-		await this.coordinator.deliverTask(taskId);
+		if (row) this.enqueueForDelivery(row);
 		return row;
 	}
 
+	private enqueueForDelivery(task: DeferredTaskRow): void {
+		if (!task.trigger_parent_turn) {
+			updateDeferredTask(task.id, { delivered: 1 });
+			return;
+		}
+		const sessionId = task.parent_session_id;
+		const queue = this.pendingQueues.get(sessionId) ?? [];
+		if (!queue.some((t) => t.id === task.id)) {
+			queue.push(task);
+			this.pendingQueues.set(sessionId, queue);
+		}
+
+		const existingTimer = this.coalesceTimers.get(sessionId);
+		if (existingTimer) clearTimeout(existingTimer);
+		const timer = setTimeout(() => {
+			this.coalesceTimers.delete(sessionId);
+			this.deliverSessionBatch(sessionId).catch(() => {});
+		}, COALESCE_WINDOW_MS);
+		timer.unref?.();
+		this.coalesceTimers.set(sessionId, timer);
+	}
+
+	private async deliverSessionBatch(sessionId: string): Promise<void> {
+		if (!this.deliverHandler) return;
+		if (this.deliveringSessions.has(sessionId)) return;
+
+		const batch = this.pendingQueues.get(sessionId);
+		if (!batch || batch.length === 0) return;
+
+		this.pendingQueues.delete(sessionId);
+		this.deliveringSessions.add(sessionId);
+		try {
+			const message = buildBatchedWakeupMessage(batch);
+			await this.deliverHandler(sessionId, message, batch[batch.length - 1]);
+			for (const t of batch) {
+				updateDeferredTask(t.id, { delivered: 1 });
+			}
+		} catch {
+			// Re-queue on failure so periodic flushPending() retries cleanly
+			const current = this.pendingQueues.get(sessionId) ?? [];
+			this.pendingQueues.set(sessionId, [...batch, ...current]);
+		} finally {
+			this.deliveringSessions.delete(sessionId);
+			if ((this.pendingQueues.get(sessionId)?.length ?? 0) > 0 && !this.coalesceTimers.has(sessionId)) {
+				this.deliverSessionBatch(sessionId).catch(() => {});
+			}
+		}
+	}
+
 	async flushPending(): Promise<void> {
-		await this.coordinator.flushUndelivered();
+		if (!this.deliverHandler) return;
+		const undelivered = listUndeliveredDeferredTasks();
+		const bySession = new Set<string>();
+		for (const row of undelivered) {
+			if (row.status !== "resolved" && row.status !== "failed" && row.status !== "aborted") continue;
+			if (!row.trigger_parent_turn) {
+				updateDeferredTask(row.id, { delivered: 1 });
+				continue;
+			}
+			const queue = this.pendingQueues.get(row.parent_session_id) ?? [];
+			if (!queue.some((t) => t.id === row.id)) {
+				queue.push(row);
+				this.pendingQueues.set(row.parent_session_id, queue);
+			}
+			bySession.add(row.parent_session_id);
+		}
+		for (const sessionId of bySession) {
+			await this.deliverSessionBatch(sessionId);
+		}
 	}
 }

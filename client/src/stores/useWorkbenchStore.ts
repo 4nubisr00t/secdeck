@@ -43,6 +43,7 @@ export type FloatingPanelId = "activity" | "workflows" | "skills" | "mcp" | "kb"
 export type SettingsTab = "workspace" | "assistants" | "providers" | "security" | "mcp" | "kb" | "browser" | "general";
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let workspaceLoadSeq = 0;
 
 export interface WorkbenchState {
 	// UI Slice (Hana 5-zone layout)
@@ -66,6 +67,7 @@ export interface WorkbenchState {
 	settingsTab: SettingsTab;
 	guideOpen: boolean;
 	newSessionModalOpen: boolean;
+	folderPickerOpen: boolean;
 	browserCardCollapsed: boolean;
 	toast: string | null;
 
@@ -73,10 +75,12 @@ export interface WorkbenchState {
 	workspaces: Workspace[];
 	activeWsId: string | null;
 	sessions: Session[];
+	sessionsByWorkspace: Record<string, Session[]>;
 	activeSessionId: string | null;
 	models: ModelInfo[];
 	providers: ProviderSummary[];
 	files: WorkspaceFileEntry[];
+	workspaceDirPath: string;
 	targetSourceFiles: WorkspaceFileEntry[];
 	targetSourceDirPath: string;
 	selectedFilePath: string;
@@ -146,6 +150,8 @@ export interface WorkbenchState {
 	toggleGuide: () => void;
 	openNewSessionModal: () => void;
 	closeNewSessionModal: () => void;
+	openFolderPicker: () => void;
+	closeFolderPicker: () => void;
 	resetLayout: () => void;
 	setBrowserCardCollapsed: (collapsed: boolean) => void;
 	showToast: (msg: string) => void;
@@ -155,12 +161,15 @@ export interface WorkbenchState {
 	selectWorkspace: (wsId: string) => void;
 	loadWorkspaceResources: (wsId: string, fileToOpen?: string) => Promise<void>;
 	selectSession: (sessionId: string | null) => void;
+	openWorkspaceSession: (wsId: string, sessionId: string) => Promise<void>;
+	refreshAllWorkspaceSessions: () => Promise<void>;
 	setBrowserState: (state: BrowserState | null) => void;
 	setWsConnected: (connected: boolean) => void;
 	resetSessionRuntimeState: () => void;
 	handleWsMessage: (msg: Record<string, unknown>) => void;
 	appendUserTurn: (text: string, images?: PromptImageAttachment[]) => void;
 	setSelectedFile: (filePath: string, content: string, readOnly?: boolean) => void;
+	refreshWorkspaceFiles: (relDir?: string) => Promise<void>;
 	refreshTargetSourceFiles: (relDir?: string) => Promise<void>;
 	setWorkspaces: (fn: (prev: Workspace[]) => Workspace[]) => void;
 	setSessions: (fn: (prev: Session[]) => Session[]) => void;
@@ -189,7 +198,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	// UI defaults matching Hana layout
 	sidebarOpen: true,
 	sidebarWidth: 240,
-	jianOpen: true,
+	jianOpen: false,
 	jianWidth: 292,
 	previewOpen: false,
 	previewWidth: 500,
@@ -207,6 +216,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	settingsTab: "workspace",
 	guideOpen: false,
 	newSessionModalOpen: false,
+	folderPickerOpen: false,
 	browserCardCollapsed: false,
 	toast: null,
 
@@ -214,10 +224,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	workspaces: [],
 	activeWsId: null,
 	sessions: [],
+	sessionsByWorkspace: {},
 	activeSessionId: null,
 	models: [],
 	providers: [],
 	files: [],
+	workspaceDirPath: "",
 	targetSourceFiles: [],
 	targetSourceDirPath: "",
 	selectedFilePath: "scope.json",
@@ -262,7 +274,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	toggleJian: () =>
 		set((s) => {
 			const nextOpen = !s.jianOpen;
-			const isNarrow = typeof window === "undefined" || window.innerWidth < 1600;
+			const isNarrow = typeof window === "undefined" || window.innerWidth < 1280;
 			return {
 				jianOpen: nextOpen,
 				previewOpen: nextOpen && isNarrow ? false : s.previewOpen,
@@ -273,7 +285,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	togglePreview: () =>
 		set((s) => {
 			const nextOpen = !s.previewOpen;
-			const isNarrow = typeof window === "undefined" || window.innerWidth < 1600;
+			const isNarrow = typeof window === "undefined" || window.innerWidth < 1280;
 			return {
 				previewOpen: nextOpen,
 				opsOpen: nextOpen ? false : s.opsOpen,
@@ -283,7 +295,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			};
 		}),
 	openPreview: (tab) => {
-		const isNarrow = typeof window === "undefined" || window.innerWidth < 1600;
+		const isNarrow = typeof window === "undefined" || window.innerWidth < 1280;
 		set((s) => ({
 			previewOpen: true,
 			previewTab: tab,
@@ -340,11 +352,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	toggleGuide: () => set((s) => ({ activePanel: null, settingsOpen: false, newSessionModalOpen: false, guideOpen: !s.guideOpen })),
 	openNewSessionModal: () => set({ activePanel: null, settingsOpen: false, guideOpen: false, newSessionModalOpen: true }),
 	closeNewSessionModal: () => set({ newSessionModalOpen: false }),
+	openFolderPicker: () => set({ activePanel: null, settingsOpen: false, guideOpen: false, newSessionModalOpen: false, folderPickerOpen: true }),
+	closeFolderPicker: () => set({ folderPickerOpen: false }),
 	resetLayout: () =>
 		set({
 			sidebarOpen: true,
 			sidebarWidth: 240,
-			jianOpen: true,
+			jianOpen: false,
 			jianWidth: 292,
 			previewOpen: false,
 			previewWidth: 500,
@@ -363,8 +377,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
 	// Data Actions
 	initLoad: async () => {
-		const [wsRes, mRes, pRes, mcpPreRes, kbPreRes, rpRes, execEnvRes] = await Promise.all([
+		const [wsRes, allSesRes, mRes, pRes, mcpPreRes, kbPreRes, rpRes, execEnvRes] = await Promise.all([
 			api.listWorkspaces(),
+			api.listAllWorkspaceSessions().catch(() => ({ sessionsByWorkspace: {} })),
 			api.listModels(),
 			api.listProviders(),
 			api.listMcpPresets().catch(() => ({ presets: [] })),
@@ -375,6 +390,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 		const firstWsId = wsRes.workspaces[0]?.id || null;
 		set({
 			workspaces: wsRes.workspaces,
+			sessionsByWorkspace: allSesRes.sessionsByWorkspace,
 			models: mRes.models,
 			providers: pRes.providers,
 			mcpPresets: mcpPreRes.presets,
@@ -397,6 +413,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	},
 
 	loadWorkspaceResources: async (wsId, fileToOpen = "scope.json") => {
+		const reqSeq = ++workspaceLoadSeq;
 		const [sesRes, filesRes, sourceRes, skillsRes, auditRes, chkRes, memRes, mcpRes, kbRes, wfRes, brRes, opsRes, tpRes, execRes, rpRes] = await Promise.all([
 			api.listSessions(wsId),
 			api.listWorkspaceFiles(wsId),
@@ -425,9 +442,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			fileContent = "";
 		}
 
+		// Ignore stale response if user switched workspaces while requests were in flight
+		if (reqSeq !== workspaceLoadSeq || get().activeWsId !== wsId) return;
+
 		set((s) => ({
 			sessions: sesRes.sessions,
+			sessionsByWorkspace: { ...s.sessionsByWorkspace, [wsId]: sesRes.sessions },
 			files: filesRes.files,
+			workspaceDirPath: "",
 			targetSourceFiles: sourceRes.files,
 			targetSourceDirPath: "",
 			skills: skillsRes.skills,
@@ -458,6 +480,27 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	},
 
 	selectSession: (sessionId) => set({ activeSessionId: sessionId }),
+	openWorkspaceSession: async (wsId, sessionId) => {
+		if (get().activeWsId === wsId) {
+			set({ activeSessionId: sessionId });
+			return;
+		}
+		set({ activeWsId: wsId, activeSessionId: sessionId, browserState: null });
+		try {
+			await get().loadWorkspaceResources(wsId);
+			if (get().activeWsId === wsId) {
+				set({ activeSessionId: sessionId });
+			}
+		} catch (err) {
+			get().showToast(`切换工作区失败：${err instanceof Error ? err.message : String(err)}`);
+		}
+	},
+	refreshAllWorkspaceSessions: async () => {
+		const res = await api.listAllWorkspaceSessions().catch(() => null);
+		if (res) {
+			set({ sessionsByWorkspace: res.sessionsByWorkspace });
+		}
+	},
 	setBrowserState: (state) => set({ browserState: state }),
 	setWsConnected: (connected) => set({ wsConnected: connected }),
 	resetSessionRuntimeState: () =>
@@ -674,6 +717,13 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 		})),
 	setSelectedFile: (filePath, content, readOnly = false) =>
 		set({ selectedFilePath: filePath, fileContent: content, selectedFileReadOnly: readOnly }),
+	refreshWorkspaceFiles: async (relDir = "") => {
+		const wsId = get().activeWsId;
+		if (!wsId) return;
+		const res = await api.listWorkspaceFiles(wsId, relDir).catch(() => ({ files: [] }));
+		if (get().activeWsId !== wsId) return;
+		set({ files: res.files, workspaceDirPath: relDir });
+	},
 	refreshTargetSourceFiles: async (relDir = "") => {
 		const wsId = get().activeWsId;
 		if (!wsId) return;
@@ -681,7 +731,16 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 		set({ targetSourceFiles: res.files, targetSourceDirPath: relDir });
 	},
 	setWorkspaces: (fn) => set((s) => ({ workspaces: fn(s.workspaces) })),
-	setSessions: (fn) => set((s) => ({ sessions: fn(s.sessions) })),
+	setSessions: (fn) =>
+		set((s) => {
+			const next = fn(s.sessions);
+			return {
+				sessions: next,
+				sessionsByWorkspace: s.activeWsId
+					? { ...s.sessionsByWorkspace, [s.activeWsId]: next }
+					: s.sessionsByWorkspace,
+			};
+		}),
 	setMemoryItems: (fn) => set((s) => ({ memoryItems: fn(s.memoryItems) })),
 	setMcpServers: (fn) => set((s) => ({ mcpServers: fn(s.mcpServers) })),
 	setProvidersAndModels: (providers, models) => set({ providers, models }),

@@ -639,6 +639,9 @@ export class OpsGraphManager {
 				stepId: Type.Optional(Type.String({ description: "Confirming step node ID" })),
 				summary: Type.Optional(Type.String()),
 				pocMarkdown: Type.Optional(Type.String({ description: "Reproduction steps, HTTP request/response, or exploit script" })),
+				reproCommand: Type.Optional(Type.String({ description: "Minimal deterministic command (e.g. curl/python) to retest this finding" })),
+				reproHttpUrl: Type.Optional(Type.String({ description: "Target HTTP URL for single-step http_inspect retesting" })),
+				expectedIndicator: Type.Optional(Type.String({ description: "Expected status code, header, or response substring proving exploitability" })),
 			}),
 			async execute(_id, params) {
 				self.ensureScopeNodes(workspaceId);
@@ -654,6 +657,17 @@ export class OpsGraphManager {
 					status: params.status,
 					summary: params.summary || "",
 					body_md: params.pocMarkdown || "",
+					meta:
+						params.reproCommand || params.reproHttpUrl || params.expectedIndicator
+							? {
+									receipt: {
+										reproCommand: params.reproCommand || "",
+										reproHttpUrl: params.reproHttpUrl || "",
+										expectedIndicator: params.expectedIndicator || "",
+										updatedAt: Date.now(),
+									},
+								}
+							: undefined,
 				});
 				const sourceId = params.stepId?.trim() || params.assetId?.trim() || rootId;
 				if (sourceId !== nodeId && getOpsNodeById(sourceId)) {

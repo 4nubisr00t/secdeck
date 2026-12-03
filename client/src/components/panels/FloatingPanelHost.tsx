@@ -28,6 +28,7 @@ export function FloatingPanelHost() {
 	const toolpacks = useWorkbenchStore((s) => s.toolpacks);
 
 	const closePanel = useWorkbenchStore((s) => s.closePanel);
+	const togglePanel = useWorkbenchStore((s) => s.togglePanel);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
 	const setAuditLogs = useWorkbenchStore((s) => s.setAuditLogs);
 	const setWorkflows = useWorkbenchStore((s) => s.setWorkflows);
@@ -261,6 +262,30 @@ export function FloatingPanelHost() {
 					</div>
 				</div>
 
+				<div style={{ display: "flex", gap: "4px", padding: "6px 12px", borderBottom: "1px solid var(--border)", flexWrap: "wrap" }}>
+					{(
+						[
+							["toolpacks", "能力包"],
+							["workflows", "工作流/子代理"],
+							["activity", "审计活动"],
+							["skills", "技能包"],
+							["mcp", "MCP"],
+							["kb", "知识库"],
+						] as const
+					).map(([id, label]) => (
+						<button
+							key={id}
+							type="button"
+							className={`btn-xs${activePanel === id ? " active" : ""}`}
+							onClick={() => {
+								if (activePanel !== id) togglePanel(id);
+							}}
+						>
+							{label}
+						</button>
+					))}
+				</div>
+
 				<div className="floating-panel-body">
 					{activePanel === "activity" && (
 						auditLogs.length === 0 ? (
@@ -289,43 +314,109 @@ export function FloatingPanelHost() {
 					{activePanel === "workflows" && (
 						<>
 							<div className="section-header">
-								<span>工作流运行</span>
+								<span>DAG 工作流运行</span>
 								<span>{workflows.length}</span>
 							</div>
 							{workflows.length === 0 ? (
 								<div className="inspector-card">
-									<span className="mono-sm">暂无工作流记录。智能体通过 run_workflow 发起的多步编排会显示在此处。</span>
+									<span className="mono-sm">暂无工作流记录。智能体通过 run_workflow 发起的 DAG 多步编排会显示在此处。</span>
 								</div>
 							) : (
-								workflows.map((wf) => (
-									<div key={wf.id} className="inspector-card">
-										<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-											<strong>{wf.name}</strong>
-											<span className={`badge ${wf.status === "completed" ? "ok" : wf.status === "running" ? "warn" : "danger"}`}>
-												{wf.status}
-											</span>
-										</div>
-										<div className="mono-sm">当前步骤：{wf.current_step}</div>
-										{wf.error && <div className="mono-sm" style={{ color: "var(--danger)" }}>{wf.error}</div>}
-										{wf.status === "running" && (
-											<div style={{ display: "flex", justifyContent: "flex-end" }}>
-												<button
-													type="button"
-													className="btn-danger"
-													onClick={async () => {
-														await api.abortWorkflow(wf.id);
-														if (activeWsId) {
-															const r = await api.listWorkflows(activeWsId);
-															setWorkflows(() => r.runs);
-														}
-													}}
-												>
-													中止工作流
-												</button>
+								workflows.map((wf) => {
+									let parsedSteps: Array<{
+										id: string;
+										role: string;
+										status: string;
+										dependsOn?: string[];
+										replayed?: boolean;
+										attempts?: number;
+										durationMs?: number;
+										error?: string;
+									}> = [];
+									try {
+										const raw = JSON.parse(wf.steps_json);
+										if (Array.isArray(raw)) parsedSteps = raw;
+									} catch {
+										/* ignore malformed steps_json */
+									}
+									return (
+										<div key={wf.id} className="inspector-card" style={{ gap: "6px" }}>
+											<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+												<strong>{wf.name}</strong>
+												<span className={`badge ${wf.status === "completed" ? "ok" : wf.status === "running" ? "warn" : "danger"}`}>
+													{wf.status}
+												</span>
 											</div>
-										)}
-									</div>
-								))
+											<div className="mono-sm">
+												进度：{wf.current_step} / {parsedSteps.length || "?"} 步
+											</div>
+											{parsedSteps.length > 0 && (
+												<div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+													{parsedSteps.map((st) => (
+														<div
+															key={st.id}
+															className="mono-sm"
+															style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}
+														>
+															<span>
+																<strong>{st.id}</strong> ({st.role})
+																{st.dependsOn && st.dependsOn.length > 0 ? ` <- [${st.dependsOn.join(", ")}]` : ""}
+																{st.replayed ? " [缓存回放]" : ""}
+															</span>
+															<span className={`badge ${st.status === "completed" ? "ok" : st.status === "running" ? "warn" : st.status === "pending" ? "" : "danger"}`}>
+																{st.status}
+																{st.durationMs != null ? ` ${(st.durationMs / 1000).toFixed(1)}s` : ""}
+															</span>
+														</div>
+													))}
+												</div>
+											)}
+											{wf.error && <div className="mono-sm" style={{ color: "var(--danger)" }}>{wf.error}</div>}
+											<div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+												{wf.status === "running" && (
+													<button
+														type="button"
+														className="btn-danger"
+														onClick={async () => {
+															try {
+																await api.abortWorkflow(wf.id);
+																if (activeWsId) {
+																	const r = await api.listWorkflows(activeWsId);
+																	setWorkflows(() => r.runs);
+																}
+																showToast(`已中止工作流：${wf.name}`);
+															} catch (err) {
+																showToast(`中止失败：${err instanceof Error ? err.message : String(err)}`);
+															}
+														}}
+													>
+														中止工作流
+													</button>
+												)}
+												{(wf.status === "failed" || wf.status === "aborted") && (
+													<button
+														type="button"
+														className="btn-xs"
+														onClick={async () => {
+															try {
+																await api.resumeWorkflow(wf.id);
+																if (activeWsId) {
+																	const r = await api.listWorkflows(activeWsId);
+																	setWorkflows(() => r.runs);
+																}
+																showToast(`已从断点续跑：${wf.name}`);
+															} catch (err) {
+																showToast(`续跑失败：${err instanceof Error ? err.message : String(err)}`);
+															}
+														}}
+													>
+														断点续跑
+													</button>
+												)}
+											</div>
+										</div>
+									);
+								})
 							)}
 
 							<div className="section-header" style={{ marginTop: "6px" }}>
@@ -337,35 +428,56 @@ export function FloatingPanelHost() {
 									<span className="mono-sm">当前会话暂无正在运行或历史子代理任务。</span>
 								</div>
 							) : (
-								subagents.map((run) => (
-									<div key={run.id} className="inspector-card">
-										<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-											<strong>{run.role}</strong>
-											<span className={`badge ${run.status === "completed" ? "ok" : run.status === "running" ? "warn" : "danger"}`}>
-												{run.status}
-											</span>
-										</div>
-										<div className="mono-sm">{run.task.slice(0, 140)}</div>
-										{run.summary && <div className="mono-sm" style={{ color: "var(--text)" }}>{run.summary.slice(0, 240)}</div>}
-										{run.status === "running" && (
-											<div style={{ display: "flex", justifyContent: "flex-end" }}>
-												<button
-													type="button"
-													className="btn-danger"
-													onClick={async () => {
-														await api.abortSubagent(run.id);
-														if (activeSessionId) {
-															const r = await api.listSubagents(activeSessionId);
-															setSubagents(() => r.runs);
-														}
-													}}
-												>
-													中止
-												</button>
+								<>
+									{subagents.map((run) => (
+										<div key={run.id} className="inspector-card">
+											<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+												<strong>{run.role}</strong>
+												<span className={`badge ${run.status === "completed" ? "ok" : run.status === "running" ? "warn" : "danger"}`}>
+													{run.status}
+												</span>
 											</div>
-										)}
-									</div>
-								))
+											<div className="mono-sm">{run.task.slice(0, 140)}</div>
+											{run.error && <div className="mono-sm" style={{ color: "var(--danger)" }}>{run.error}</div>}
+											{run.summary && <div className="mono-sm" style={{ color: "var(--text)" }}>{run.summary.slice(0, 240)}</div>}
+											{run.status === "running" && (
+												<div style={{ display: "flex", justifyContent: "flex-end" }}>
+													<button
+														type="button"
+														className="btn-danger"
+														onClick={async () => {
+															try {
+																await api.abortSubagent(run.id);
+																if (activeSessionId) {
+																	const r = await api.listSubagents(activeSessionId);
+																	setSubagents(() => r.runs);
+																}
+																showToast(`已中止子代理：${run.role}`);
+															} catch (err) {
+																showToast(`中止失败：${err instanceof Error ? err.message : String(err)}`);
+															}
+														}}
+													>
+														中止
+													</button>
+												</div>
+											)}
+										</div>
+									))}
+									{deferredTasks.length > 0 && (
+										<div className="inspector-card" style={{ gap: "4px" }}>
+											<div className="mono-sm" style={{ fontWeight: 600 }}>后台回调队列 ({deferredTasks.length})</div>
+											{deferredTasks.slice(0, 12).map((dt) => (
+												<div key={dt.id} className="mono-sm" style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}>
+													<span>[{dt.kind}] {dt.label}</span>
+													<span className={`badge ${dt.status === "resolved" ? "ok" : dt.status === "running" ? "warn" : "danger"}`}>
+														{dt.status}{dt.delivered ? " · 已唤醒" : ""}
+													</span>
+												</div>
+											))}
+										</div>
+									)}
+								</>
 							)}
 						</>
 					)}

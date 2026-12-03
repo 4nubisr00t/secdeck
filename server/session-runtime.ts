@@ -4,16 +4,14 @@ import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import {
 	type AgentSession,
 	AuthStorage,
-	DefaultResourceLoader,
 	ModelRegistry,
 	SessionManager,
-	SettingsManager,
 	type ToolDefinition,
-	createAgentSession,
 } from "@mariozechner/pi-coding-agent";
+import { AgentSessionFactory } from "./agent-factory.js";
 import { ApprovalGateway } from "./approval-gateway.js";
 import { BrowserManager } from "./browser-manager.js";
-import { EXTRA_SKILLS_DIRS, PI_AGENT_DIR } from "./config.js";
+import { PI_AGENT_DIR } from "./config.js";
 import {
 	type SessionRow,
 	type WorkspaceRow,
@@ -30,25 +28,20 @@ import { DeferredResultCoordinator } from "./deferred-coordinator.js";
 import { ExecutionBackendManager } from "./execution-backend.js";
 import { KbManager } from "./kb-manager.js";
 import { McpManager } from "./mcp-manager.js";
-import { createMemoryExtensionFactory, createMemoryTools } from "./memory-store.js";
 import { OpsGraphManager } from "./ops-graph.js";
 import { ProviderManager } from "./provider-manager.js";
 import {
-	createRoleProfileExtensionFactory,
 	getEffectiveRoleProfile,
 	resolveModelForTier,
 } from "./role-profiles.js";
-import { createRuntimeGuardsExtensionFactory } from "./runtime-guards.js";
 import { acquireSessionLock } from "./session-lock.js";
 import { SkillRegistry } from "./skill-registry.js";
-import { createTargetSourceTools } from "./source-tools.js";
 import { SessionStreamStore } from "./stream-store.js";
 import { createSubagentTools } from "./subagent-runner.js";
-import { createTodoTool, extractLatestTodosFromMessages } from "./todo-tool.js";
+import { extractLatestTodosFromMessages } from "./todo-tool.js";
 import { ToolpackManager } from "./toolpack-manager.js";
 import { WorkflowEngine } from "./workflow-engine.js";
 import { getWorkspaceSessionsDir } from "./workspace-manager.js";
-import { installAssistantStreamGuard } from "../hanako/lib/pi-sdk/stream-guard.js";
 
 export interface ModelSummary {
 	provider: string;
@@ -90,6 +83,7 @@ export class SessionRuntimeManager {
 	readonly opsGraph = new OpsGraphManager();
 	readonly toolpackManager = new ToolpackManager();
 	readonly executionBackend = new ExecutionBackendManager();
+	readonly agentFactory: AgentSessionFactory;
 
 	private active = new Map<string, ActiveSessionEntry>();
 	private loading = new Map<string, Promise<ActiveSessionEntry>>();
@@ -99,6 +93,20 @@ export class SessionRuntimeManager {
 		this.authStorage = AuthStorage.create(path.join(PI_AGENT_DIR, "auth.json"));
 		this.modelRegistry = ModelRegistry.create(this.authStorage, path.join(PI_AGENT_DIR, "models.json"));
 		this.providerManager.applyToRegistry(this.authStorage, this.modelRegistry);
+
+		this.agentFactory = new AgentSessionFactory({
+			authStorage: this.authStorage,
+			modelRegistry: this.modelRegistry,
+			approvalGateway: this.approvalGateway,
+			executionBackend: this.executionBackend,
+			skillRegistry: this.skillRegistry,
+			toolpackManager: this.toolpackManager,
+			opsGraph: this.opsGraph,
+			kbManager: this.kbManager,
+			browserManager: this.browserManager,
+			mcpManager: this.mcpManager,
+			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
+		});
 
 		this.deferredCoordinator.setDeliverHandler(async (parentSessionId, message) => {
 			const entry = await this.getOrLoadSession(parentSessionId);
@@ -119,10 +127,49 @@ export class SessionRuntimeManager {
 
 	refreshWorkspaceSessions(workspaceId: string): void {
 		for (const entry of this.active.values()) {
-			if (entry.workspaceId === workspaceId && !entry.agentSession.isStreaming) {
+			if (entry.workspaceId !== workspaceId || entry.agentSession.isStreaming) continue;
+			if (entry.subscribers.size === 0) {
 				this.disposeSession(entry.sessionId);
+				continue;
+			}
+			// Reload in-place preserving live WebSocket subscribers so settings/toolpack/backend changes
+			// take effect immediately without silently dropping connected clients.
+			this.reloadSessionPreservingSubscribers(entry.sessionId).catch(() => {});
+		}
+	}
+
+	private async reloadSessionPreservingSubscribers(sessionId: string): Promise<ActiveSessionEntry> {
+		const entry = this.active.get(sessionId);
+		if (!entry) return this.getOrLoadSession(sessionId);
+
+		const preservedSubs = new Set(entry.subscribers);
+		entry.unsubscribePi();
+		entry.subscribers.clear();
+		entry.agentSession.dispose();
+		this.active.delete(sessionId);
+
+		const reloadPromise = this.loadSessionInternal(sessionId, preservedSubs).finally(() => {
+			this.loading.delete(sessionId);
+		});
+		this.loading.set(sessionId, reloadPromise);
+		const reloaded = await reloadPromise;
+
+		const snapshot = {
+			type: "session_snapshot",
+			state: this.getSessionSnapshot(reloaded),
+			pendingApprovals: this.approvalGateway.listPendingForSession(sessionId),
+			subagents: listSubagentRunsBySession(sessionId),
+			deferredTasks: listDeferredTasksBySession(sessionId),
+			bufferedEvents: [],
+		};
+		for (const sub of reloaded.subscribers) {
+			try {
+				sub(snapshot);
+			} catch {
+				/* ignore listener error */
 			}
 		}
+		return reloaded;
 	}
 
 	createSessionRecord(workspace: WorkspaceRow, title?: string, roleProfile = "general"): SessionRow {
@@ -239,89 +286,36 @@ export class SessionRuntimeManager {
 			}
 		};
 
-		const settingsManager = SettingsManager.create(ws.root_dir, PI_AGENT_DIR);
-		const enabledSkills = this.skillRegistry.getSkillsForRole(ws.id, row.role_profile || "general").result;
-		const loader = new DefaultResourceLoader({
-			cwd: ws.root_dir,
-			agentDir: PI_AGENT_DIR,
-			settingsManager,
-			noSkills: true,
-			noThemes: true,
-			noPromptTemplates: true,
-			skillsOverride: () => enabledSkills,
-			extensionFactories: [
-				createRuntimeGuardsExtensionFactory(),
-				createMemoryExtensionFactory(ws.id),
-				this.opsGraph.createExtensionFactory(ws.id),
-				createRoleProfileExtensionFactory({
-					workspaceId: ws.id,
-					getRoleProfileId: () => getSessionById(row.id)?.role_profile || "general",
-					toolpackManager: this.toolpackManager,
-				}),
-				this.executionBackend.createExtensionFactory(ws.id, getWorkspaceById),
-				this.approvalGateway.createExtensionFactory({
-					workspaceId: ws.id,
-					sessionId: row.id,
-					subagentRunId: null,
-					emit,
-				}),
-			],
-		});
-		await loader.reload();
-
-		const targetProvider = row.provider || ws.default_provider;
-		const targetModelId = row.model || ws.default_model;
-		const model = targetProvider && targetModelId
-			? this.modelRegistry.find(targetProvider, targetModelId)
-			: undefined;
-
-		const mcpTools = await this.mcpManager.getWorkspaceMcpTools(ws.id, ws.root_dir).catch(() => [] as ToolDefinition[]);
-		const customBashTool = this.executionBackend.createBashToolForWorkspace(ws);
-		const customTools: ToolDefinition[] = [
-			...(customBashTool ? [customBashTool] : []),
+		const orchestrationTools: ToolDefinition[] = [
 			...createSubagentTools({
 				workspaceId: ws.id,
 				parentSessionId: row.id,
-				authStorage: this.authStorage,
-				modelRegistry: this.modelRegistry,
-				approvalGateway: this.approvalGateway,
+				agentFactory: this.agentFactory,
 				deferredCoordinator: this.deferredCoordinator,
-				executionBackend: this.executionBackend,
-				skillRegistry: this.skillRegistry,
 				emitToParent: emit,
 			}),
-			...createMemoryTools(ws.id, row.id),
-			...this.kbManager.createKbTools(ws.id),
-			...createTargetSourceTools(ws.id),
-			...this.browserManager.createBrowserTools(ws.id),
-			...this.opsGraph.createTools(ws.id, (ev) => this.broadcastWorkspaceEvent(ws.id, ev)),
-			...this.toolpackManager.createEnabledTools(ws.id),
-			createTodoTool(emit),
 			this.workflowEngine.createWorkflowTool({
 				workspaceId: ws.id,
 				sessionId: row.id,
-				authStorage: this.authStorage,
-				modelRegistry: this.modelRegistry,
-				approvalGateway: this.approvalGateway,
+				agentFactory: this.agentFactory,
 				emit,
 				deferredCoordinator: this.deferredCoordinator,
 			}),
-			...mcpTools,
 		];
 
-		const { session: agentSession } = await createAgentSession({
-			cwd: ws.root_dir,
-			agentDir: PI_AGENT_DIR,
-			authStorage: this.authStorage,
-			modelRegistry: this.modelRegistry,
-			model,
-			thinkingLevel: (row.thinking_level as ThinkingLevel | null) || (ws.default_thinking as ThinkingLevel | null) || "medium",
-			resourceLoader: loader,
+		const { session: agentSession } = await this.agentFactory.createSession({
+			mode: "main",
+			workspace: ws,
+			sessionId: row.id,
+			subagentRunId: null,
 			sessionManager,
-			settingsManager,
-			customTools,
+			emit,
+			getRoleProfileId: () => getSessionById(row.id)?.role_profile || "general",
+			provider: row.provider || ws.default_provider,
+			modelId: row.model || ws.default_model,
+			thinkingLevel: (row.thinking_level as ThinkingLevel | null) || (ws.default_thinking as ThinkingLevel | null) || "medium",
+			extraTools: orchestrationTools,
 		});
-		installAssistantStreamGuard(agentSession);
 
 		const unsubscribePi = agentSession.subscribe((event) => {
 			if (event.type === "agent_end") {
@@ -489,16 +483,7 @@ export class SessionRuntimeManager {
 		// curated skills and system prompt take effect cleanly on the next turn.
 		let activeEntry = entry;
 		if (!entry.agentSession.isStreaming) {
-			const preservedSubs = new Set(entry.subscribers);
-			entry.unsubscribePi();
-			entry.subscribers.clear();
-			entry.agentSession.dispose();
-			this.active.delete(sessionId);
-			const reloadPromise = this.loadSessionInternal(sessionId, preservedSubs).finally(() => {
-				this.loading.delete(sessionId);
-			});
-			this.loading.set(sessionId, reloadPromise);
-			activeEntry = await reloadPromise;
+			activeEntry = await this.reloadSessionPreservingSubscribers(sessionId);
 		} else if (tierModel) {
 			await entry.agentSession.setModel(tierModel);
 		}

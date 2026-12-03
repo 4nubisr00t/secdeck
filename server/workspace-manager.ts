@@ -81,6 +81,10 @@ export function getWorkspaceSubagentsDir(ws: Pick<WorkspaceRow, "root_dir">): st
 	return path.join(getWorkspaceMetaDir(ws), "subagents");
 }
 
+export function getWorkspaceWorkflowsDir(ws: Pick<WorkspaceRow, "root_dir">): string {
+	return path.join(getWorkspaceMetaDir(ws), "workflows");
+}
+
 export function getWorkspaceStateDir(ws: Pick<WorkspaceRow, "root_dir">): string {
 	return path.join(getWorkspaceMetaDir(ws), "state");
 }
@@ -254,7 +258,7 @@ export function listWorkspaceFiles(ws: WorkspaceRow, relDir = ""): WorkspaceFile
 	const cleanRel = relDir.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
 	for (const entry of entries) {
 		// Hide raw session/subagent jsonl dirs from clutter at root or inside .secdeck/
-		if ((cleanRel === "" || cleanRel === ".secdeck") && (entry.name === "sessions" || entry.name === "subagents")) {
+		if ((cleanRel === "" || cleanRel === ".secdeck") && (entry.name === "sessions" || entry.name === "subagents" || entry.name === "workflows")) {
 			continue;
 		}
 		const full = path.join(dir, entry.name);

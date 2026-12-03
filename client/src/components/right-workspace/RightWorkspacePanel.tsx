@@ -7,6 +7,7 @@ export function RightWorkspacePanel() {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const files = useWorkbenchStore((s) => s.files);
+	const workspaceDirPath = useWorkbenchStore((s) => s.workspaceDirPath);
 	const targetSourceFiles = useWorkbenchStore((s) => s.targetSourceFiles);
 	const targetSourceDirPath = useWorkbenchStore((s) => s.targetSourceDirPath);
 	const checkpoints = useWorkbenchStore((s) => s.checkpoints);
@@ -23,6 +24,7 @@ export function RightWorkspacePanel() {
 	const setMemoryDrawerOpen = useWorkbenchStore((s) => s.setMemoryDrawerOpen);
 	const openPreview = useWorkbenchStore((s) => s.openPreview);
 	const setSelectedFile = useWorkbenchStore((s) => s.setSelectedFile);
+	const refreshWorkspaceFiles = useWorkbenchStore((s) => s.refreshWorkspaceFiles);
 	const refreshTargetSourceFiles = useWorkbenchStore((s) => s.refreshTargetSourceFiles);
 	const setMemoryItems = useWorkbenchStore((s) => s.setMemoryItems);
 	const setWorkflows = useWorkbenchStore((s) => s.setWorkflows);
@@ -111,8 +113,26 @@ export function RightWorkspacePanel() {
 				<div className="rw-content">
 					{rightWorkspaceTab === "files" ? (
 						<>
+							{workspaceDirPath && (
+								<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px", gap: "6px" }}>
+									<span className="mono-sm" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+										/{workspaceDirPath}
+									</span>
+									<button
+										type="button"
+										className="btn-xs"
+										onClick={() => {
+											const parts = workspaceDirPath.split("/").filter(Boolean);
+											parts.pop();
+											refreshWorkspaceFiles(parts.join("/"));
+										}}
+									>
+										↑ 上级
+									</button>
+								</div>
+							)}
 							{files.length === 0 ? (
-								<span className="mono-sm">工作区根目录暂无文件。</span>
+								<span className="mono-sm">当前目录暂无文件。</span>
 							) : (
 								files.map((item) => (
 									<div
@@ -123,18 +143,27 @@ export function RightWorkspacePanel() {
 											alignItems: "center",
 											padding: "4px 4px",
 											borderBottom: "1px solid rgba(255,255,255,0.04)",
+											gap: "6px",
 										}}
 									>
-										<span className="mono-sm" style={{ color: "var(--text-light)" }}>
-											{item.kind === "dir" ? `[目录] ${item.path}` : item.path}
+										<span className="mono-sm" style={{ color: "var(--text-light)", overflow: "hidden", textOverflow: "ellipsis" }}>
+											{item.kind === "dir" ? `[目录] ${item.name}` : item.name}
 										</span>
-										{item.kind === "file" && (
+										{item.kind === "dir" ? (
+											<button
+												type="button"
+												className="btn-xs"
+												onClick={() => refreshWorkspaceFiles(item.path)}
+											>
+												进入
+											</button>
+										) : (
 											<button
 												type="button"
 												className="btn-xs"
 												onClick={() => handleOpenFileInEditor(item.path)}
 											>
-												编辑
+												预览
 											</button>
 										)}
 									</div>

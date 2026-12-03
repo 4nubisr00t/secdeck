@@ -142,6 +142,15 @@ export const api = {
 			{ method: "DELETE" },
 		),
 	listWorkspaces: () => req<{ workspaces: Workspace[] }>("/api/workspaces"),
+	listAllWorkspaceSessions: () =>
+		req<{ sessionsByWorkspace: Record<string, Session[]> }>("/api/workspaces/sessions"),
+	browseDirectories: (dirPath?: string) =>
+		req<{
+			currentPath: string;
+			parentPath: string | null;
+			homePath: string;
+			entries: Array<{ name: string; path: string; hasSecdeck: boolean; hasGit: boolean }>;
+		}>(`/api/fs/browse${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ""}`),
 	createWorkspace: (payload: {
 		name: string;
 		description?: string;
@@ -322,6 +331,8 @@ export const api = {
 		}),
 	abortWorkflow: (runId: string) =>
 		req<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(runId)}/abort`, { method: "POST" }),
+	resumeWorkflow: (runId: string) =>
+		req<{ run: WorkflowRun }>(`/api/workflows/${encodeURIComponent(runId)}/resume`, { method: "POST" }),
 
 	browserState: (wsId: string) =>
 		req<{ state: BrowserState }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/state`),
@@ -387,10 +398,10 @@ export const api = {
 	abortSubagent: (runId: string) =>
 		req<{ ok: boolean }>(`/api/subagents/${encodeURIComponent(runId)}/abort`, { method: "POST" }),
 
-	resolveApproval: (approvalId: string, approved: boolean) =>
+	resolveApproval: (approvalId: string, approved: boolean, rememberForSession = false) =>
 		req<{ ok: boolean }>(`/api/approvals/${encodeURIComponent(approvalId)}`, {
 			method: "POST",
-			body: JSON.stringify({ approved }),
+			body: JSON.stringify({ approved, rememberForSession }),
 		}),
 
 	getOpsGraph: (wsId: string) =>

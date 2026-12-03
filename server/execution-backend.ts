@@ -7,7 +7,10 @@ import {
 	createBashToolDefinition,
 	createLocalBashOperations,
 } from "@mariozechner/pi-coding-agent";
+import type { ScopeConfig } from "./approval-gateway.js";
+import { generateDockerScopeFirewallScript } from "./scope-firewall.js";
 import type { ExecBackendType, WorkspaceRow } from "./db.js";
+import { getWorkspaceScopePath } from "./workspace-manager.js";
 
 export interface ExecBackendConfig {
 	wslDistro?: string;
@@ -283,6 +286,8 @@ function spawnStreamingCommand(
 		});
 	});
 }
+
+export { generateDockerScopeFirewallScript } from "./scope-firewall.js";
 
 export class ExecutionBackendManager {
 	async probeEnvironment(): Promise<ExecutionEnvProbe> {
@@ -566,6 +571,32 @@ export class ExecutionBackendManager {
 				};
 			});
 		};
+	}
+
+	async applyDockerScopeFirewall(ws: WorkspaceRow): Promise<{ ok: boolean; message: string; script: string }> {
+		const config = parseExecConfig(ws);
+		const scopePath = getWorkspaceScopePath(ws);
+		let scope: ScopeConfig = { enabled: true, strictMode: true, allowedIPs: ["127.0.0.1"], blockedTargets: ["169.254.169.254"] };
+		if (fs.existsSync(scopePath)) {
+			try {
+				scope = JSON.parse(fs.readFileSync(scopePath, "utf8")) as ScopeConfig;
+			} catch {
+				/* use safe default */
+			}
+		}
+		const script = generateDockerScopeFirewallScript(scope);
+		if ((ws.exec_backend || "host") !== "docker") {
+			return { ok: false, message: "当前工作区未启用 Docker 执行后端", script };
+		}
+		const res = await execFileAsync("docker", ["exec", "-u", "0", config.dockerContainer, "sh", "-c", script], 12_000);
+		if (!res.ok) {
+			return {
+				ok: false,
+				message: res.stderr || "容器需开启 NET_ADMIN 权限并安装 iptables 才能应用内核级出口防火墙",
+				script,
+			};
+		}
+		return { ok: true, message: `已对容器 ${config.dockerContainer} 应用 scope.json 内核级出口白名单`, script };
 	}
 
 	async testExecution(ws: WorkspaceRow): Promise<{

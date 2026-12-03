@@ -77,19 +77,59 @@ export interface FetchModelsResult {
 	models: CatalogModelDef[];
 }
 
+interface PiModelsJsonModel {
+	id: string;
+	name?: string;
+	reasoning?: boolean;
+	input?: ("text" | "image")[];
+	contextWindow?: number;
+	maxTokens?: number;
+	cost?: { input: number; output: number; cacheRead: number; cacheWrite: number };
+}
+
 interface PiModelsJsonProvider {
 	baseUrl?: string;
 	api?: string;
 	apiKey?: string;
 	headers?: Record<string, string>;
-	models?: Array<{
-		id: string;
-		name?: string;
-		reasoning?: boolean;
-		input?: ("text" | "image")[];
-		contextWindow?: number;
-		maxTokens?: number;
-	}>;
+	models?: PiModelsJsonModel[];
+}
+
+function inferVisionSupport(modelId: string, provider: string): ("text" | "image")[] {
+	const id = modelId.toLowerCase();
+	const p = provider.toLowerCase();
+	if (
+		id.includes("gpt-4o") ||
+		id.includes("gpt-4.1") ||
+		id.includes("gpt-5") ||
+		id.includes("o3") ||
+		id.includes("o4") ||
+		id.includes("claude-3") ||
+		id.includes("claude-4") ||
+		id.includes("claude-sonnet-4") ||
+		id.includes("claude-opus-4") ||
+		id.includes("gemini") ||
+		id.includes("vl") ||
+		id.includes("vision") ||
+		id.includes("glm-4v") ||
+		id.includes("kimi-k2.5") ||
+		p === "google" ||
+		p === "anthropic"
+	) {
+		return ["text", "image"];
+	}
+	return ["text"];
+}
+
+function inferMaxTokens(modelId: string, reasoning: boolean): number {
+	const id = modelId.toLowerCase();
+	if (id.includes("deepseek-reasoner") || id.includes("r1") || id.includes("o3") || id.includes("o4")) {
+		return 32768;
+	}
+	if (reasoning || id.includes("claude-3-7") || id.includes("claude-4") || id.includes("gemini-2.5") || id.includes("gemini-3")) {
+		return 16384;
+	}
+	return 8192;
 }
 
 interface ModelsCacheEntry {
@@ -239,25 +279,34 @@ export class ProviderManager {
 		this.ensureSeededFromPiConfig(modelRegistry);
 		modelRegistry.refresh();
 
+		const piProviders = readPiModelsJson();
 		const configs = listProviderConfigs();
 		const dbModels = listEnabledModelRows(false);
 
 		for (const cfg of configs) {
+			const piCfg = piProviders[cfg.id];
 			const preset = findPreset(cfg.id);
-			const effectiveApi = cfg.api || preset?.api || "openai-completions";
+			const effectiveApi = cfg.api || piCfg?.api || preset?.api || "openai-completions";
 			const effectiveBaseUrl = normalizeProviderBaseUrlForApi({
 				provider: cfg.id,
-				baseUrl: cfg.base_url || preset?.baseUrl || "",
+				baseUrl: cfg.base_url || piCfg?.baseUrl || preset?.baseUrl || "",
 				api: effectiveApi,
 			});
-			const effectiveKey = sanitizeApiKey(cfg.api_key) || (preset?.authType === "none" ? "ollama-local" : "");
+			const effectiveKey =
+				sanitizeApiKey(cfg.api_key) ||
+				sanitizeApiKey(piCfg?.apiKey) ||
+				(preset?.authType === "none" ? "ollama-local" : "");
 			if (effectiveKey) {
 				authStorage.setRuntimeApiKey(cfg.id, effectiveKey);
 			}
 
-			const headers = parseHeadersJson(cfg.headers_json);
+			const headers = {
+				...normalizeCustomHeaders(piCfg?.headers),
+				...parseHeadersJson(cfg.headers_json),
+			};
 			const existingForProvider = modelRegistry.getAll().filter((m) => m.provider === cfg.id);
 			const customForProvider = dbModels.filter((m) => m.provider === cfg.id);
+			const piModelsMap = new Map((piCfg?.models || []).map((m) => [m.id, m]));
 
 			const mergedMap = new Map<string, {
 				id: string;
@@ -274,25 +323,40 @@ export class ProviderManager {
 					id: em.id,
 					name: em.name || em.id,
 					reasoning: Boolean(em.reasoning),
-					input: Array.isArray(em.input) ? em.input : ["text"],
+					input:
+						Array.isArray(em.input) && em.input.length > 0
+							? em.input
+							: inferVisionSupport(em.id, cfg.id),
 					cost: em.cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 					contextWindow: em.contextWindow ?? 128_000,
-					maxTokens: em.maxTokens ?? 8192,
+					maxTokens: em.maxTokens ?? inferMaxTokens(em.id, Boolean(em.reasoning)),
 				});
 			}
 
 			for (const cm of customForProvider) {
 				const prev = mergedMap.get(cm.model_id);
+				const piModel = piModelsMap.get(cm.model_id);
 				const def = this.resolveCatalogDefault(cfg.id, cm.model_id);
-				const vision = cm.vision !== undefined ? Boolean(cm.vision) : Boolean(def?.vision || prev?.input.includes("image"));
+				const reasoning = Boolean(cm.reasoning ?? piModel?.reasoning);
+				const vision =
+					cm.vision !== undefined
+						? Boolean(cm.vision)
+						: Boolean(
+								def?.vision ||
+									prev?.input.includes("image") ||
+									piModel?.input?.includes("image"),
+							);
+				const input: ("text" | "image")[] = vision
+					? ["text", "image"]
+					: inferVisionSupport(cm.model_id, cfg.id);
 				mergedMap.set(cm.model_id, {
 					id: cm.model_id,
-					name: cm.display_name || prev?.name || def?.name || cm.model_id,
-					reasoning: Boolean(cm.reasoning),
-					input: vision ? ["text", "image"] : ["text"],
-					cost: prev?.cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-					contextWindow: cm.context_window || prev?.contextWindow || def?.contextWindow || 128_000,
-					maxTokens: cm.max_tokens || prev?.maxTokens || def?.maxTokens || 8192,
+					name: cm.display_name || prev?.name || piModel?.name || def?.name || cm.model_id,
+					reasoning,
+					input,
+					cost: prev?.cost ?? piModel?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow: cm.context_window || prev?.contextWindow || piModel?.contextWindow || def?.contextWindow || 128_000,
+					maxTokens: cm.max_tokens || prev?.maxTokens || piModel?.maxTokens || def?.maxTokens || inferMaxTokens(cm.model_id, reasoning),
 				});
 			}
 
@@ -474,7 +538,12 @@ export class ProviderManager {
 				id: row.model_id,
 				name: row.display_name || reg?.name || row.model_id,
 				reasoning: reg ? Boolean(reg.reasoning) : Boolean(row.reasoning),
-				input: reg && Array.isArray(reg.input) ? reg.input : row.vision ? ["text", "image"] : ["text"],
+				input:
+					reg && Array.isArray(reg.input) && reg.input.length > 0
+						? reg.input
+						: row.vision
+							? ["text", "image"]
+							: inferVisionSupport(row.model_id, row.provider),
 				contextWindow: reg?.contextWindow ?? row.context_window ?? 128_000,
 				hasAuth,
 			};

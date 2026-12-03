@@ -9,7 +9,7 @@ import {
 	type Node,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { marked } from "marked";
+import { renderMarkdownSafe } from "../../utils/markdownSafe";
 import { useMemo, useState } from "react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
@@ -59,10 +59,7 @@ const STATUS_OPTIONS_BY_TYPE: Record<OpsNodeType, Array<[string, string]>> = {
 	report: [["covered", "已归档"]],
 };
 
-function renderMarkdownSafe(src: string): string {
-	const escaped = src.replace(/</g, "&lt;").replace(/>/g, "&gt;");
-	return marked.parse(escaped, { async: false }) as string;
-}
+
 
 function layoutFlowElements(
 	rawNodes: OpsNode[],
@@ -132,6 +129,7 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const showToast = useWorkbenchStore((s) => s.showToast);
 
 	const [layoutSeed, setLayoutSeed] = useState(0);
+	const [showStepNodes, setShowStepNodes] = useState(false);
 
 	const filteredRaw = useMemo(() => {
 		if (!opsGraph) return { nodes: [] as OpsNode[], edges: [] };
@@ -154,8 +152,16 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 				edges: edges.filter((e) => ids.has(e.source_id) && ids.has(e.target_id)),
 			};
 		}
+		if (!showStepNodes) {
+			const subNodes = nodes.filter((n) => n.node_type !== "step");
+			const ids = new Set(subNodes.map((n) => n.id));
+			return {
+				nodes: subNodes,
+				edges: edges.filter((e) => ids.has(e.source_id) && ids.has(e.target_id)),
+			};
+		}
 		return { nodes, edges };
-	}, [opsGraph, opsViewMode]);
+	}, [opsGraph, opsViewMode, showStepNodes]);
 
 	const flowElements = useMemo(() => {
 		void layoutSeed;
@@ -240,6 +246,17 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 					</div>
 
 					<div className="ops-header-actions">
+						{opsViewMode === "all" && (
+							<button
+								type="button"
+								id="btnOpsToggleSteps"
+								className={`btn-xs${showStepNodes ? " active" : ""}`}
+								title="默认仅展示关键路径（范围 → 资产 → 意图 → 漏洞 → 报告），点击展开全部过程步骤节点"
+								onClick={() => setShowStepNodes((v) => !v)}
+							>
+								{showStepNodes ? "折叠步骤节点" : `显示步骤 (${stats?.stepsTotal ?? 0})`}
+							</button>
+						)}
 						<button
 							type="button"
 							id="btnOpsAutoLayout"
@@ -399,6 +416,41 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 										<span className="mono-sm">该节点暂无附加正文或证据文档。</span>
 									)}
 								</div>
+
+								{selectedNode.node_type === "finding" && (() => {
+									type FindingReceipt = { reproCommand?: string; reproHttpUrl?: string; expectedIndicator?: string };
+									let receipt: FindingReceipt | null = null;
+									try {
+										const meta = JSON.parse(selectedNode.meta_json || "{}") as { receipt?: FindingReceipt };
+										receipt = meta.receipt ?? null;
+									} catch {
+										receipt = null;
+									}
+									const handleRetest = () => {
+										const parts = [
+											`请委派 verifier 子代理对漏洞节点 [${selectedNode.id}]「${selectedNode.label}」执行最小化一键复测：`,
+											receipt?.reproHttpUrl ? `- 目标 URL：${receipt.reproHttpUrl}` : null,
+											receipt?.reproCommand ? `- 复现命令：${receipt.reproCommand}` : null,
+											receipt?.expectedIndicator ? `- 预期命中特征：${receipt.expectedIndicator}` : null,
+											"请严格核实是否仍可复现，并使用 ops_finding_upsert 更新其 status（verified_poc 或 false_positive）与最新证据。",
+										].filter(Boolean);
+										queueComposerDraft(parts.join("\n"));
+										showToast("已生成漏洞复测指令并填入输入框，按回车即可执行");
+									};
+									return (
+										<div className="inspector-card" style={{ padding: "8px 10px", gap: "6px" }}>
+											<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+												<span className="badge ok">复现回执 (Receipt)</span>
+												<button type="button" id="btnOpsRetestFinding" className="btn-primary" onClick={handleRetest}>
+													一键复测
+												</button>
+											</div>
+											{receipt?.reproHttpUrl && <div className="mono-sm">URL: {receipt.reproHttpUrl}</div>}
+											{receipt?.reproCommand && <pre className="box-body" style={{ margin: 0 }}>{receipt.reproCommand}</pre>}
+											{receipt?.expectedIndicator && <div className="mono-sm">预期特征: {receipt.expectedIndicator}</div>}
+										</div>
+									);
+								})()}
 
 								<div className="ops-drawer-actions">
 									<button

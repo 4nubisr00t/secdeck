@@ -17,7 +17,8 @@
     "build:client": "vite build --config client/vite.config.ts",
     "build": "npm run build:server && npm run build:client",
     "typecheck": "npm run build:hanako && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.client.json --noEmit",
-    "start": "node --no-warnings=ExperimentalWarning dist/server/index.js"
+    "start": "node --no-warnings=ExperimentalWarning dist/server/index.js",
+    "test": "node --import tsx/esm --test tests/*.test.ts"
   },
   "dependencies": {
     "@dagrejs/dagre": "^3.1.4",

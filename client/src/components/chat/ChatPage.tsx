@@ -1,4 +1,4 @@
-import { marked } from "marked";
+import { renderMarkdownSafe } from "../../utils/markdownSafe";
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent } from "react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
@@ -25,9 +25,41 @@ interface SlashCommandItem {
 
 const DRAFT_STORAGE_PREFIX = "workbench.draft.";
 
-function renderMarkdownSafe(src: string): string {
-	const escaped = src.replace(/</g, "&lt;").replace(/>/g, "&gt;");
-	return marked.parse(escaped, { async: false }) as string;
+
+
+function extractToolSummary(name: string, argsText?: string): { summary: string; filePath?: string; isSource?: boolean; isBrowser?: boolean } {
+	let parsed: Record<string, unknown> = {};
+	if (argsText) {
+		try {
+			const raw = JSON.parse(argsText);
+			if (raw && typeof raw === "object") parsed = raw as Record<string, unknown>;
+		} catch {
+			/* fallback to raw string */
+		}
+	}
+	const pathVal = typeof parsed.path === "string"
+		? parsed.path
+		: typeof parsed.filePath === "string"
+			? parsed.filePath
+			: typeof parsed.relPath === "string"
+				? parsed.relPath
+				: undefined;
+	const cmdVal = typeof parsed.command === "string" ? parsed.command : undefined;
+	const queryVal = typeof parsed.query === "string" ? parsed.query : typeof parsed.pattern === "string" ? parsed.pattern : undefined;
+	const urlVal = typeof parsed.url === "string" ? parsed.url : undefined;
+
+	const isSource = name === "source_read";
+	const isWorkspaceFile = name === "read" || name === "write" || name === "edit";
+	const isBrowser = name.startsWith("browser_");
+
+	const snippet = pathVal || cmdVal || queryVal || urlVal || "";
+	const clipped = snippet.length > 64 ? `${snippet.slice(0, 64)}...` : snippet;
+	return {
+		summary: clipped ? `${name} · ${clipped}` : name,
+		filePath: (isSource || isWorkspaceFile) && pathVal ? pathVal : undefined,
+		isSource,
+		isBrowser,
+	};
 }
 
 function formatCompactTokens(n: number | null | undefined): string {
@@ -49,6 +81,7 @@ export function ChatPage({
 	const [images, setImages] = useState<PromptImageAttachment[]>([]);
 	const [openBoxes, setOpenBoxes] = useState<Record<string, boolean>>({});
 	const [todoExpanded, setTodoExpanded] = useState(false);
+	const [showAdvancedComposer, setShowAdvancedComposer] = useState(false);
 
 	// Find bar state
 	const [findOpen, setFindOpen] = useState(false);
@@ -82,10 +115,12 @@ export function ChatPage({
 	const previewOpen = useWorkbenchStore((s) => s.previewOpen);
 	const previewTab = useWorkbenchStore((s) => s.previewTab);
 	const openPreview = useWorkbenchStore((s) => s.openPreview);
+	const setSelectedFile = useWorkbenchStore((s) => s.setSelectedFile);
 	const openOps = useWorkbenchStore((s) => s.openOps);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
 	const openGuide = useWorkbenchStore((s) => s.openGuide);
 	const openNewSessionModal = useWorkbenchStore((s) => s.openNewSessionModal);
+	const openFolderPicker = useWorkbenchStore((s) => s.openFolderPicker);
 	const togglePanel = useWorkbenchStore((s) => s.togglePanel);
 	const pendingComposerDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
 	const consumeComposerDraft = useWorkbenchStore((s) => s.consumeComposerDraft);
@@ -199,6 +234,28 @@ export function ChatPage({
 			{ command: "/ops", label: "/ops", desc: "打开独立作战图谱面板", action: () => openOps() },
 			{ command: "/browser", label: "/browser", desc: "在预览窗格打开内置浏览器", action: () => openPreview("browser") },
 			{ command: "/terminal", label: "/terminal", desc: "在预览窗格打开 PTY 终端", action: () => openPreview("terminal") },
+			{
+				command: "/review",
+				label: "/review",
+				desc: "拉起独立只读 verifier 逐条复核当前发现与代码行号，剔除误报",
+				action: () => {
+					setInput(
+						"请委派只读 verifier 子代理对当前工作区 OpsGraph 中的全部疑似漏洞（hypothesis / verified_poc）与关键源码行号进行独立复核，剔除误报并更新 ops_finding_upsert 状态。",
+					);
+					setTimeout(() => textareaRef.current?.focus(), 20);
+				},
+			},
+			{
+				command: "/init",
+				label: "/init",
+				desc: "自动扫描当前绑定文件夹技术栈并生成定制版 AGENTS.md 审计规范",
+				action: () => {
+					setInput(
+						"请先只读探测当前工作区目录结构、主要编程语言/框架与构建配置，然后生成或更新当前工作区的 AGENTS.md，沉淀针对本项目的安全审计重点、禁区与工具使用约定。",
+					);
+					setTimeout(() => textareaRef.current?.focus(), 20);
+				},
+			},
 			{ command: "/help", label: "/help", desc: "打开 SecDeck 新手指南与概念速查", action: openGuide },
 		],
 		[onCompactSession, onNewSession, togglePanel, openOps, openPreview, openGuide],
@@ -257,9 +314,29 @@ export function ChatPage({
 	async function handleToggleApprovalMode() {
 		if (!workspace) return;
 		const nextMode = workspace.approval_mode === "supervised" ? "auto" : "supervised";
-		const res = await api.updateWorkspace(workspace.id, { approval_mode: nextMode });
-		setWorkspaces((prev) => prev.map((w) => (w.id === workspace.id ? res.workspace : w)));
-		showToast(`已切换审批模式：${nextMode === "supervised" ? "受控审批" : "自动放行"}`);
+		try {
+			const res = await api.updateWorkspace(workspace.id, { approval_mode: nextMode });
+			setWorkspaces((prev) => prev.map((w) => (w.id === workspace.id ? res.workspace : w)));
+			showToast(`已切换审批模式：${nextMode === "supervised" ? "受控审批" : "自动放行"}`);
+		} catch (err) {
+			showToast(`切换审批模式失败：${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	async function handleOpenToolFilePreview(filePath: string, isSource: boolean) {
+		if (!activeWsId) return;
+		try {
+			if (isSource) {
+				const res = await api.readTargetSourceFile(activeWsId, filePath, 1, 400);
+				setSelectedFile(res.path, res.content, true);
+			} else {
+				const res = await api.readWorkspaceFile(activeWsId, filePath);
+				setSelectedFile(res.path, res.content, false);
+			}
+			openPreview("editor");
+		} catch (err) {
+			showToast(`无法预览文件：${err instanceof Error ? err.message : String(err)}`);
+		}
 	}
 
 	function toggleBox(key: string) {
@@ -428,11 +505,19 @@ export function ChatPage({
 								<div style={{ display: "flex", gap: "6px", flexShrink: 0, flexWrap: "wrap" }}>
 									<button
 										type="button"
-										id="btnEmptyNewSession"
+										id="btnEmptyOpenFolder"
 										className="btn-primary"
+										onClick={openFolderPicker}
+									>
+										+ 打开本地文件夹
+									</button>
+									<button
+										type="button"
+										id="btnEmptyNewSession"
+										className="btn-secondary"
 										onClick={openNewSessionModal}
 									>
-										+ 选工作区/助手开新会话
+										开局装配台
 									</button>
 									<button
 										type="button"
@@ -664,13 +749,38 @@ export function ChatPage({
 													tool.status === "error" ? "danger" : tool.status === "running" ? "warn" : "ok";
 												const statusLabel =
 													tool.status === "error" ? "失败" : tool.status === "running" ? "执行中" : "完成";
+												const meta = extractToolSummary(tool.name, tool.argsText);
 												return (
 													<div key={tool.id} className="tool-box">
 														<div className="box-summary" onClick={() => toggleBox(boxKey)}>
-															<span>
-																工具：{tool.name} {tool.argsText ? `(${tool.argsText.slice(0, 72)})` : ""}
+															<span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+																{meta.summary}
 															</span>
-															<span style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+															<span style={{ display: "flex", gap: "6px", alignItems: "center", flexShrink: 0 }}>
+																{meta.filePath && (
+																	<button
+																		type="button"
+																		className="btn-xs"
+																		onClick={(e) => {
+																			e.stopPropagation();
+																			handleOpenToolFilePreview(meta.filePath!, Boolean(meta.isSource));
+																		}}
+																	>
+																		预览文件
+																	</button>
+																)}
+																{meta.isBrowser && (
+																	<button
+																		type="button"
+																		className="btn-xs"
+																		onClick={(e) => {
+																			e.stopPropagation();
+																			openPreview("browser");
+																		}}
+																	>
+																		打开浏览器
+																	</button>
+																)}
 																{tool.durationMs != null && <span>{(tool.durationMs / 1000).toFixed(2)}s</span>}
 																<span className={`badge ${statusBadgeClass}`}>{statusLabel}</span>
 															</span>
@@ -706,18 +816,40 @@ export function ChatPage({
 								<span className="badge warn">受控审批</span>
 							</div>
 							<pre className="box-body" style={{ margin: 0 }}>{apr.argsPreview}</pre>
-							<div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+							<div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", flexWrap: "wrap" }}>
 								<button
 									type="button"
 									className="btn-danger"
-									onClick={() => api.resolveApproval(apr.approvalId, false)}
+									onClick={() =>
+										api.resolveApproval(apr.approvalId, false).catch((err) =>
+											showToast(`审批操作失败：${err instanceof Error ? err.message : String(err)}`),
+										)
+									}
 								>
 									拒绝
 								</button>
 								<button
 									type="button"
+									className="btn-xs"
+									title={`本会话内后续 ${apr.toolName} 调用免弹窗放行（仍强制校验 scope.json 边界）`}
+									onClick={() =>
+										api.resolveApproval(apr.approvalId, true, true)
+											.then(() => showToast(`本会话已放行同类工具：${apr.toolName}`))
+											.catch((err) =>
+												showToast(`审批操作失败：${err instanceof Error ? err.message : String(err)}`),
+											)
+									}
+								>
+									本会话放行同类
+								</button>
+								<button
+									type="button"
 									className="btn-primary"
-									onClick={() => api.resolveApproval(apr.approvalId, true)}
+									onClick={() =>
+										api.resolveApproval(apr.approvalId, true).catch((err) =>
+											showToast(`审批操作失败：${err instanceof Error ? err.message : String(err)}`),
+										)
+									}
 								>
 									允许执行
 								</button>
@@ -897,25 +1029,11 @@ export function ChatPage({
 							</select>
 
 							<select
-								id="thinkingSelect"
-								className="topbar-select"
-								value={thinkingLevel}
-								disabled={isStreaming}
-								onChange={(e) => onSelectThinking(e.target.value as ThinkingLevel)}
-							>
-								<option value="off">思考：关闭</option>
-								<option value="minimal">思考：极简</option>
-								<option value="low">思考：低</option>
-								<option value="medium">思考：中</option>
-								<option value="high">思考：高</option>
-							</select>
-
-							<select
 								id="roleProfileSelect"
 								className="topbar-select"
 								value={currentRoleProfile}
 								disabled={!session || isStreaming}
-								title={`切换当前会话的统一助手预设（同时用于主会话提示词、专属技能与模型路由；当前约 ${roleProfiles.find((r) => r.id === currentRoleProfile)?.activeSkillCount ?? 0} 项技能）`}
+								title={`切换当前会话的统一助手预设（当前约 ${roleProfiles.find((r) => r.id === currentRoleProfile)?.activeSkillCount ?? 0} 项技能）`}
 								onChange={(e) => onSelectRoleProfile(e.target.value)}
 							>
 								{(roleProfiles.length > 0
@@ -923,35 +1041,65 @@ export function ChatPage({
 									: [{ id: "general", name: "通用指挥官", shortLabel: "通用指挥", description: "", defaultTier: "inherit", recommendedToolpacks: [] }]
 								).map((rp) => (
 									<option key={rp.id} value={rp.id} title={rp.description}>
-										助手：{rp.shortLabel}
+										{rp.shortLabel}
 									</option>
 								))}
 							</select>
 
-							{workspace && (
+							<button
+								type="button"
+								id="btnToggleComposerAdvanced"
+								className={`btn-xs${showAdvancedComposer ? " active" : ""}`}
+								title="展开/收起思考深度、审批模式与执行后端选项"
+								onClick={() => setShowAdvancedComposer((v) => !v)}
+							>
+								{showAdvancedComposer
+									? "收起参数"
+									: `${thinkingLevel} · ${approvalText} · ${workspace?.exec_backend === "wsl" ? "WSL2" : workspace?.exec_backend === "docker" ? "Docker" : "宿主机"} ▾`}
+							</button>
+
+							{showAdvancedComposer && (
 								<>
-									<button
-										type="button"
-										id="btnApprovalMode"
-										className={`pill-toggle ${workspace.approval_mode}`}
-										title="切换工作区工具执行审批模式（受控审批 / 自动放行）"
-										onClick={handleToggleApprovalMode}
+									<select
+										id="thinkingSelect"
+										className="topbar-select"
+										value={thinkingLevel}
+										disabled={isStreaming}
+										onChange={(e) => onSelectThinking(e.target.value as ThinkingLevel)}
 									>
-										<span>模式：{approvalText}</span>
-									</button>
-									<button
-										type="button"
-										id="btnExecBackendBadge"
-										className="btn-xs"
-										title={workspaceExecStatus?.summary || "配置工作区命令执行后端（宿主机 / WSL2 / Docker）"}
-										onClick={() => openSettings("workspace")}
-									>
-										{workspace.exec_backend === "wsl"
-											? "执行：WSL2"
-											: workspace.exec_backend === "docker"
-												? "执行：Docker"
-												: "执行：宿主机"}
-									</button>
+										<option value="off">思考：关闭</option>
+										<option value="minimal">思考：极简</option>
+										<option value="low">思考：低</option>
+										<option value="medium">思考：中</option>
+										<option value="high">思考：高</option>
+									</select>
+
+									{workspace && (
+										<>
+											<button
+												type="button"
+												id="btnApprovalMode"
+												className={`pill-toggle ${workspace.approval_mode}`}
+												title="切换工作区工具执行审批模式（受控审批 / 自动放行）"
+												onClick={handleToggleApprovalMode}
+											>
+												<span>模式：{approvalText}</span>
+											</button>
+											<button
+												type="button"
+												id="btnExecBackendBadge"
+												className="btn-xs"
+												title={workspaceExecStatus?.summary || "配置工作区命令执行后端（宿主机 / WSL2 / Docker）"}
+												onClick={() => openSettings("workspace")}
+											>
+												{workspace.exec_backend === "wsl"
+													? "执行：WSL2"
+													: workspace.exec_backend === "docker"
+														? "执行：Docker"
+														: "执行：宿主机"}
+											</button>
+										</>
+									)}
 								</>
 							)}
 						</div>

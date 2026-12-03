@@ -1,18 +1,13 @@
 import * as fs from "node:fs";
-import * as path from "node:path";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import {
-	type AuthStorage,
-	DefaultResourceLoader,
-	type ModelRegistry,
 	SessionManager,
-	SettingsManager,
 	type ToolDefinition,
-	createAgentSession,
 	defineTool,
 } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
-import { PI_AGENT_DIR } from "./config.js";
+import { createLimiter } from "../hanako/lib/workflow/concurrency.js";
+import type { AgentSessionFactory } from "./agent-factory.js";
 import {
 	type WorkspaceRow,
 	getSubagentRunById,
@@ -21,20 +16,25 @@ import {
 	listSubagentRunsBySession,
 	updateSubagentRun,
 } from "./db.js";
-import type { ApprovalGateway } from "./approval-gateway.js";
 import type { DeferredResultCoordinator } from "./deferred-coordinator.js";
-import type { ExecutionBackendManager } from "./execution-backend.js";
-import { getEffectiveRoleProfile, resolveModelForTier } from "./role-profiles.js";
-import type { SkillRegistry } from "./skill-registry.js";
+import { getEffectiveRoleProfile } from "./role-profiles.js";
 import { getWorkspaceSubagentsDir } from "./workspace-manager.js";
 
 interface ActiveSubagent {
 	runId: string;
 	aborted: boolean;
 	abort: () => Promise<void>;
+	steer: (message: string) => Promise<void>;
 }
 
+const DEFAULT_SUBAGENT_TIMEOUT_MS = 5 * 60 * 1000;
+const MAX_CONCURRENT_SUBAGENTS = 3;
+
 const activeSubagents = new Map<string, ActiveSubagent>();
+const subagentLimiter = createLimiter({
+	maxConcurrent: MAX_CONCURRENT_SUBAGENTS,
+	maxTotal: Number.MAX_SAFE_INTEGER,
+});
 
 export async function abortSubagentRun(runId: string): Promise<boolean> {
 	const active = activeSubagents.get(runId);
@@ -68,19 +68,15 @@ function extractLastAssistantText(messages: ReadonlyArray<{ role?: string; conte
 export function createSubagentTools(deps: {
 	workspaceId: string;
 	parentSessionId: string;
-	authStorage: AuthStorage;
-	modelRegistry: ModelRegistry;
-	approvalGateway: ApprovalGateway;
+	agentFactory: AgentSessionFactory;
 	deferredCoordinator: DeferredResultCoordinator;
-	executionBackend?: ExecutionBackendManager;
-	skillRegistry?: SkillRegistry;
 	emitToParent: (event: unknown) => void;
 }): ToolDefinition[] {
 	const spawnTool = defineTool({
 		name: "spawn_subagent",
 		label: "Spawn Subagent",
 		description:
-			"Delegate a bounded subtask to an isolated child AgentSession using a unified Role Assistant preset (general, web-audit, whitebox, miniprogram, mobile-re, verifier) with its curated skills, prompt addon, model tier routing, and inherited workspace safety boundaries.",
+			"Delegate a bounded subtask to an isolated child AgentSession using a unified Role Assistant preset (general, web-audit, whitebox, miniprogram, mobile-re, verifier) with its curated skills, role-specific domain tools, prompt addon, model tier routing, runtime guards, and inherited workspace safety boundaries.",
 		parameters: Type.Object({
 			role: Type.String({
 				description: "Short task role label for tracking (e.g., 'recon-parser', 'source-auditor', 'poc-verifier').",
@@ -100,11 +96,14 @@ export function createSubagentTools(deps: {
 			roleProfile: Type.Optional(
 				Type.String({
 					description:
-						"Unified Role Assistant ID (general, web-audit, whitebox, miniprogram, mobile-re, verifier). Applies the assistant's prompt addon, curated active skills, read-only defaults, and model tier routing.",
+						"Unified Role Assistant ID (general, web-audit, whitebox, miniprogram, mobile-re, verifier). Applies the assistant's prompt addon, curated active skills, domain tool groups, read-only defaults, and model tier routing.",
 				}),
 			),
 			readOnly: Type.Optional(
-				Type.Boolean({ description: "If true, restrict subagent to read-only tools (read, grep, find, ls)." }),
+				Type.Boolean({ description: "If true, restrict subagent to read-only tools." }),
+			),
+			timeoutSeconds: Type.Optional(
+				Type.Number({ description: "Optional timeout in seconds (default 300, max 1800)." }),
 			),
 			async: Type.Optional(
 				Type.Boolean({
@@ -123,18 +122,6 @@ export function createSubagentTools(deps: {
 			}
 
 			const profile = params.roleProfile ? getEffectiveRoleProfile(params.roleProfile) : null;
-			const tierModel =
-				!params.provider && !params.model && profile
-					? resolveModelForTier(deps.modelRegistry, profile.defaultTier)
-					: undefined;
-
-			const provider = params.provider || tierModel?.provider || ws.default_provider || null;
-			const modelId = params.model || tierModel?.id || ws.default_model || null;
-			let selectedModel = tierModel ?? (provider && modelId ? deps.modelRegistry.find(provider, modelId) : undefined);
-			if (!selectedModel && modelId) {
-				selectedModel = deps.modelRegistry.getAll().find((m) => m.id === modelId);
-			}
-
 			const subagentsDir = getWorkspaceSubagentsDir(ws);
 			fs.mkdirSync(subagentsDir, { recursive: true });
 			const sessionManager = SessionManager.create(ws.root_dir, subagentsDir);
@@ -145,8 +132,8 @@ export function createSubagentTools(deps: {
 				parent_session_id: deps.parentSessionId,
 				role: params.role,
 				task: params.task,
-				provider: selectedModel?.provider ?? provider,
-				model: selectedModel?.id ?? modelId,
+				provider: params.provider ?? ws.default_provider ?? null,
+				model: params.model ?? ws.default_model ?? null,
 				session_file: sessionFile,
 			});
 
@@ -166,123 +153,161 @@ export function createSubagentTools(deps: {
 				deps.emitToParent({ type: "deferred_task_event", task: deferredTask });
 			}
 
-			const executeChild = async () => {
-				const settingsManager = SettingsManager.create(ws.root_dir, PI_AGENT_DIR);
-				const childRoleSkills = deps.skillRegistry
-					? deps.skillRegistry.getSkillsForRole(ws.id, profile?.id || "general").result
-					: { skills: [], diagnostics: [] };
-				const loader = new DefaultResourceLoader({
-					cwd: ws.root_dir,
-					agentDir: PI_AGENT_DIR,
-					settingsManager,
-					noSkills: true,
-					noThemes: true,
-					noPromptTemplates: true,
-					skillsOverride: () => childRoleSkills,
-					extensionFactories: [
-						...(deps.executionBackend ? [deps.executionBackend.createExtensionFactory(ws.id, getWorkspaceById)] : []),
-						deps.approvalGateway.createExtensionFactory({
-							workspaceId: ws.id,
-							sessionId: deps.parentSessionId,
-							subagentRunId: runRow.id,
-							emit: deps.emitToParent,
-						}),
-					],
-				});
-				await loader.reload();
+			const timeoutMs = Math.min(
+				Math.max(10_000, Math.floor((params.timeoutSeconds ?? DEFAULT_SUBAGENT_TIMEOUT_MS / 1000) * 1000)),
+				30 * 60 * 1000,
+			);
 
-				const isReadOnly =
-					params.readOnly !== undefined ? params.readOnly : Boolean(profile?.readOnlySubagentDefault);
-				const toolsAllowlist = isReadOnly
-					? ["read", "grep", "find", "ls"]
-					: ["read", "bash", "edit", "write", "grep", "find", "ls"];
-				const customBashTool = !isReadOnly ? deps.executionBackend?.createBashToolForWorkspace(ws) : null;
+			interface SubagentToolResult {
+				content: Array<{ type: "text"; text: string }>;
+				details: { ok: boolean; runId: string; role: string; status: string; error: string };
+				isError?: boolean;
+			}
 
-				const { session: childSession } = await createAgentSession({
-					cwd: ws.root_dir,
-					agentDir: PI_AGENT_DIR,
-					authStorage: deps.authStorage,
-					modelRegistry: deps.modelRegistry,
-					model: selectedModel,
-					thinkingLevel: (params.thinkingLevel as ThinkingLevel | undefined) || (ws.default_thinking as ThinkingLevel | undefined) || "medium",
-					tools: toolsAllowlist,
-					...(customBashTool ? { customTools: [customBashTool] } : {}),
-					resourceLoader: loader,
-					sessionManager,
-					settingsManager,
-				});
-
-				const activeHandle: ActiveSubagent = {
-					runId: runRow.id,
-					aborted: false,
-					abort: () => childSession.abort(),
-				};
-				activeSubagents.set(runRow.id, activeHandle);
-
-				const onAbortSignal = () => {
-					activeHandle.aborted = true;
-					childSession.abort().catch(() => {});
-				};
-				if (!params.async) {
-					signal?.addEventListener("abort", onAbortSignal, { once: true });
-				}
-
-				try {
-					const systemHint = [
-						`You are a focused subagent (${params.role}) operating inside workspace "${ws.name}".`,
-						...(profile ? [`<role_profile id="${profile.id}" name="${profile.name}">\n${profile.promptAddon}\n</role_profile>`] : []),
-						`Return a concise, factual summary of what you observed and produced.`,
-					].join("\n");
-
-					await childSession.prompt(`${systemHint}\n\nTask:\n${params.task}`);
-
-					const summary = extractLastAssistantText(childSession.messages as Array<{ role?: string; content?: unknown }>);
-					const finalStatus = activeHandle.aborted ? "aborted" : "completed";
-					const updated = updateSubagentRun(runRow.id, {
-						status: finalStatus,
-						summary,
-						provider: childSession.model?.provider ?? runRow.provider,
-						model: childSession.model?.id ?? runRow.model,
-						ended_at: Date.now(),
+			const executeChild = async (): Promise<SubagentToolResult> => {
+				return (await subagentLimiter.run(async (): Promise<SubagentToolResult> => {
+					const { session: childSession } = await deps.agentFactory.createSession({
+						mode: "subagent",
+						workspace: ws,
+						sessionId: deps.parentSessionId,
+						subagentRunId: runRow.id,
+						sessionManager,
+						emit: deps.emitToParent,
+						roleProfileId: profile?.id ?? "general",
+						provider: params.provider,
+						modelId: params.model,
+						thinkingLevel: params.thinkingLevel as ThinkingLevel | undefined,
+						readOnly: params.readOnly,
 					});
-					deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
 
-					if (deferredTask) {
-						const doneTask = await deps.deferredCoordinator.completeTask(deferredTask.id, summary);
-						deps.emitToParent({ type: "deferred_task_event", task: doneTask });
-					}
-
-					return {
-						content: [{ type: "text" as const, text: `[subagent ${runRow.id} | ${params.role} | ${finalStatus}]\n${summary}` }],
-						details: { ok: finalStatus === "completed", runId: runRow.id, role: params.role, status: finalStatus, error: "" },
+					const activeHandle: ActiveSubagent = {
+						runId: runRow.id,
+						aborted: false,
+						abort: () => childSession.abort(),
+						steer: (message: string) =>
+							childSession.prompt(message, { streamingBehavior: "steer" }),
 					};
-				} catch (err) {
-					const errMsg = err instanceof Error ? err.message : String(err);
-					const finalStatus = activeHandle.aborted ? "aborted" : "failed";
-					const updated = updateSubagentRun(runRow.id, {
-						status: finalStatus,
-						error: errMsg,
-						ended_at: Date.now(),
+					activeSubagents.set(runRow.id, activeHandle);
+
+					const unsubProgress = childSession.subscribe((ev) => {
+						if (ev.type === "tool_execution_start" || ev.type === "tool_execution_end") {
+							deps.emitToParent({
+								type: "subagent_progress",
+								runId: runRow.id,
+								role: params.role,
+								eventType: ev.type,
+								toolName: (ev as { toolName?: string }).toolName || "",
+							});
+						}
 					});
-					deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
 
-					if (deferredTask) {
-						const failTask = await deps.deferredCoordinator.failTask(deferredTask.id, errMsg, activeHandle.aborted);
-						deps.emitToParent({ type: "deferred_task_event", task: failTask });
-					}
+					let timedOut = false;
+					const timeoutTimer = setTimeout(() => {
+						timedOut = true;
+						activeHandle.aborted = true;
+						childSession.abort().catch(() => {});
+					}, timeoutMs);
 
-					return {
-						content: [{ type: "text" as const, text: `[subagent ${runRow.id} | ${params.role} | ${finalStatus}] ${errMsg}` }],
-						details: { ok: false, runId: runRow.id, role: params.role, status: finalStatus, error: errMsg },
-						isError: true,
+					const onAbortSignal = () => {
+						activeHandle.aborted = true;
+						childSession.abort().catch(() => {});
 					};
-				} finally {
 					if (!params.async) {
-						signal?.removeEventListener("abort", onAbortSignal);
+						signal?.addEventListener("abort", onAbortSignal, { once: true });
 					}
-					activeSubagents.delete(runRow.id);
-					childSession.dispose();
-				}
+
+					try {
+						const systemHint = [
+							`You are a focused subagent (${params.role}) operating inside workspace "${ws.name}".`,
+							`Return a concise, factual summary of what you observed, exact file/line or request/response evidence, and any Ops Graph updates performed.`,
+						].join("\n");
+
+						await childSession.prompt(`${systemHint}\n\nTask:\n${params.task}`);
+
+						if (timedOut) {
+							throw new Error(`Subagent timed out after ${Math.round(timeoutMs / 1000)}s`);
+						}
+
+						const summary = extractLastAssistantText(
+							childSession.messages as Array<{ role?: string; content?: unknown }>,
+						);
+						const finalStatus = activeHandle.aborted ? "aborted" : "completed";
+						const updated = updateSubagentRun(runRow.id, {
+							status: finalStatus,
+							summary,
+							provider: childSession.model?.provider ?? runRow.provider,
+							model: childSession.model?.id ?? runRow.model,
+							ended_at: Date.now(),
+						});
+						deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
+
+						if (deferredTask) {
+							const doneTask = await deps.deferredCoordinator.completeTask(deferredTask.id, summary);
+							deps.emitToParent({ type: "deferred_task_event", task: doneTask });
+						}
+
+						return {
+							content: [
+								{
+									type: "text" as const,
+									text: `[subagent ${runRow.id} | ${params.role} | ${finalStatus}]\n${summary}`,
+								},
+							],
+							details: {
+								ok: finalStatus === "completed",
+								runId: runRow.id,
+								role: params.role,
+								status: finalStatus,
+								error: "",
+							},
+						};
+					} catch (err) {
+						const errMsg = err instanceof Error ? err.message : String(err);
+						const finalStatus = activeHandle.aborted && !timedOut ? "aborted" : "failed";
+						const updated = updateSubagentRun(runRow.id, {
+							status: finalStatus,
+							error: errMsg,
+							provider: childSession.model?.provider ?? runRow.provider,
+							model: childSession.model?.id ?? runRow.model,
+							ended_at: Date.now(),
+						});
+						deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
+
+						if (deferredTask) {
+							const failTask = await deps.deferredCoordinator.failTask(
+								deferredTask.id,
+								errMsg,
+								finalStatus === "aborted",
+							);
+							deps.emitToParent({ type: "deferred_task_event", task: failTask });
+						}
+
+						return {
+							content: [
+								{
+									type: "text" as const,
+									text: `[subagent ${runRow.id} | ${params.role} | ${finalStatus}] ${errMsg}`,
+								},
+							],
+							details: {
+								ok: false,
+								runId: runRow.id,
+								role: params.role,
+								status: finalStatus,
+								error: errMsg,
+							},
+							isError: true,
+						};
+					} finally {
+						clearTimeout(timeoutTimer);
+						if (!params.async) {
+							signal?.removeEventListener("abort", onAbortSignal);
+						}
+						unsubProgress();
+						activeSubagents.delete(runRow.id);
+						childSession.dispose();
+					}
+				})) as SubagentToolResult;
 			};
 
 			if (params.async) {
@@ -347,11 +372,46 @@ export function createSubagentTools(deps: {
 				deps.emitToParent({ type: "subagent_event", action: "aborted", run: getSubagentRunById(params.run_id) });
 			}
 			return {
-				content: [{ type: "text", text: aborted ? `Aborted subagent ${params.run_id}.` : `Subagent ${params.run_id} is not active.` }],
+				content: [
+					{
+						type: "text",
+						text: aborted ? `Aborted subagent ${params.run_id}.` : `Subagent ${params.run_id} is not active.`,
+					},
+				],
 				details: { ok: aborted, runId: params.run_id },
 			};
 		},
 	});
 
-	return [spawnTool as unknown as ToolDefinition, listTool as unknown as ToolDefinition, abortTool as unknown as ToolDefinition];
+	const steerTool = defineTool({
+		name: "steer_subagent",
+		label: "Steer Running Subagent",
+		description: "Send mid-flight steering guidance to a currently running subagent without aborting it.",
+		parameters: Type.Object({
+			run_id: Type.String({ description: "Active subagent run ID (e.g., sub_xxxx)." }),
+			message: Type.String({ description: "Concise steering instruction or updated constraint." }),
+		}),
+		async execute(_toolCallId, params) {
+			const active = activeSubagents.get(params.run_id);
+			if (!active) {
+				return {
+					content: [{ type: "text", text: `Subagent ${params.run_id} is not currently running.` }],
+					details: { ok: false, runId: params.run_id },
+					isError: true,
+				};
+			}
+			await active.steer(params.message);
+			return {
+				content: [{ type: "text", text: `Sent steering guidance to subagent ${params.run_id}.` }],
+				details: { ok: true, runId: params.run_id },
+			};
+		},
+	});
+
+	return [
+		spawnTool as unknown as ToolDefinition,
+		listTool as unknown as ToolDefinition,
+		abortTool as unknown as ToolDefinition,
+		steerTool as unknown as ToolDefinition,
+	];
 }

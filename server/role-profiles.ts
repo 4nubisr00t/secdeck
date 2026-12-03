@@ -4,6 +4,15 @@ import type { ToolpackManager } from "./toolpack-manager.js";
 
 export type ModelTier = "inherit" | "reasoning" | "fast";
 export type RoleSkillMode = "curated" | "custom" | "workspace" | "none";
+export type ToolGroup =
+	| "source"
+	| "ops"
+	| "toolpack"
+	| "kb"
+	| "memory"
+	| "browser"
+	| "mcp"
+	| "todo";
 
 export interface RoleProfileDef {
 	id: string;
@@ -16,6 +25,7 @@ export interface RoleProfileDef {
 	skillKeywords: string[];
 	maxCuratedSkills: number;
 	readOnlySubagentDefault?: boolean;
+	subagentToolGroups: ToolGroup[];
 	promptAddon: string;
 }
 
@@ -49,6 +59,7 @@ export const ROLE_PROFILES: RoleProfileDef[] = [
 		preferredBundles: ["pentest-core"],
 		skillKeywords: ["pentest", "orchestrator", "kali", "recon", "security", "web", "audit"],
 		maxCuratedSkills: 10,
+		subagentToolGroups: ["source", "ops", "toolpack", "kb", "memory", "mcp"],
 		promptAddon: [
 			"当前助手：通用指挥官。",
 			"1. 严格依据工作区 scope.json 与当前执行后端（Host / WSL2 / Docker）统筹信息收集与验证节奏。",
@@ -66,6 +77,7 @@ export const ROLE_PROFILES: RoleProfileDef[] = [
 		preferredBundles: ["pentest-core"],
 		skillKeywords: ["web", "http", "sql", "xss", "ssrf", "idor", "api", "jwt", "auth", "owasp", "nuclei", "ffuf", "kali", "recon"],
 		maxCuratedSkills: 12,
+		subagentToolGroups: ["ops", "toolpack", "kb", "browser", "mcp"],
 		promptAddon: [
 			"当前助手：Web 评估助手。",
 			"1. 优先梳理域名/端口/API 路由与认证机制，并将关键资产与切入点沉淀到 Ops Graph（asset/intent/step）。",
@@ -84,6 +96,7 @@ export const ROLE_PROFILES: RoleProfileDef[] = [
 		skillKeywords: ["audit", "code", "source", "sast", "review", "vuln", "cwe", "security", "java", "python", "php", "node", "go"],
 		maxCuratedSkills: 10,
 		readOnlySubagentDefault: true,
+		subagentToolGroups: ["source", "ops", "toolpack", "kb", "memory"],
 		promptAddon: [
 			"当前助手：白盒审计助手。",
 			"1. 优先使用只读工具 source_list / source_read / source_grep 浏览与检索已挂载的目标源码（若容器内挂载则只读查阅 /target-src），严禁修改目标源码。",
@@ -101,6 +114,7 @@ export const ROLE_PROFILES: RoleProfileDef[] = [
 		preferredBundles: [],
 		skillKeywords: ["wechat", "mini", "wxapkg", "js", "reverse", "api", "crypto", "sign", "web", "auth"],
 		maxCuratedSkills: 10,
+		subagentToolGroups: ["source", "ops", "toolpack", "kb", "mcp"],
 		promptAddon: [
 			"当前助手：小程序分析助手。",
 			"1. 检查工作区是否已接入 WMPFWorkbench MCP（wmpf-pack），优先借助其解包与逆向工具定位 AppID、分包 JS 与核心配置文件。",
@@ -118,6 +132,7 @@ export const ROLE_PROFILES: RoleProfileDef[] = [
 		preferredBundles: [],
 		skillKeywords: ["android", "apk", "mobile", "frida", "jadx", "ida", "binary", "reverse", "pwn", "elf", "ghidra", "arm"],
 		maxCuratedSkills: 12,
+		subagentToolGroups: ["source", "ops", "toolpack", "kb", "mcp"],
 		promptAddon: [
 			"当前助手：移动逆向助手。",
 			"1. 如启用了 mobile-re-pack，先调用 mobile_env_check 盘点本机 adb、jadx、apktool 与 IDA Pro MCP 就绪状态。",
@@ -135,6 +150,7 @@ export const ROLE_PROFILES: RoleProfileDef[] = [
 		preferredBundles: ["pentest-core"],
 		skillKeywords: ["report", "verify", "poc", "triage", "finding", "pentest", "evidence"],
 		maxCuratedSkills: 8,
+		subagentToolGroups: ["source", "ops", "toolpack", "kb", "browser"],
 		promptAddon: [
 			"当前助手：验证报告助手。",
 			"1. 不盲目扩散新攻击面；集中对既有线索与疑似漏洞执行最小化复现确认，明确区分已证实（verified_poc）与待确认假设（hypothesis）。",
@@ -143,6 +159,11 @@ export const ROLE_PROFILES: RoleProfileDef[] = [
 		].join("\n"),
 	},
 ];
+
+export function isRoleProfileId(id?: string | null): boolean {
+	if (!id) return false;
+	return ROLE_PROFILES.some((p) => p.id === id);
+}
 
 export function listRoleProfiles(): RoleProfileDef[] {
 	return ROLE_PROFILES;

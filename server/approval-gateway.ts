@@ -48,6 +48,8 @@ const READ_ONLY_TOOLS = new Set([
 	"grep",
 	"list_subagents",
 	"memory_list",
+	"memory_search",
+	"tool_search",
 	"browser_snapshot",
 	"browser_network",
 	"todo_write",
@@ -286,6 +288,45 @@ export function checkUrlAgainstWorkspaceScope(ws: WorkspaceRow, targetUrl: strin
 	return { ok: true };
 }
 
+export function checkFileWriteBoundary(
+	rawTarget: string,
+	ws: WorkspaceRow,
+): { ok: boolean; canonicalTarget?: string; reason?: string } {
+	if (!rawTarget.trim()) return { ok: true };
+	const resolvedRaw = path.isAbsolute(rawTarget)
+		? rawTarget
+		: path.resolve(ws.root_dir, rawTarget);
+	const canonicalTarget = canonicalFilesystemPathSync(resolvedRaw);
+	const canonicalRoot = canonicalFilesystemPathSync(ws.root_dir);
+
+	if (ws.target_source_dir) {
+		const canonicalSource = canonicalFilesystemPathSync(ws.target_source_dir);
+		if (
+			canonicalTarget === canonicalSource ||
+			canonicalTarget.startsWith(canonicalSource + path.sep)
+		) {
+			return {
+				ok: false,
+				canonicalTarget,
+				reason: "Target source directory is read-only; modifying files under target_source_dir is forbidden.",
+			};
+		}
+	}
+
+	if (
+		canonicalTarget !== canonicalRoot &&
+		!canonicalTarget.startsWith(canonicalRoot + path.sep)
+	) {
+		return {
+			ok: false,
+			canonicalTarget,
+			reason: `File write/edit outside workspace root (${ws.root_dir}) is blocked.`,
+		};
+	}
+
+	return { ok: true, canonicalTarget };
+}
+
 export function formatArgsPreview(input: unknown): string {
 	try {
 		const raw = typeof input === "string" ? input : JSON.stringify(input ?? {});
@@ -299,6 +340,24 @@ export function formatArgsPreview(input: unknown): string {
 export class ApprovalGateway {
 	private pending = new Map<string, PendingApproval>();
 	private activeCallStarts = new Map<string, number>();
+	private sessionAllowedTools = new Map<string, Set<string>>();
+
+	isToolAllowedForSession(sessionId: string, toolName: string): boolean {
+		return Boolean(this.sessionAllowedTools.get(sessionId)?.has(toolName));
+	}
+
+	allowToolForSession(sessionId: string, toolName: string): void {
+		let set = this.sessionAllowedTools.get(sessionId);
+		if (!set) {
+			set = new Set<string>();
+			this.sessionAllowedTools.set(sessionId, set);
+		}
+		set.add(toolName);
+	}
+
+	clearSessionAllowlist(sessionId: string): void {
+		this.sessionAllowedTools.delete(sessionId);
+	}
 
 	listPendingForSession(sessionId: string): ApprovalRequestPayload[] {
 		const out: ApprovalRequestPayload[] = [];
@@ -308,9 +367,16 @@ export class ApprovalGateway {
 		return out;
 	}
 
-	resolveApproval(approvalId: string, approved: boolean): boolean {
+	resolveApproval(
+		approvalId: string,
+		approved: boolean,
+		options?: { rememberForSession?: boolean },
+	): boolean {
 		const entry = this.pending.get(approvalId);
 		if (!entry) return false;
+		if (approved && options?.rememberForSession) {
+			this.allowToolForSession(entry.payload.sessionId, entry.payload.toolName);
+		}
 		clearTimeout(entry.timer);
 		this.pending.delete(approvalId);
 		entry.resolve(approved);
@@ -318,6 +384,7 @@ export class ApprovalGateway {
 	}
 
 	denyAllForSession(sessionId: string): void {
+		this.sessionAllowedTools.delete(sessionId);
 		for (const [id, entry] of this.pending.entries()) {
 			if (entry.payload.sessionId === sessionId) {
 				clearTimeout(entry.timer);
@@ -364,8 +431,29 @@ export class ApprovalGateway {
 					}
 				}
 
+				// 1b. Deterministic filesystem boundary check on write/edit tools
+				if (event.toolName === "write" || event.toolName === "edit") {
+					const rawTarget = typeof inputObj.path === "string" ? inputObj.path : "";
+					const fsCheck = checkFileWriteBoundary(rawTarget, ws);
+					if (!fsCheck.ok) {
+						const row = insertAuditLog({
+							workspace_id: ws.id,
+							session_id: opts.sessionId,
+							subagent_run_id: opts.subagentRunId,
+							tool_call_id: event.toolCallId,
+							tool_name: event.toolName,
+							args_preview: argsPreview,
+							decision: "blocked",
+							reason: fsCheck.reason ?? "Blocked by filesystem boundary policy",
+							is_error: true,
+						});
+						opts.emit({ type: "audit_log", log: row });
+						return { block: true, reason: `[boundary] ${fsCheck.reason}` };
+					}
+				}
+
 				// 2. Read-only tools & auto mode pass immediately
-				if (READ_ONLY_TOOLS.has(event.toolName) || ws.approval_mode === "auto") {
+				if (READ_ONLY_TOOLS.has(event.toolName) || ws.approval_mode === "auto" || this.isToolAllowedForSession(opts.sessionId, event.toolName)) {
 					const row = insertAuditLog({
 						workspace_id: ws.id,
 						session_id: opts.sessionId,
