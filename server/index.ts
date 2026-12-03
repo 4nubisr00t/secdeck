@@ -80,6 +80,60 @@ app.get("/api/providers", (c) => {
 	return c.json({ providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry) });
 });
 
+app.get("/api/providers/:id/api-key", async (c) => {
+	const apiKey = await runtime.providerManager.getRawApiKey(
+		c.req.param("id"),
+		runtime.authStorage,
+		runtime.modelRegistry,
+	);
+	return c.json({ apiKey });
+});
+
+app.post("/api/providers/test", async (c) => {
+	const body = (await c.req.json().catch(() => ({}))) as {
+		id?: string;
+		baseUrl?: string;
+		api?: string;
+		apiKey?: string;
+		headers?: Record<string, string>;
+		modelId?: string;
+	};
+	const result = await runtime.providerManager.testProviderConnection(
+		runtime.authStorage,
+		runtime.modelRegistry,
+		body,
+	);
+	return c.json(result);
+});
+
+app.post("/api/providers/fetch-models", async (c) => {
+	const body = (await c.req.json().catch(() => ({}))) as {
+		id?: string;
+		baseUrl?: string;
+		api?: string;
+		apiKey?: string;
+		headers?: Record<string, string>;
+	};
+	if (!body.id?.trim()) {
+		return c.json({ error: "id is required" }, 400);
+	}
+	const result = await runtime.providerManager.fetchRemoteModels(
+		runtime.authStorage,
+		runtime.modelRegistry,
+		{
+			id: body.id.trim(),
+			baseUrl: body.baseUrl,
+			api: body.api,
+			apiKey: body.apiKey,
+			headers: body.headers,
+		},
+	);
+	return c.json({
+		...result,
+		providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
+	});
+});
+
 app.put("/api/providers/:id", async (c) => {
 	const id = c.req.param("id");
 	const body = (await c.req.json().catch(() => ({}))) as {
@@ -87,7 +141,10 @@ app.put("/api/providers/:id", async (c) => {
 		baseUrl?: string;
 		api?: string;
 		apiKey?: string;
+		clearApiKey?: boolean;
+		headers?: Record<string, string>;
 		isCustom?: boolean;
+		seedDefaultModels?: boolean;
 	};
 	if (!body.baseUrl?.trim()) {
 		return c.json({ error: "baseUrl is required" }, 400);
@@ -98,7 +155,10 @@ app.put("/api/providers/:id", async (c) => {
 		baseUrl: body.baseUrl,
 		api: body.api || "openai-completions",
 		apiKey: body.apiKey,
+		clearApiKey: body.clearApiKey,
+		headers: body.headers,
 		isCustom: body.isCustom,
+		seedDefaultModels: body.seedDefaultModels,
 	});
 	return c.json({
 		providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
@@ -120,7 +180,9 @@ app.post("/api/providers/:id/models", async (c) => {
 		modelId?: string;
 		displayName?: string;
 		reasoning?: boolean;
+		vision?: boolean;
 		contextWindow?: number;
+		maxTokens?: number;
 		enabled?: boolean;
 	};
 	if (!body.modelId?.trim()) {
@@ -131,13 +193,42 @@ app.post("/api/providers/:id/models", async (c) => {
 		modelId: body.modelId,
 		displayName: body.displayName,
 		reasoning: body.reasoning,
+		vision: body.vision,
 		contextWindow: body.contextWindow,
+		maxTokens: body.maxTokens,
 		enabled: body.enabled,
 	});
 	return c.json({
 		providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
 		models: runtime.listModels(),
 	}, 201);
+});
+
+app.put("/api/providers/:id/models/:modelId", async (c) => {
+	const provider = c.req.param("id");
+	const modelId = decodeURIComponent(c.req.param("modelId"));
+	const body = (await c.req.json().catch(() => ({}))) as {
+		displayName?: string;
+		reasoning?: boolean;
+		vision?: boolean;
+		contextWindow?: number;
+		maxTokens?: number;
+		enabled?: boolean;
+	};
+	runtime.providerManager.updateModel(runtime.authStorage, runtime.modelRegistry, {
+		provider,
+		modelId,
+		displayName: body.displayName,
+		reasoning: body.reasoning,
+		vision: body.vision,
+		contextWindow: body.contextWindow,
+		maxTokens: body.maxTokens,
+		enabled: body.enabled,
+	});
+	return c.json({
+		providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
+		models: runtime.listModels(),
+	});
 });
 
 app.patch("/api/models/toggle", async (c) => {
@@ -149,7 +240,13 @@ app.patch("/api/models/toggle", async (c) => {
 	if (!body.provider || !body.modelId) {
 		return c.json({ error: "provider and modelId are required" }, 400);
 	}
-	runtime.providerManager.toggleModel(runtime.modelRegistry, body.provider, body.modelId, Boolean(body.enabled));
+	runtime.providerManager.toggleModel(
+		runtime.authStorage,
+		runtime.modelRegistry,
+		body.provider,
+		body.modelId,
+		Boolean(body.enabled),
+	);
 	return c.json({
 		providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
 		models: runtime.listModels(),

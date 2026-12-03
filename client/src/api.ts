@@ -18,7 +18,9 @@ import type {
 	OpsGraphSnapshot,
 	OpsNodeType,
 	OpsScopeConfig,
+	ProviderFetchModelsResult,
 	ProviderSummary,
+	ProviderTestResult,
 	RoleProfileDef,
 	RoleSkillMode,
 	Session,
@@ -51,9 +53,43 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
 	listModels: () => req<{ models: ModelInfo[] }>("/api/models"),
 	listProviders: () => req<{ providers: ProviderSummary[] }>("/api/providers"),
+	revealProviderApiKey: (id: string) =>
+		req<{ apiKey: string }>(`/api/providers/${encodeURIComponent(id)}/api-key`),
+	testProvider: (payload: {
+		id?: string;
+		baseUrl?: string;
+		api?: string;
+		apiKey?: string;
+		headers?: Record<string, string>;
+		modelId?: string;
+	}) =>
+		req<ProviderTestResult>("/api/providers/test", {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	fetchProviderModels: (payload: {
+		id: string;
+		baseUrl?: string;
+		api?: string;
+		apiKey?: string;
+		headers?: Record<string, string>;
+	}) =>
+		req<ProviderFetchModelsResult>("/api/providers/fetch-models", {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
 	saveProvider: (
 		id: string,
-		payload: { displayName?: string; baseUrl: string; api: string; apiKey?: string; isCustom?: boolean },
+		payload: {
+			displayName?: string;
+			baseUrl: string;
+			api: string;
+			apiKey?: string;
+			clearApiKey?: boolean;
+			headers?: Record<string, string>;
+			isCustom?: boolean;
+			seedDefaultModels?: boolean;
+		},
 	) =>
 		req<{ providers: ProviderSummary[]; models: ModelInfo[] }>(`/api/providers/${encodeURIComponent(id)}`, {
 			method: "PUT",
@@ -65,11 +101,35 @@ export const api = {
 		}),
 	addProviderModel: (
 		providerId: string,
-		payload: { modelId: string; displayName?: string; reasoning?: boolean; contextWindow?: number; enabled?: boolean },
+		payload: {
+			modelId: string;
+			displayName?: string;
+			reasoning?: boolean;
+			vision?: boolean;
+			contextWindow?: number;
+			maxTokens?: number;
+			enabled?: boolean;
+		},
 	) =>
 		req<{ providers: ProviderSummary[]; models: ModelInfo[] }>(
 			`/api/providers/${encodeURIComponent(providerId)}/models`,
 			{ method: "POST", body: JSON.stringify(payload) },
+		),
+	updateProviderModel: (
+		providerId: string,
+		modelId: string,
+		payload: {
+			displayName?: string;
+			reasoning?: boolean;
+			vision?: boolean;
+			contextWindow?: number;
+			maxTokens?: number;
+			enabled?: boolean;
+		},
+	) =>
+		req<{ providers: ProviderSummary[]; models: ModelInfo[] }>(
+			`/api/providers/${encodeURIComponent(providerId)}/models/${encodeURIComponent(modelId)}`,
+			{ method: "PUT", body: JSON.stringify(payload) },
 		),
 	toggleModel: (provider: string, modelId: string, enabled: boolean) =>
 		req<{ providers: ProviderSummary[]; models: ModelInfo[] }>("/api/models/toggle", {

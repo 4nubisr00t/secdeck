@@ -156,6 +156,7 @@ export interface ProviderConfigRow {
 	base_url: string;
 	api: string;
 	api_key: string;
+	headers_json?: string;
 	is_custom: number;
 	created_at: number;
 	updated_at: number;
@@ -167,7 +168,9 @@ export interface EnabledModelRow {
 	model_id: string;
 	display_name: string;
 	reasoning: number;
+	vision?: number;
 	context_window: number;
+	max_tokens?: number;
 	enabled: number;
 }
 
@@ -477,6 +480,9 @@ ensureColumn("workspaces", "exec_backend", "TEXT NOT NULL DEFAULT 'host'");
 ensureColumn("workspaces", "exec_config_json", "TEXT NOT NULL DEFAULT '{}'");
 ensureColumn("mcp_servers", "disabled_tools_json", "TEXT NOT NULL DEFAULT '[]'");
 ensureColumn("sessions", "role_profile", "TEXT NOT NULL DEFAULT 'general'");
+ensureColumn("provider_configs", "headers_json", "TEXT NOT NULL DEFAULT '{}'");
+ensureColumn("enabled_models", "max_tokens", "INTEGER NOT NULL DEFAULT 8192");
+ensureColumn("enabled_models", "vision", "INTEGER NOT NULL DEFAULT 0");
 
 function toPlain<T>(row: unknown): T | undefined {
 	if (!row || typeof row !== "object") return undefined;
@@ -1038,6 +1044,7 @@ export function upsertProviderConfig(input: {
 	base_url: string;
 	api: string;
 	api_key?: string;
+	headers_json?: string;
 	is_custom?: boolean;
 }): ProviderConfigRow {
 	const existing = getProviderConfigById(input.id);
@@ -1045,26 +1052,28 @@ export function upsertProviderConfig(input: {
 	if (existing) {
 		db.prepare(`
       UPDATE provider_configs
-      SET display_name = ?, base_url = ?, api = ?, api_key = ?, updated_at = ?
+      SET display_name = ?, base_url = ?, api = ?, api_key = ?, headers_json = ?, updated_at = ?
       WHERE id = ?
     `).run(
 			input.display_name,
 			input.base_url,
 			input.api,
 			input.api_key !== undefined ? input.api_key : existing.api_key,
+			input.headers_json !== undefined ? input.headers_json : (existing.headers_json ?? "{}"),
 			now,
 			input.id,
 		);
 	} else {
 		db.prepare(`
-      INSERT INTO provider_configs (id, display_name, base_url, api, api_key, is_custom, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO provider_configs (id, display_name, base_url, api, api_key, headers_json, is_custom, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
 			input.id,
 			input.display_name,
 			input.base_url,
 			input.api,
 			input.api_key ?? "",
+			input.headers_json ?? "{}",
 			input.is_custom !== false ? 1 : 0,
 			now,
 			now,
@@ -1097,7 +1106,9 @@ export function upsertEnabledModel(input: {
 	model_id: string;
 	display_name: string;
 	reasoning?: boolean;
+	vision?: boolean;
 	context_window?: number;
+	max_tokens?: number;
 	enabled?: boolean;
 }): EnabledModelRow {
 	const existing = getEnabledModelRow(input.provider, input.model_id);
@@ -1105,27 +1116,31 @@ export function upsertEnabledModel(input: {
 	if (existing) {
 		db.prepare(`
       UPDATE enabled_models
-      SET display_name = ?, reasoning = ?, context_window = ?, enabled = ?
+      SET display_name = ?, reasoning = ?, vision = ?, context_window = ?, max_tokens = ?, enabled = ?
       WHERE provider = ? AND model_id = ?
     `).run(
 			input.display_name,
 			input.reasoning !== undefined ? (input.reasoning ? 1 : 0) : existing.reasoning,
+			input.vision !== undefined ? (input.vision ? 1 : 0) : (existing.vision ?? 0),
 			input.context_window ?? existing.context_window,
+			input.max_tokens ?? existing.max_tokens ?? 8192,
 			input.enabled !== undefined ? (input.enabled ? 1 : 0) : existing.enabled,
 			input.provider,
 			input.model_id,
 		);
 	} else {
 		db.prepare(`
-      INSERT INTO enabled_models (id, provider, model_id, display_name, reasoning, context_window, enabled)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO enabled_models (id, provider, model_id, display_name, reasoning, vision, context_window, max_tokens, enabled)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
 			id,
 			input.provider,
 			input.model_id,
 			input.display_name,
 			input.reasoning ? 1 : 0,
+			input.vision ? 1 : 0,
 			input.context_window ?? 128000,
+			input.max_tokens ?? 8192,
 			input.enabled !== false ? 1 : 0,
 		);
 	}

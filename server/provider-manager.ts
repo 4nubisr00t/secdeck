@@ -2,70 +2,102 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Api, Model } from "@mariozechner/pi-ai";
 import type { AuthStorage, ModelRegistry } from "@mariozechner/pi-coding-agent";
-import { PI_AGENT_DIR } from "./config.js";
+import { DATA_DIR, PI_AGENT_DIR } from "./config.js";
 import {
 	deleteEnabledModelRow,
 	deleteProviderConfig,
+	getEnabledModelRow,
+	getProviderConfigById,
 	listEnabledModelRows,
 	listProviderConfigs,
 	setModelEnabledRow,
 	upsertEnabledModel,
 	upsertProviderConfig,
 } from "./db.js";
+import {
+	appendProviderApiPath,
+	buildProviderRequestHeaders,
+	type CatalogModelDef,
+	DEFAULT_PROVIDER_MODELS,
+	findPreset,
+	isMaskedSecretValue,
+	isZhipuCompatProvider,
+	maskApiKey,
+	normalizeCustomHeaders,
+	normalizeProviderBaseUrlForApi,
+	normalizeRemoteModels,
+	parseHeadersJson,
+	type ProbeProviderResult,
+	probeProvider,
+	PROVIDER_PRESETS,
+	type ProviderAuthType,
+	type ProviderGroup,
+	sanitizeApiKey,
+} from "./provider-catalog.js";
 import type { ModelSummary } from "./session-runtime.js";
 
-export interface ProviderPreset {
-	id: string;
-	displayName: string;
-	baseUrl: string;
-	api: string;
-}
-
-export const PROVIDER_PRESETS: ProviderPreset[] = [
-	{ id: "deepseek", displayName: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", api: "openai-completions" },
-	{ id: "anthropic", displayName: "Anthropic", baseUrl: "https://api.anthropic.com", api: "anthropic-messages" },
-	{ id: "openai", displayName: "OpenAI", baseUrl: "https://api.openai.com/v1", api: "openai-completions" },
-	{ id: "google", displayName: "Google Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta", api: "google-generative-ai" },
-	{ id: "openrouter", displayName: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", api: "openai-completions" },
-	{ id: "siliconflow", displayName: "SiliconFlow", baseUrl: "https://api.siliconflow.cn/v1", api: "openai-completions" },
-	{ id: "zhipu", displayName: "Zhipu AI (GLM)", baseUrl: "https://open.bigmodel.cn/api/paas/v4", api: "openai-completions" },
-	{ id: "moonshot", displayName: "Moonshot (Kimi)", baseUrl: "https://api.moonshot.cn/v1", api: "openai-completions" },
-	{ id: "ollama", displayName: "Ollama Local", baseUrl: "http://127.0.0.1:11434/v1", api: "openai-completions" },
-];
+export type { ProviderAuthType, ProviderGroup, ProbeProviderResult };
 
 export interface ProviderModelView {
 	provider: string;
 	id: string;
 	name: string;
 	reasoning: boolean;
+	vision: boolean;
 	contextWindow: number;
+	maxTokens: number;
 	enabled: boolean;
 	inCatalog: boolean;
+	source: "enabled" | "discovered" | "default" | "registry";
 }
 
 export interface ProviderSummaryView {
 	id: string;
 	displayName: string;
+	group: ProviderGroup;
+	authType: ProviderAuthType;
 	baseUrl: string;
 	api: string;
 	hasKey: boolean;
+	maskedKey: string;
+	headers: Record<string, string>;
 	isConfigured: boolean;
 	isCustom: boolean;
+	hint?: string;
+	discoveredAt: number | null;
 	models: ProviderModelView[];
+}
+
+export interface FetchModelsResult {
+	ok: boolean;
+	source: "remote" | "catalog" | "error";
+	fetchedAt?: number;
+	note?: string;
+	error?: string;
+	models: CatalogModelDef[];
 }
 
 interface PiModelsJsonProvider {
 	baseUrl?: string;
 	api?: string;
 	apiKey?: string;
+	headers?: Record<string, string>;
 	models?: Array<{
 		id: string;
 		name?: string;
 		reasoning?: boolean;
+		input?: ("text" | "image")[];
 		contextWindow?: number;
 		maxTokens?: number;
 	}>;
 }
+
+interface ModelsCacheEntry {
+	fetchedAt: number;
+	models: CatalogModelDef[];
+}
+
+const MODELS_CACHE_FILE = path.join(DATA_DIR, "models-cache.json");
 
 function readPiModelsJson(): Record<string, PiModelsJsonProvider> {
 	const filePath = path.join(PI_AGENT_DIR, "models.json");
@@ -76,6 +108,29 @@ function readPiModelsJson(): Record<string, PiModelsJsonProvider> {
 	} catch {
 		return {};
 	}
+}
+
+function readModelsCache(): Record<string, ModelsCacheEntry> {
+	if (!fs.existsSync(MODELS_CACHE_FILE)) return {};
+	try {
+		const raw = JSON.parse(fs.readFileSync(MODELS_CACHE_FILE, "utf8")) as Record<string, ModelsCacheEntry>;
+		return raw && typeof raw === "object" ? raw : {};
+	} catch {
+		return {};
+	}
+}
+
+function writeModelsCacheEntry(providerId: string, models: CatalogModelDef[]): number {
+	const cache = readModelsCache();
+	const fetchedAt = Date.now();
+	cache[providerId] = { fetchedAt, models };
+	try {
+		fs.mkdirSync(path.dirname(MODELS_CACHE_FILE), { recursive: true });
+		fs.writeFileSync(MODELS_CACHE_FILE, JSON.stringify(cache, null, 2), "utf8");
+	} catch {
+		/* best-effort cache persistence */
+	}
+	return fetchedAt;
 }
 
 export class ProviderManager {
@@ -97,7 +152,9 @@ export class ProviderManager {
 					model_id: m.id,
 					display_name: m.name || m.id,
 					reasoning: Boolean(m.reasoning),
-					context_window: m.contextWindow ?? 128000,
+					vision: Array.isArray(m.input) ? m.input.includes("image") : false,
+					context_window: m.contextWindow ?? 128_000,
+					max_tokens: m.maxTokens ?? 8192,
 					enabled: true,
 				});
 			}
@@ -112,11 +169,70 @@ export class ProviderManager {
 					model_id: m.id,
 					display_name: m.name || m.id,
 					reasoning: Boolean(m.reasoning),
-					context_window: m.contextWindow ?? 128000,
+					vision: Array.isArray(m.input) ? m.input.includes("image") : false,
+					context_window: m.contextWindow ?? 128_000,
+					max_tokens: m.maxTokens ?? 8192,
 					enabled: true,
 				});
 			}
 		}
+	}
+
+	private resolveCompatForProvider(provider: string, baseUrl: string, api: string): Model<Api>["compat"] | undefined {
+		if (isZhipuCompatProvider(provider, baseUrl, api)) {
+			return { thinkingFormat: "zai" } as Model<Api>["compat"];
+		}
+		if ((provider === "dashscope" || provider === "dashscope-coding") && api === "openai-completions") {
+			return { thinkingFormat: "qwen" } as Model<Api>["compat"];
+		}
+		return undefined;
+	}
+
+	private resolveCatalogDefault(provider: string, modelId: string): CatalogModelDef | undefined {
+		const list = DEFAULT_PROVIDER_MODELS[provider] || DEFAULT_PROVIDER_MODELS[provider === "google" ? "gemini" : ""] || [];
+		return list.find((m) => m.id === modelId);
+	}
+
+	async resolveCredentials(
+		id: string,
+		authStorage: AuthStorage,
+		modelRegistry: ModelRegistry,
+	): Promise<{ apiKey: string; baseUrl: string; api: string; headers: Record<string, string>; authType: ProviderAuthType }> {
+		const dbCfg = getProviderConfigById(id);
+		const piCfg = readPiModelsJson()[id];
+		const preset = findPreset(id);
+		const regModels = modelRegistry.getAll().filter((m) => m.provider === id);
+
+		const api = dbCfg?.api || piCfg?.api || preset?.api || regModels[0]?.api || "openai-completions";
+		const rawBaseUrl = dbCfg?.base_url || piCfg?.baseUrl || preset?.baseUrl || regModels[0]?.baseUrl || "";
+		const baseUrl = normalizeProviderBaseUrlForApi({ provider: id, baseUrl: rawBaseUrl, api });
+
+		let apiKey = sanitizeApiKey(dbCfg?.api_key) || sanitizeApiKey(piCfg?.apiKey);
+		if (!apiKey) {
+			try {
+				apiKey = sanitizeApiKey((await authStorage.getApiKey(id)) || (await modelRegistry.getApiKeyForProvider(id)));
+			} catch {
+				/* ignore missing auth lookup */
+			}
+		}
+
+		const headers = {
+			...normalizeCustomHeaders(piCfg?.headers),
+			...parseHeadersJson(dbCfg?.headers_json),
+		};
+
+		return {
+			apiKey,
+			baseUrl,
+			api,
+			headers,
+			authType: preset?.authType || "api-key",
+		};
+	}
+
+	async getRawApiKey(id: string, authStorage: AuthStorage, modelRegistry: ModelRegistry): Promise<string> {
+		const resolved = await this.resolveCredentials(id, authStorage, modelRegistry);
+		return resolved.apiKey;
 	}
 
 	applyToRegistry(authStorage: AuthStorage, modelRegistry: ModelRegistry): void {
@@ -127,13 +243,23 @@ export class ProviderManager {
 		const dbModels = listEnabledModelRows(false);
 
 		for (const cfg of configs) {
-			if (cfg.api_key) {
-				authStorage.setRuntimeApiKey(cfg.id, cfg.api_key);
+			const preset = findPreset(cfg.id);
+			const effectiveApi = cfg.api || preset?.api || "openai-completions";
+			const effectiveBaseUrl = normalizeProviderBaseUrlForApi({
+				provider: cfg.id,
+				baseUrl: cfg.base_url || preset?.baseUrl || "",
+				api: effectiveApi,
+			});
+			const effectiveKey = sanitizeApiKey(cfg.api_key) || (preset?.authType === "none" ? "ollama-local" : "");
+			if (effectiveKey) {
+				authStorage.setRuntimeApiKey(cfg.id, effectiveKey);
 			}
+
+			const headers = parseHeadersJson(cfg.headers_json);
 			const existingForProvider = modelRegistry.getAll().filter((m) => m.provider === cfg.id);
 			const customForProvider = dbModels.filter((m) => m.provider === cfg.id);
 
-			const mergedMap = new Map<string, Model<Api> | {
+			const mergedMap = new Map<string, {
 				id: string;
 				name: string;
 				reasoning: boolean;
@@ -144,37 +270,44 @@ export class ProviderManager {
 			}>();
 
 			for (const em of existingForProvider) {
-				mergedMap.set(em.id, em);
-			}
-			for (const cm of customForProvider) {
-				if (!mergedMap.has(cm.model_id)) {
-					mergedMap.set(cm.model_id, {
-						id: cm.model_id,
-						name: cm.display_name || cm.model_id,
-						reasoning: Boolean(cm.reasoning),
-						input: ["text"],
-						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-						contextWindow: cm.context_window || 128000,
-						maxTokens: 8192,
-					});
-				}
+				mergedMap.set(em.id, {
+					id: em.id,
+					name: em.name || em.id,
+					reasoning: Boolean(em.reasoning),
+					input: Array.isArray(em.input) ? em.input : ["text"],
+					cost: em.cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow: em.contextWindow ?? 128_000,
+					maxTokens: em.maxTokens ?? 8192,
+				});
 			}
 
+			for (const cm of customForProvider) {
+				const prev = mergedMap.get(cm.model_id);
+				const def = this.resolveCatalogDefault(cfg.id, cm.model_id);
+				const vision = cm.vision !== undefined ? Boolean(cm.vision) : Boolean(def?.vision || prev?.input.includes("image"));
+				mergedMap.set(cm.model_id, {
+					id: cm.model_id,
+					name: cm.display_name || prev?.name || def?.name || cm.model_id,
+					reasoning: Boolean(cm.reasoning),
+					input: vision ? ["text", "image"] : ["text"],
+					cost: prev?.cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow: cm.context_window || prev?.contextWindow || def?.contextWindow || 128_000,
+					maxTokens: cm.max_tokens || prev?.maxTokens || def?.maxTokens || 8192,
+				});
+			}
+
+			const compat = this.resolveCompatForProvider(cfg.id, effectiveBaseUrl, effectiveApi);
 			const modelsList = Array.from(mergedMap.values()).map((m) => ({
-				id: m.id,
-				name: m.name || m.id,
-				reasoning: Boolean(m.reasoning),
-				input: Array.isArray(m.input) ? m.input : (["text"] as ("text" | "image")[]),
-				cost: "cost" in m && m.cost ? m.cost : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-				contextWindow: m.contextWindow ?? 128000,
-				maxTokens: "maxTokens" in m && m.maxTokens ? m.maxTokens : 8192,
+				...m,
+				...(compat ? { compat } : {}),
 			}));
 
 			modelRegistry.registerProvider(cfg.id, {
-				name: cfg.display_name || cfg.id,
-				baseUrl: cfg.base_url,
-				apiKey: cfg.api_key || undefined,
-				api: (cfg.api || "openai-completions") as Api,
+				name: cfg.display_name || preset?.displayName || cfg.id,
+				baseUrl: effectiveBaseUrl,
+				apiKey: effectiveKey || undefined,
+				api: effectiveApi as Api,
+				...(Object.keys(headers).length > 0 ? { headers } : {}),
 				...(modelsList.length > 0 ? { models: modelsList } : {}),
 			});
 		}
@@ -186,42 +319,97 @@ export class ProviderManager {
 		const dbConfigs = new Map(listProviderConfigs().map((c) => [c.id, c]));
 		const enabledMap = new Map(listEnabledModelRows(false).map((r) => [`${r.provider}::${r.model_id}`, r]));
 		const allRegistryModels = modelRegistry.getAll();
+		const cache = readModelsCache();
 
 		const orderedIds: string[] = [];
 		const pushId = (id: string) => {
 			if (id && !orderedIds.includes(id)) orderedIds.push(id);
 		};
 
+		for (const preset of PROVIDER_PRESETS) pushId(preset.id);
 		for (const id of Object.keys(piProviders)) pushId(id);
 		for (const id of dbConfigs.keys()) pushId(id);
-		for (const preset of PROVIDER_PRESETS) pushId(preset.id);
 
 		return orderedIds.map((id) => {
 			const dbCfg = dbConfigs.get(id);
 			const piCfg = piProviders[id];
-			const preset = PROVIDER_PRESETS.find((p) => p.id === id);
+			const preset = findPreset(id);
 			const regModels = allRegistryModels.filter((m) => m.provider === id);
+			const cacheEntry = cache[id];
+			const defaultDefs = DEFAULT_PROVIDER_MODELS[id] || (id === "google" ? DEFAULT_PROVIDER_MODELS.gemini : []) || [];
 
-			const hasPiKey = Boolean(piCfg?.apiKey);
-			const hasDbKey = Boolean(dbCfg?.api_key);
+			const dbKey = sanitizeApiKey(dbCfg?.api_key);
+			const piKey = sanitizeApiKey(piCfg?.apiKey);
+			const rawKey = dbKey || piKey;
 			const hasRegistryAuth = regModels.some((m) => modelRegistry.hasConfiguredAuth(m));
-			const hasKey = hasDbKey || hasPiKey || hasRegistryAuth;
+			const hasKey = Boolean(rawKey) || hasRegistryAuth || (preset?.authType === "none" && Boolean(dbCfg));
 			const isConfigured = Boolean(dbCfg || piCfg || hasRegistryAuth);
 
 			const modelMap = new Map<string, ProviderModelView>();
+
+			// 1. Registry models (Pi built-in + currently registered)
 			for (const rm of regModels) {
-				const key = `${id}::${rm.id}`;
-				const dbRow = enabledMap.get(key);
+				const dbRow = enabledMap.get(`${id}::${rm.id}`);
+				const def = defaultDefs.find((d) => d.id === rm.id);
 				modelMap.set(rm.id, {
 					provider: id,
 					id: rm.id,
-					name: dbRow?.display_name || rm.name || rm.id,
-					reasoning: dbRow ? Boolean(dbRow.reasoning) : Boolean(rm.reasoning),
-					contextWindow: dbRow?.context_window ?? rm.contextWindow ?? 128000,
+					name: dbRow?.display_name || rm.name || def?.name || rm.id,
+					reasoning: dbRow ? Boolean(dbRow.reasoning) : Boolean(rm.reasoning || def?.reasoning),
+					vision: dbRow
+						? Boolean(dbRow.vision)
+						: Array.isArray(rm.input)
+							? rm.input.includes("image")
+							: Boolean(def?.vision),
+					contextWindow: dbRow?.context_window ?? rm.contextWindow ?? def?.contextWindow ?? 128_000,
+					maxTokens: dbRow?.max_tokens ?? rm.maxTokens ?? def?.maxTokens ?? 8192,
 					enabled: dbRow ? Boolean(dbRow.enabled) : false,
 					inCatalog: true,
+					source: dbRow ? "enabled" : "registry",
 				});
 			}
+
+			// 2. Discovered remote models cache
+			for (const dm of cacheEntry?.models || []) {
+				const dbRow = enabledMap.get(`${id}::${dm.id}`);
+				if (modelMap.has(dm.id)) {
+					const existing = modelMap.get(dm.id)!;
+					if (!existing.inCatalog) existing.inCatalog = true;
+					continue;
+				}
+				modelMap.set(dm.id, {
+					provider: id,
+					id: dm.id,
+					name: dbRow?.display_name || dm.name || dm.id,
+					reasoning: dbRow ? Boolean(dbRow.reasoning) : Boolean(dm.reasoning),
+					vision: dbRow ? Boolean(dbRow.vision) : Boolean(dm.vision),
+					contextWindow: dbRow?.context_window ?? dm.contextWindow ?? 128_000,
+					maxTokens: dbRow?.max_tokens ?? dm.maxTokens ?? 8192,
+					enabled: dbRow ? Boolean(dbRow.enabled) : false,
+					inCatalog: true,
+					source: dbRow ? "enabled" : "discovered",
+				});
+			}
+
+			// 3. Curated 2026 default catalog models
+			for (const def of defaultDefs) {
+				if (modelMap.has(def.id)) continue;
+				const dbRow = enabledMap.get(`${id}::${def.id}`);
+				modelMap.set(def.id, {
+					provider: id,
+					id: def.id,
+					name: dbRow?.display_name || def.name || def.id,
+					reasoning: dbRow ? Boolean(dbRow.reasoning) : Boolean(def.reasoning),
+					vision: dbRow ? Boolean(dbRow.vision) : Boolean(def.vision),
+					contextWindow: dbRow?.context_window ?? def.contextWindow ?? 128_000,
+					maxTokens: dbRow?.max_tokens ?? def.maxTokens ?? 8192,
+					enabled: dbRow ? Boolean(dbRow.enabled) : false,
+					inCatalog: true,
+					source: dbRow ? "enabled" : "default",
+				});
+			}
+
+			// 4. Explicit custom models stored in enabled_models
 			for (const row of enabledMap.values()) {
 				if (row.provider !== id || modelMap.has(row.model_id)) continue;
 				modelMap.set(row.model_id, {
@@ -229,20 +417,43 @@ export class ProviderManager {
 					id: row.model_id,
 					name: row.display_name || row.model_id,
 					reasoning: Boolean(row.reasoning),
-					contextWindow: row.context_window || 128000,
+					vision: Boolean(row.vision),
+					contextWindow: row.context_window || 128_000,
+					maxTokens: row.max_tokens || 8192,
 					enabled: Boolean(row.enabled),
 					inCatalog: false,
+					source: "enabled",
 				});
 			}
+
+			const headers = {
+				...normalizeCustomHeaders(piCfg?.headers),
+				...parseHeadersJson(dbCfg?.headers_json),
+			};
+
+			const group: ProviderGroup = preset
+				? preset.group
+				: dbCfg?.is_custom
+					? "custom"
+					: "api";
+
+			const effectiveApi = dbCfg?.api || piCfg?.api || preset?.api || regModels[0]?.api || "openai-completions";
+			const effectiveBaseUrl = dbCfg?.base_url || piCfg?.baseUrl || preset?.baseUrl || regModels[0]?.baseUrl || "";
 
 			return {
 				id,
 				displayName: dbCfg?.display_name || preset?.displayName || id,
-				baseUrl: dbCfg?.base_url || piCfg?.baseUrl || regModels[0]?.baseUrl || preset?.baseUrl || "",
-				api: dbCfg?.api || piCfg?.api || regModels[0]?.api || preset?.api || "openai-completions",
+				group,
+				authType: preset?.authType || "api-key",
+				baseUrl: effectiveBaseUrl,
+				api: effectiveApi,
 				hasKey,
+				maskedKey: maskApiKey(rawKey),
+				headers,
 				isConfigured,
 				isCustom: Boolean(dbCfg?.is_custom ?? (!preset && Boolean(dbCfg || piCfg))),
+				hint: preset?.hint,
+				discoveredAt: cacheEntry?.fetchedAt ?? null,
 				models: Array.from(modelMap.values()),
 			};
 		});
@@ -251,16 +462,21 @@ export class ProviderManager {
 	listChatModels(modelRegistry: ModelRegistry): ModelSummary[] {
 		this.ensureSeededFromPiConfig(modelRegistry);
 		const enabledRows = listEnabledModelRows(true);
+		const dbConfigs = new Set(listProviderConfigs().map((c) => c.id));
 		return enabledRows.map((row) => {
 			const reg = modelRegistry.find(row.provider, row.model_id);
+			const preset = findPreset(row.provider);
+			const hasAuth =
+				(preset?.authType === "none" && dbConfigs.has(row.provider)) ||
+				(reg ? modelRegistry.hasConfiguredAuth(reg) : dbConfigs.has(row.provider));
 			return {
 				provider: row.provider,
 				id: row.model_id,
 				name: row.display_name || reg?.name || row.model_id,
 				reasoning: reg ? Boolean(reg.reasoning) : Boolean(row.reasoning),
-				input: reg && Array.isArray(reg.input) ? reg.input : ["text"],
-				contextWindow: reg?.contextWindow ?? row.context_window ?? 128000,
-				hasAuth: reg ? modelRegistry.hasConfiguredAuth(reg) : true,
+				input: reg && Array.isArray(reg.input) ? reg.input : row.vision ? ["text", "image"] : ["text"],
+				contextWindow: reg?.contextWindow ?? row.context_window ?? 128_000,
+				hasAuth,
 			};
 		});
 	}
@@ -274,17 +490,66 @@ export class ProviderManager {
 			baseUrl: string;
 			api: string;
 			apiKey?: string;
+			clearApiKey?: boolean;
+			headers?: Record<string, string>;
 			isCustom?: boolean;
+			seedDefaultModels?: boolean;
 		},
 	) {
-		const row = upsertProviderConfig({
-			id: input.id.trim(),
-			display_name: (input.displayName || input.id).trim(),
-			base_url: input.baseUrl.trim(),
-			api: input.api.trim() || "openai-completions",
-			api_key: input.apiKey,
-			is_custom: input.isCustom,
+		const id = input.id.trim();
+		const preset = findPreset(id);
+		const existing = getProviderConfigById(id);
+		const api = input.api.trim() || preset?.api || "openai-completions";
+		const normalizedBaseUrl = normalizeProviderBaseUrlForApi({
+			provider: id,
+			baseUrl: input.baseUrl.trim() || preset?.baseUrl || "",
+			api,
 		});
+
+		let nextApiKey: string | undefined;
+		if (input.clearApiKey) {
+			nextApiKey = "";
+		} else if (input.apiKey !== undefined) {
+			const cleaned = sanitizeApiKey(input.apiKey);
+			if (cleaned && !isMaskedSecretValue(cleaned)) {
+				nextApiKey = cleaned;
+			}
+		}
+
+		const headersJson =
+			input.headers !== undefined
+				? JSON.stringify(normalizeCustomHeaders(input.headers))
+				: existing?.headers_json;
+
+		const row = upsertProviderConfig({
+			id,
+			display_name: (input.displayName || preset?.displayName || id).trim(),
+			base_url: normalizedBaseUrl,
+			api,
+			api_key: nextApiKey,
+			headers_json: headersJson,
+			is_custom: input.isCustom !== undefined ? input.isCustom : !preset,
+		});
+
+		// Auto-seed top 3 curated models when configuring a preset for the first time
+		const hasSavedModels = listEnabledModelRows(false).some((m) => m.provider === id);
+		const shouldSeed = input.seedDefaultModels ?? !hasSavedModels;
+		if (shouldSeed && !hasSavedModels) {
+			const defaults = DEFAULT_PROVIDER_MODELS[id] || [];
+			for (const def of defaults.slice(0, 3)) {
+				upsertEnabledModel({
+					provider: id,
+					model_id: def.id,
+					display_name: def.name || def.id,
+					reasoning: Boolean(def.reasoning),
+					vision: Boolean(def.vision),
+					context_window: def.contextWindow ?? 128_000,
+					max_tokens: def.maxTokens ?? 8192,
+					enabled: true,
+				});
+			}
+		}
+
 		this.applyToRegistry(authStorage, modelRegistry);
 		return row;
 	}
@@ -304,23 +569,67 @@ export class ProviderManager {
 			modelId: string;
 			displayName?: string;
 			reasoning?: boolean;
+			vision?: boolean;
 			contextWindow?: number;
+			maxTokens?: number;
 			enabled?: boolean;
 		},
 	) {
+		const provider = input.provider.trim();
+		const modelId = input.modelId.trim();
+		const def = this.resolveCatalogDefault(provider, modelId);
+		const reg = modelRegistry.find(provider, modelId);
+
 		const row = upsertEnabledModel({
-			provider: input.provider.trim(),
-			model_id: input.modelId.trim(),
-			display_name: (input.displayName || input.modelId).trim(),
-			reasoning: Boolean(input.reasoning),
-			context_window: input.contextWindow || 128000,
+			provider,
+			model_id: modelId,
+			display_name: (input.displayName || reg?.name || def?.name || modelId).trim(),
+			reasoning: input.reasoning ?? (reg ? Boolean(reg.reasoning) : Boolean(def?.reasoning)),
+			vision:
+				input.vision ??
+				(reg && Array.isArray(reg.input) ? reg.input.includes("image") : Boolean(def?.vision)),
+			context_window: input.contextWindow || reg?.contextWindow || def?.contextWindow || 128_000,
+			max_tokens: input.maxTokens || reg?.maxTokens || def?.maxTokens || 8192,
 			enabled: input.enabled !== false,
 		});
 		this.applyToRegistry(authStorage, modelRegistry);
 		return row;
 	}
 
+	updateModel(
+		authStorage: AuthStorage,
+		modelRegistry: ModelRegistry,
+		input: {
+			provider: string;
+			modelId: string;
+			displayName?: string;
+			reasoning?: boolean;
+			vision?: boolean;
+			contextWindow?: number;
+			maxTokens?: number;
+			enabled?: boolean;
+		},
+	) {
+		const existing = getEnabledModelRow(input.provider, input.modelId);
+		const def = this.resolveCatalogDefault(input.provider, input.modelId);
+		const reg = modelRegistry.find(input.provider, input.modelId);
+
+		const row = upsertEnabledModel({
+			provider: input.provider,
+			model_id: input.modelId,
+			display_name: input.displayName?.trim() || existing?.display_name || reg?.name || def?.name || input.modelId,
+			reasoning: input.reasoning ?? (existing ? Boolean(existing.reasoning) : Boolean(reg?.reasoning || def?.reasoning)),
+			vision: input.vision ?? (existing ? Boolean(existing.vision) : Boolean(def?.vision)),
+			context_window: input.contextWindow || existing?.context_window || reg?.contextWindow || def?.contextWindow || 128_000,
+			max_tokens: input.maxTokens || existing?.max_tokens || reg?.maxTokens || def?.maxTokens || 8192,
+			enabled: input.enabled ?? (existing ? Boolean(existing.enabled) : false),
+		});
+		this.applyToRegistry(authStorage, modelRegistry);
+		return row;
+	}
+
 	toggleModel(
+		authStorage: AuthStorage,
 		modelRegistry: ModelRegistry,
 		provider: string,
 		modelId: string,
@@ -329,15 +638,20 @@ export class ProviderManager {
 		const updated = setModelEnabledRow(provider, modelId, enabled);
 		if (!updated) {
 			const reg = modelRegistry.find(provider, modelId);
+			const cached = readModelsCache()[provider]?.models.find((m) => m.id === modelId);
+			const def = this.resolveCatalogDefault(provider, modelId);
 			upsertEnabledModel({
 				provider,
 				model_id: modelId,
-				display_name: reg?.name || modelId,
-				reasoning: Boolean(reg?.reasoning),
-				context_window: reg?.contextWindow ?? 128000,
+				display_name: reg?.name || cached?.name || def?.name || modelId,
+				reasoning: Boolean(reg?.reasoning ?? cached?.reasoning ?? def?.reasoning),
+				vision: Boolean((reg && Array.isArray(reg.input) && reg.input.includes("image")) || cached?.vision || def?.vision),
+				context_window: reg?.contextWindow ?? cached?.contextWindow ?? def?.contextWindow ?? 128_000,
+				max_tokens: reg?.maxTokens ?? cached?.maxTokens ?? def?.maxTokens ?? 8192,
 				enabled,
 			});
 		}
+		this.applyToRegistry(authStorage, modelRegistry);
 		return { provider, modelId, enabled };
 	}
 
@@ -350,5 +664,141 @@ export class ProviderManager {
 		const ok = deleteEnabledModelRow(provider, modelId);
 		this.applyToRegistry(authStorage, modelRegistry);
 		return ok;
+	}
+
+	async testProviderConnection(
+		authStorage: AuthStorage,
+		modelRegistry: ModelRegistry,
+		input: {
+			id?: string;
+			baseUrl?: string;
+			api?: string;
+			apiKey?: string;
+			headers?: Record<string, string>;
+			modelId?: string;
+		},
+	): Promise<ProbeProviderResult> {
+		const saved = input.id
+			? await this.resolveCredentials(input.id, authStorage, modelRegistry)
+			: { apiKey: "", baseUrl: "", api: "openai-completions", headers: {}, authType: "api-key" as ProviderAuthType };
+
+		const bodyKey = sanitizeApiKey(input.apiKey);
+		const apiKey = bodyKey && !isMaskedSecretValue(bodyKey) ? bodyKey : saved.apiKey;
+		const api = (input.api || saved.api || "openai-completions").trim();
+		const baseUrl = (input.baseUrl || saved.baseUrl || "").trim();
+		const headers = input.headers !== undefined ? normalizeCustomHeaders(input.headers) : saved.headers;
+
+		let modelId = input.modelId?.trim();
+		if (!modelId && input.id) {
+			const enabled = listEnabledModelRows(true).find((m) => m.provider === input.id);
+			const def = (DEFAULT_PROVIDER_MODELS[input.id] || [])[0];
+			modelId = enabled?.model_id || def?.id;
+		}
+
+		return probeProvider({
+			provider: input.id,
+			baseUrl,
+			api,
+			apiKey,
+			modelId,
+			headers,
+		});
+	}
+
+	async fetchRemoteModels(
+		authStorage: AuthStorage,
+		modelRegistry: ModelRegistry,
+		input: {
+			id: string;
+			baseUrl?: string;
+			api?: string;
+			apiKey?: string;
+			headers?: Record<string, string>;
+		},
+	): Promise<FetchModelsResult> {
+		const id = input.id.trim();
+		const saved = await this.resolveCredentials(id, authStorage, modelRegistry);
+		const bodyKey = sanitizeApiKey(input.apiKey);
+		const apiKey = bodyKey && !isMaskedSecretValue(bodyKey) ? bodyKey : saved.apiKey;
+		const api = (input.api || saved.api || "openai-completions").trim();
+		const baseUrl = normalizeProviderBaseUrlForApi({
+			provider: id,
+			baseUrl: (input.baseUrl || saved.baseUrl || "").trim(),
+			api,
+		});
+		const headers = input.headers !== undefined ? normalizeCustomHeaders(input.headers) : saved.headers;
+
+		if (baseUrl) {
+			try {
+				const url =
+					api === "anthropic-messages"
+						? appendProviderApiPath(baseUrl, "/v1/models?limit=1000")
+						: `${baseUrl.replace(/\/+$/, "")}/models`;
+				const reqHeaders = buildProviderRequestHeaders({
+					api,
+					apiKey,
+					headers,
+					allowMissingApiKey: true,
+				});
+				const res = await fetch(url, {
+					headers: reqHeaders,
+					signal: AbortSignal.timeout(15_000),
+				});
+
+				if (res.status === 401 || res.status === 403) {
+					return {
+						ok: false,
+						source: "error",
+						error: `认证失败 (HTTP ${res.status})，请检查 API Key 或自定义请求头`,
+						models: [],
+					};
+				}
+
+				if (res.ok) {
+					const payload = (await res.json()) as unknown;
+					const models = normalizeRemoteModels(id, payload, api);
+					if (models.length > 0) {
+						const fetchedAt = writeModelsCacheEntry(id, models);
+						return { ok: true, source: "remote", fetchedAt, models };
+					}
+				}
+			} catch {
+				/* fall through to registry + curated defaults waterfall */
+			}
+		}
+
+		// Fallback: Pi Registry + Hana 2026 default catalog
+		const fallbackMap = new Map<string, CatalogModelDef>();
+		for (const rm of modelRegistry.getAll().filter((m) => m.provider === id)) {
+			fallbackMap.set(rm.id, {
+				id: rm.id,
+				name: rm.name || rm.id,
+				contextWindow: rm.contextWindow ?? 128_000,
+				maxTokens: rm.maxTokens ?? 8192,
+				reasoning: Boolean(rm.reasoning),
+				vision: Array.isArray(rm.input) ? rm.input.includes("image") : false,
+			});
+		}
+		for (const def of DEFAULT_PROVIDER_MODELS[id] || []) {
+			if (!fallbackMap.has(def.id)) fallbackMap.set(def.id, { ...def });
+		}
+		const fallbackModels = Array.from(fallbackMap.values());
+		if (fallbackModels.length > 0) {
+			const fetchedAt = writeModelsCacheEntry(id, fallbackModels);
+			return {
+				ok: true,
+				source: "catalog",
+				fetchedAt,
+				note: "远程端点未开放 /models 列表，已加载内置推荐模型目录",
+				models: fallbackModels,
+			};
+		}
+
+		return {
+			ok: false,
+			source: "error",
+			error: "未能从远程获取模型且无内置目录，请手动添加模型 ID",
+			models: [],
+		};
 	}
 }

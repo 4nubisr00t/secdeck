@@ -1544,7 +1544,7 @@ button:disabled {
 /* ── Providers Two-Column Curation (Hana Style) ── */
 .providers-split {
   display: grid;
-  grid-template-columns: 205px minmax(0, 1fr);
+  grid-template-columns: 220px minmax(0, 1fr);
   gap: 12px;
   min-height: 0;
   align-items: start;
@@ -1558,8 +1558,30 @@ button:disabled {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 8px;
-  max-height: 520px;
+  max-height: 540px;
+}
+
+.pv-rail-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   overflow-y: auto;
+  max-height: 480px;
+}
+
+.pv-rail-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pv-group-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-light);
+  padding: 4px 6px 2px;
+  text-transform: uppercase;
 }
 
 .pv-item {
@@ -1568,7 +1590,7 @@ button:disabled {
   justify-content: space-between;
   gap: 6px;
   width: 100%;
-  padding: 7px 8px;
+  padding: 6px 8px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1576,6 +1598,15 @@ button:disabled {
   cursor: pointer;
   text-align: left;
   font-size: 12.5px;
+}
+
+.pv-item.unconfigured {
+  opacity: 0.7;
+}
+
+.pv-item.unconfigured:hover,
+.pv-item.active.unconfigured {
+  opacity: 1;
 }
 
 .pv-item:hover {
@@ -1608,7 +1639,12 @@ button:disabled {
   border-radius: 50%;
   flex-shrink: 0;
   background: var(--text-light);
-  opacity: 0.45;
+  opacity: 0.35;
+}
+
+.pv-status-dot.configured {
+  background: var(--accent);
+  opacity: 0.85;
 }
 
 .pv-status-dot.ready {
@@ -1623,12 +1659,55 @@ button:disabled {
   min-width: 0;
 }
 
+.pv-detail .section-header .badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.pv-key-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.pv-test-result {
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+}
+
+.pv-test-result.ok {
+  background: rgba(34, 197, 94, 0.1);
+  border-color: rgba(34, 197, 94, 0.35);
+  color: #4ade80;
+}
+
+.pv-test-result.err {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.35);
+  color: #f87171;
+}
+
+.pv-filter-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.pv-model-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
 .pv-model-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px;
+  padding: 7px 9px;
   border-radius: var(--radius-sm);
   background: var(--overlay-subtle);
   border: 1px solid transparent;
@@ -1636,6 +1715,16 @@ button:disabled {
 
 .pv-model-row:hover {
   border-color: var(--border);
+}
+
+.pv-model-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
 }
 
 /* ── Skill Bundles & Toggle Pills ── */

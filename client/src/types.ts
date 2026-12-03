@@ -270,25 +270,68 @@ export interface SkillSource {
 	created_at: number;
 }
 
+export type ProviderGroup = "coding-plan" | "api" | "custom";
+export type ProviderAuthType = "api-key" | "none";
+export type ProviderApiProtocol =
+	| "openai-completions"
+	| "openai-responses"
+	| "anthropic-messages"
+	| "google-generative-ai";
+
 export interface ProviderModelView {
 	provider: string;
 	id: string;
 	name: string;
 	reasoning: boolean;
+	vision: boolean;
 	contextWindow: number;
+	maxTokens: number;
 	enabled: boolean;
 	inCatalog: boolean;
+	source: "enabled" | "discovered" | "default" | "registry";
 }
 
 export interface ProviderSummary {
 	id: string;
 	displayName: string;
+	group: ProviderGroup;
+	authType: ProviderAuthType;
 	baseUrl: string;
 	api: string;
 	hasKey: boolean;
+	maskedKey: string;
+	headers: Record<string, string>;
 	isConfigured: boolean;
 	isCustom: boolean;
+	hint?: string;
+	discoveredAt: number | null;
 	models: ProviderModelView[];
+}
+
+export interface ProviderTestResult {
+	ok: boolean;
+	status: number;
+	latencyMs: number;
+	skipped?: string;
+	error?: string;
+	effectiveBaseUrl: string;
+}
+
+export interface ProviderFetchModelsResult {
+	ok: boolean;
+	source: "remote" | "catalog" | "error";
+	fetchedAt?: number;
+	note?: string;
+	error?: string;
+	models: Array<{
+		id: string;
+		name?: string;
+		contextWindow?: number;
+		maxTokens?: number;
+		reasoning?: boolean;
+		vision?: boolean;
+	}>;
+	providers: ProviderSummary[];
 }
 
 export interface McpPreset {
