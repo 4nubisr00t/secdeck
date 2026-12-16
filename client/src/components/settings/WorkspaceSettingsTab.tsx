@@ -1,25 +1,45 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
+import {
+	ArrowUp,
+	Boxes,
+	Check,
+	ChevronUp,
+	Cpu,
+	FileCode,
+	FileText,
+	FlaskConical,
+	Folder,
+	FolderKanban,
+	FolderOpen,
+	FolderSearch,
+	Monitor,
+	Play,
+	Plus,
+	RefreshCw,
+	Save,
+	Square,
+	Terminal,
+	Trash,
+	X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { ApprovalMode, ExecBackendType } from "../../types";
 
-function SectionIcon({ path }: { path: string }) {
+function SectionIcon({ icon: Icon }: { icon: LucideIcon }) {
 	return (
 		<span className="settings-section-icon">
-			<svg
-				width="14"
-				height="14"
-				viewBox="0 0 24 24"
-				fill="none"
-				stroke="currentColor"
-				strokeWidth="1.7"
-				strokeLinecap="round"
-				strokeLinejoin="round"
-				dangerouslySetInnerHTML={{ __html: path }}
-			/>
+			<Icon size={14} strokeWidth={1.65} aria-hidden="true" />
 		</span>
 	);
 }
+
+const ICON_BTN_STYLE: CSSProperties = {
+	display: "inline-flex",
+	alignItems: "center",
+	gap: "5px",
+};
 
 interface BrowseEntry {
 	name: string;
@@ -304,6 +324,7 @@ export function WorkspaceSettingsTab() {
 	const backendCards: Array<{
 		id: ExecBackendType;
 		label: string;
+		icon: LucideIcon;
 		hint: string;
 		status: string;
 		available: boolean;
@@ -311,6 +332,7 @@ export function WorkspaceSettingsTab() {
 		{
 			id: "host",
 			label: "Host 宿主机",
+			icon: Monitor,
 			hint: "本机 PowerShell / Shell 直接执行",
 			status: execEnv?.platform ? `本机环境 · ${execEnv.platform}` : "本机环境可用",
 			available: true,
@@ -318,6 +340,7 @@ export function WorkspaceSettingsTab() {
 		{
 			id: "wsl",
 			label: "WSL2 Linux",
+			icon: Terminal,
 			hint: `发行版 ${execEnv?.wslDistros[0] || "kali-linux"}`,
 			status: wslStatus,
 			available: Boolean(execEnv?.wslAvailable),
@@ -325,6 +348,7 @@ export function WorkspaceSettingsTab() {
 		{
 			id: "docker",
 			label: "Docker 容器",
+			icon: Boxes,
 			hint: "持久化隔离沙箱 · 可托管启停",
 			status: dockerStatus,
 			available: Boolean(execEnv?.dockerAvailable),
@@ -336,7 +360,7 @@ export function WorkspaceSettingsTab() {
 			<section className="settings-section-card" id="workspaceCurrentCard">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>' />
+						<SectionIcon icon={FolderKanban} />
 						<span>当前工作区</span>
 					</div>
 					<div className="settings-section-actions">
@@ -345,17 +369,25 @@ export function WorkspaceSettingsTab() {
 							type="button"
 							id="btnOpenFolderPicker"
 							className="btn-secondary btn-xs"
+							style={ICON_BTN_STYLE}
 							onClick={openFolderPicker}
 						>
+							<FolderOpen size={12} strokeWidth={1.65} aria-hidden="true" />
 							快速打开文件夹
 						</button>
 						<button
 							type="button"
 							id="btnToggleCreateWs"
 							className={`btn-xs${createWsOpen ? " active" : ""}`}
+							style={ICON_BTN_STYLE}
 							onClick={() => setCreateWsOpen((v) => !v)}
 						>
-							{createWsOpen ? "收起新建" : "+ 新建工作区"}
+							{createWsOpen ? (
+								<ChevronUp size={12} strokeWidth={1.65} aria-hidden="true" />
+							) : (
+								<Plus size={12} strokeWidth={1.65} aria-hidden="true" />
+							)}
+							{createWsOpen ? "收起新建" : "新建工作区"}
 						</button>
 					</div>
 				</div>
@@ -365,7 +397,7 @@ export function WorkspaceSettingsTab() {
 						<div className="settings-row-main">
 							<span className="settings-row-title">切换工作区</span>
 							<span className="settings-row-desc">
-				每个工作区绑定独立目标目录、scope.json 边界与审计上下文。
+								每个工作区独立绑定目标目录、scope 边界与审计上下文。
 							</span>
 						</div>
 						<select
@@ -409,22 +441,28 @@ export function WorkspaceSettingsTab() {
 						<button
 							type="button"
 							className="btn-secondary btn-xs"
+							style={ICON_BTN_STYLE}
 							onClick={() => void handleOpenConfigFile("scope.json")}
 						>
+							<FileCode size={12} strokeWidth={1.65} aria-hidden="true" />
 							编辑 scope.json
 						</button>
 						<button
 							type="button"
 							className="btn-secondary btn-xs"
+							style={ICON_BTN_STYLE}
 							onClick={() => void handleOpenConfigFile("AGENTS.md")}
 						>
+							<FileText size={12} strokeWidth={1.65} aria-hidden="true" />
 							编辑 AGENTS.md
 						</button>
 						<button
 							type="button"
 							className="btn-secondary btn-xs"
+							style={ICON_BTN_STYLE}
 							onClick={() => void handleOpenConfigFile("state/assets.json")}
 						>
+							<FileText size={12} strokeWidth={1.65} aria-hidden="true" />
 							编辑 assets.json
 						</button>
 					</div>
@@ -441,7 +479,10 @@ export function WorkspaceSettingsTab() {
 								borderTop: "1px solid var(--border)",
 							}}
 						>
-							<div className="settings-section-title">创建隔离工作区</div>
+							<div className="settings-section-title">
+								<SectionIcon icon={FolderKanban} />
+								<span>创建隔离工作区</span>
+							</div>
 							<label className="form-field">
 								<span>名称</span>
 								<input
@@ -463,9 +504,7 @@ export function WorkspaceSettingsTab() {
 								/>
 							</label>
 							<label className="form-field">
-								<span>
-									绑定本地文件夹（可选，留空则在 data/workspaces 下自动创建；运行态收敛到 .secdeck/）
-								</span>
+								<span>绑定本地文件夹（可选，留空自动创建）</span>
 								<input
 									id="wsRootDirInput"
 									className="input-control"
@@ -509,8 +548,10 @@ export function WorkspaceSettingsTab() {
 									type="submit"
 									id="btnConfirmCreateWs"
 									className="btn-primary"
+									style={ICON_BTN_STYLE}
 									disabled={wsBusy || !wsName.trim()}
 								>
+									<Check size={13} strokeWidth={1.65} aria-hidden="true" />
 									{wsBusy ? "创建中..." : "创建工作区"}
 								</button>
 							</div>
@@ -522,7 +563,7 @@ export function WorkspaceSettingsTab() {
 			<section className="settings-section-card" id="workspaceExecBackendCard">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01"/>' />
+						<SectionIcon icon={Cpu} />
 						<span>执行后端 (Execution Backend)</span>
 					</div>
 					<div className="settings-section-actions">
@@ -533,9 +574,11 @@ export function WorkspaceSettingsTab() {
 							type="button"
 							id="btnRefreshExecEnv"
 							className="btn-xs"
+							style={ICON_BTN_STYLE}
 							disabled={execBusy}
 							onClick={() => void handleRefreshExecEnv()}
 						>
+							<RefreshCw size={12} strokeWidth={1.65} aria-hidden="true" />
 							重新探测
 						</button>
 					</div>
@@ -543,7 +586,7 @@ export function WorkspaceSettingsTab() {
 
 				<div className="settings-section-body">
 					<div className="settings-section-desc">
-						选择当前工作区的命令路由目标。环境探测：WSL2 {wslStatus} ｜ Docker {dockerStatus}
+						选择命令路由目标；探针实时反馈 WSL2 与 Docker 就绪状态。
 					</div>
 
 					<div
@@ -552,12 +595,13 @@ export function WorkspaceSettingsTab() {
 						aria-label="命令路由目标"
 						style={{
 							display: "grid",
-							gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+							gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 180px), 1fr))",
 							gap: "10px",
 						}}
 					>
 						{backendCards.map((card) => {
 							const selected = execBackend === card.id;
+							const BackendIcon = card.icon;
 							return (
 								<button
 									key={card.id}
@@ -586,7 +630,23 @@ export function WorkspaceSettingsTab() {
 											gap: "8px",
 										}}
 									>
-										<strong style={{ fontSize: "12.5px" }}>{card.label}</strong>
+										<strong
+											style={{
+												display: "inline-flex",
+												alignItems: "center",
+												gap: "6px",
+												minWidth: 0,
+												fontSize: "12.5px",
+											}}
+										>
+											<BackendIcon
+												size={14}
+												strokeWidth={1.65}
+												aria-hidden="true"
+												style={{ color: "var(--accent)", flexShrink: 0 }}
+											/>
+											<span className="truncate">{card.label}</span>
+										</strong>
 										<span className={`status-dot ${card.available ? "ok" : "warn"}`} />
 									</div>
 									<div className="mono-sm">{card.hint}</div>
@@ -745,15 +805,18 @@ export function WorkspaceSettingsTab() {
 									type="button"
 									id="btnDockerStart"
 									className="btn-secondary"
+									style={ICON_BTN_STYLE}
 									disabled={execBusy || !activeWorkspace || !execEnv?.dockerAvailable}
 									onClick={() => void handleContainerAction("start")}
 								>
+									<Play size={13} strokeWidth={1.65} aria-hidden="true" />
 									启动 / 创建容器
 								</button>
 								<button
 									type="button"
 									id="btnDockerStop"
 									className="btn-xs"
+									style={ICON_BTN_STYLE}
 									disabled={
 										execBusy ||
 										!activeWorkspace ||
@@ -761,12 +824,14 @@ export function WorkspaceSettingsTab() {
 									}
 									onClick={() => void handleContainerAction("stop")}
 								>
+									<Square size={11} strokeWidth={1.65} aria-hidden="true" />
 									停止容器
 								</button>
 								<button
 									type="button"
 									id="btnDockerRemove"
 									className="btn-xs"
+									style={{ ...ICON_BTN_STYLE, color: "var(--danger)" }}
 									disabled={
 										execBusy ||
 										!activeWorkspace ||
@@ -776,6 +841,7 @@ export function WorkspaceSettingsTab() {
 									title="出于安全保护，仅允许销毁由 SecDeck 创建并托管的容器"
 									onClick={() => void handleContainerAction("remove")}
 								>
+									<Trash size={12} strokeWidth={1.65} aria-hidden="true" />
 									删除托管容器
 								</button>
 								{workspaceExecStatus?.containerState && (
@@ -802,18 +868,22 @@ export function WorkspaceSettingsTab() {
 							type="button"
 							id="btnTestExecBackend"
 							className="btn-secondary"
+							style={ICON_BTN_STYLE}
 							disabled={execBusy || !activeWorkspace}
 							onClick={() => void handleTestExecBackend()}
 						>
+							<FlaskConical size={13} strokeWidth={1.65} aria-hidden="true" />
 							测试连通性
 						</button>
 						<button
 							type="button"
 							id="btnSaveExecBackend"
 							className="btn-primary"
+							style={ICON_BTN_STYLE}
 							disabled={execBusy || !activeWorkspace}
 							onClick={() => void handleSaveExecBackend()}
 						>
+							<Save size={13} strokeWidth={1.65} aria-hidden="true" />
 							{execBusy ? "处理中..." : "保存执行后端"}
 						</button>
 					</div>
@@ -833,7 +903,7 @@ export function WorkspaceSettingsTab() {
 			<section className="settings-section-card" id="workspaceTargetSourceCard">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>' />
+						<SectionIcon icon={FolderSearch} />
 						<span>只读目标源码挂载</span>
 					</div>
 					<span className={`badge ${activeWorkspace?.target_source_dir ? "ok" : ""}`}>
@@ -843,8 +913,7 @@ export function WorkspaceSettingsTab() {
 
 				<form className="settings-section-body" onSubmit={handleSaveTargetSource}>
 					<div className="settings-section-desc">
-						可将待审计源码或解包目录（如 JADX / wxapkg 还原目录）只读挂载到当前工作区，Agent
-						可通过 source_list / source_read / source_grep 查阅且绝不会修改原文件。
+						将待审计源码或解包目录只读挂载到当前工作区；Agent 可检索查阅，但不会修改原文件。
 					</div>
 					<div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
 						<input
@@ -859,6 +928,7 @@ export function WorkspaceSettingsTab() {
 							type="button"
 							id="btnToggleSourceBrowse"
 							className={`btn-secondary${sourceBrowseOpen ? " active" : ""}`}
+							style={ICON_BTN_STYLE}
 							onClick={() => {
 								if (sourceBrowseOpen) {
 									setSourceBrowseOpen(false);
@@ -868,14 +938,17 @@ export function WorkspaceSettingsTab() {
 								void loadSourceBrowse(targetSourceInput.trim() || undefined);
 							}}
 						>
+							<FolderSearch size={13} strokeWidth={1.65} aria-hidden="true" />
 							{sourceBrowseOpen ? "收起浏览" : "浏览目录"}
 						</button>
 						<button
 							type="submit"
 							id="btnSaveTargetSource"
 							className="btn-primary"
+							style={ICON_BTN_STYLE}
 							disabled={savingSource || !activeWorkspace}
 						>
+							<Save size={13} strokeWidth={1.65} aria-hidden="true" />
 							{savingSource ? "保存中..." : "保存源码目录"}
 						</button>
 						{activeWorkspace?.target_source_dir && (
@@ -883,9 +956,11 @@ export function WorkspaceSettingsTab() {
 								type="button"
 								id="btnClearTargetSource"
 								className="btn-secondary"
+								style={ICON_BTN_STYLE}
 								disabled={savingSource}
 								onClick={() => void handleClearTargetSource()}
 							>
+								<X size={13} strokeWidth={1.65} aria-hidden="true" />
 								取消挂载
 							</button>
 						)}
@@ -913,30 +988,36 @@ export function WorkspaceSettingsTab() {
 								<button
 									type="button"
 									className="btn-xs"
+									style={ICON_BTN_STYLE}
 									disabled={!sourceBrowseParent || sourceBrowseBusy}
 									onClick={() => {
 										if (sourceBrowseParent) void loadSourceBrowse(sourceBrowseParent);
 									}}
 								>
+									<ArrowUp size={12} strokeWidth={1.65} aria-hidden="true" />
 									上一级
 								</button>
 								<button
 									type="button"
 									className="btn-xs"
+									style={ICON_BTN_STYLE}
 									disabled={sourceBrowseBusy}
 									onClick={() => void loadSourceBrowse()}
 								>
+									<FolderOpen size={12} strokeWidth={1.65} aria-hidden="true" />
 									主目录
 								</button>
 								<button
 									type="button"
 									className="btn-primary btn-xs"
+									style={ICON_BTN_STYLE}
 									disabled={!sourceBrowsePath || sourceBrowseBusy}
 									onClick={() => {
 										setTargetSourceInput(sourceBrowsePath);
 										setSourceBrowseOpen(false);
 									}}
 								>
+									<Check size={12} strokeWidth={1.65} aria-hidden="true" />
 									使用当前目录
 								</button>
 							</div>
@@ -956,7 +1037,16 @@ export function WorkspaceSettingsTab() {
 										className="pv-item"
 										onClick={() => void loadSourceBrowse(entry.path)}
 									>
-										<span className="pv-item-left">
+										<span
+											className="pv-item-left"
+											style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 }}
+										>
+											<Folder
+												size={13}
+												strokeWidth={1.65}
+												aria-hidden="true"
+												style={{ color: "var(--accent)", flexShrink: 0 }}
+											/>
 											<span className="pv-item-name">{entry.name}</span>
 										</span>
 										<span className="mono-sm">

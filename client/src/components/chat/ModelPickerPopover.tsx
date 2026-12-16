@@ -1,7 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type * as React from "react";
+import {
+	ArrowRight,
+	Brain,
+	Check,
+	ChevronsUpDown,
+	Eye,
+	Search,
+	Settings2,
+	Sparkles,
+	Star,
+} from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
-import type { ModelInfo } from "../../types";
+import type { ModelInfo, ThinkingLevel } from "../../types";
 
 export interface ModelPickerPopoverProps {
 	models: ModelInfo[];
@@ -9,6 +20,8 @@ export interface ModelPickerPopoverProps {
 	currentModelId: string | null;
 	onSelect: (provider: string, modelId: string) => void;
 	onManageProviders: () => void;
+	thinkingLevel?: ThinkingLevel;
+	onSelectThinking?: (level: ThinkingLevel) => void;
 }
 
 interface ModelGroup {
@@ -16,7 +29,166 @@ interface ModelGroup {
 	models: ModelInfo[];
 }
 
-const EMPTY_PINNED_MODELS: string[] = [];
+type ThinkingSegmentValue = "off" | "low" | "medium" | "high";
+
+const THINKING_SEGMENTS: Array<{
+	value: ThinkingSegmentValue;
+	label: string;
+	hint: string;
+}> = [
+	{ value: "off", label: "关", hint: "关闭深度思考" },
+	{ value: "low", label: "低", hint: "轻量推理，响应更快" },
+	{ value: "medium", label: "中", hint: "平衡推理深度与速度" },
+	{ value: "high", label: "高", hint: "深度推理，适合复杂任务" },
+];
+
+const PROVIDER_LABELS: Record<string, string> = {
+	"opencode-go": "OpenCode Go",
+	deepseek: "DeepSeek",
+	"deepseek-responses": "DeepSeek (Responses)",
+	anthropic: "Anthropic",
+	openai: "OpenAI",
+	gemini: "Google Gemini",
+	google: "Google Gemini",
+	openrouter: "OpenRouter",
+	ollama: "Ollama 本地",
+};
+
+const POPOVER_STYLES = `
+.model-picker-root {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+.model-picker-root .model-trigger-name {
+  min-width: 0;
+}
+.model-picker-root .model-trigger-provider {
+  flex-shrink: 0;
+  max-width: 86px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-picker-root .model-popover-item {
+  position: relative;
+}
+.model-picker-root .model-popover-item.active:not(.is-selected) {
+  background: var(--bg-active);
+  border-color: var(--border);
+  color: var(--text);
+}
+.model-picker-root .model-popover-item.is-selected {
+  background: var(--accent-soft);
+  border-color: rgba(var(--accent-rgb), 0.3);
+}
+.model-picker-root .model-popover-item.is-selected:hover,
+.model-picker-root .model-popover-item.is-selected.active {
+  background: var(--accent-soft);
+  border-color: rgba(var(--accent-rgb), 0.44);
+}
+.model-picker-root .model-popover-item.is-selected .model-popover-item-name {
+  color: var(--accent);
+  font-weight: 600;
+}
+.model-picker-root .model-popover-item.is-selected .model-popover-item-provider {
+  color: var(--text-secondary);
+}
+.model-picker-root .model-popover-item-badges .model-cap-badge {
+  gap: 3px;
+}
+.model-picker-root .model-popover-item-badges .model-cap-badge svg {
+  flex-shrink: 0;
+}
+.model-picker-root .model-popover-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--accent-light);
+  color: var(--accent);
+  flex-shrink: 0;
+  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.24);
+}
+.model-picker-root .model-popover-thinking {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--overlay-1);
+  flex-shrink: 0;
+}
+.model-picker-root .model-popover-thinking-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.model-picker-root .model-popover-thinking-label svg {
+  color: var(--violet);
+  flex-shrink: 0;
+}
+.model-picker-root .model-popover-thinking-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--bg);
+}
+.model-picker-root .model-popover-thinking-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 22px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out);
+}
+.model-picker-root .model-popover-thinking-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.model-picker-root .model-popover-thinking-btn.is-active {
+  background: var(--accent-soft);
+  border-color: rgba(var(--accent-rgb), 0.36);
+  color: var(--accent);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(var(--accent-rgb), 0.14);
+}
+.model-picker-root .model-popover-thinking-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.model-picker-root .model-popover-manage {
+  gap: 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .model-picker-root .model-popover-thinking-btn {
+    transition: none !important;
+  }
+}
+`;
 
 function modelKey(m: { provider: string; id: string }): string {
 	return `${m.provider}/${m.id}`;
@@ -35,35 +207,49 @@ function hasVision(m: ModelInfo): boolean {
 	return Array.isArray(m.input) && m.input.includes("image");
 }
 
-function StarGlyph({ filled }: { filled: boolean }) {
-	return (
-		<svg
-			width="14"
-			height="14"
-			viewBox="0 0 24 24"
-			fill={filled ? "currentColor" : "none"}
-			stroke="currentColor"
-			strokeWidth="1.8"
-			strokeLinecap="round"
-			strokeLinejoin="round"
-			aria-hidden="true"
-		>
-			<path d="M12 2.6l2.9 5.9 6.5.9-4.7 4.6 1.1 6.5L12 17.3 6.2 20.5l1.1-6.5L2.6 9.4l6.5-.9z" />
-		</svg>
-	);
+function providerLabel(providerId: string): string {
+	return PROVIDER_LABELS[providerId] || providerId;
+}
+
+function normalizeThinkingSegment(level: ThinkingLevel | undefined): ThinkingSegmentValue | null {
+	if (level === "off" || level === "low" || level === "medium" || level === "high") {
+		return level;
+	}
+	if (level === "minimal") return "low";
+	return null;
+}
+
+function buildFlatItems(all: ModelInfo[], pinnedSet: Set<string>): ModelInfo[] {
+	const pinned: ModelInfo[] = [];
+	const groups = new Map<string, ModelInfo[]>();
+	for (const m of all) {
+		if (pinnedSet.has(modelKey(m))) {
+			pinned.push(m);
+			continue;
+		}
+		const list = groups.get(m.provider);
+		if (list) list.push(m);
+		else groups.set(m.provider, [m]);
+	}
+	const out: ModelInfo[] = [...pinned];
+	for (const list of groups.values()) out.push(...list);
+	return out;
 }
 
 export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactElement {
-	const { models, currentProvider, currentModelId, onSelect, onManageProviders } = props;
+	const {
+		models,
+		currentProvider,
+		currentModelId,
+		onSelect,
+		onManageProviders,
+		thinkingLevel,
+		onSelectThinking,
+	} = props;
 
 	// Pinned models live in the global workbench store (parallel W1-A contract).
-	const pinnedModels = useWorkbenchStore((s) => {
-		const state = s as unknown as { pinnedModels?: string[] };
-		return Array.isArray(state.pinnedModels) ? state.pinnedModels : EMPTY_PINNED_MODELS;
-	});
-	const togglePinnedModel = useWorkbenchStore(
-		(s) => (s as unknown as { togglePinnedModel?: (modelKey: string) => void }).togglePinnedModel,
-	);
+	const pinnedModels = useWorkbenchStore((s) => s.pinnedModels);
+	const togglePinnedModel = useWorkbenchStore((s) => s.togglePinnedModel);
 
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
@@ -85,7 +271,24 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 		);
 	}, [models, availableModels, currentProvider, currentModelId]);
 
-	const triggerName = currentModel?.name || currentModelId || "";
+	const hasSelection = Boolean(currentProvider && currentModelId);
+	const noAvailableModels = availableModels.length === 0;
+
+	const triggerLabel = currentModel
+		? currentModel.name || currentModel.id
+		: hasSelection
+			? "选择模型"
+			: noAvailableModels
+				? "未配置模型"
+				: "选择模型";
+
+	const triggerTitle = currentModel
+		? `${currentModel.name || currentModel.id}（${providerLabel(currentModel.provider)}）`
+		: noAvailableModels
+			? "尚未配置可用模型，点击前往配置"
+			: hasSelection
+				? `当前模型不可用（${currentProvider}/${currentModelId}），点击重新选择`
+				: "选择模型";
 
 	const filteredModels = useMemo(() => {
 		const q = query.trim().toLowerCase();
@@ -95,12 +298,16 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 			return (
 				m.id.toLowerCase().includes(q) ||
 				name.includes(q) ||
-				m.provider.toLowerCase().includes(q)
+				m.provider.toLowerCase().includes(q) ||
+				providerLabel(m.provider).toLowerCase().includes(q)
 			);
 		});
 	}, [availableModels, query]);
 
-	const pinnedSet = useMemo(() => new Set(pinnedModels), [pinnedModels]);
+	const pinnedSet = useMemo(
+		() => new Set(Array.isArray(pinnedModels) ? pinnedModels : []),
+		[pinnedModels],
+	);
 
 	const pinnedList = useMemo(
 		() => filteredModels.filter((m) => pinnedSet.has(modelKey(m))),
@@ -130,24 +337,39 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 		return map;
 	}, [flatItems]);
 
-	// Reset & focus when opened; close on outside click or Esc.
+	const hasThinkingControl = typeof onSelectThinking === "function";
+	const showThinkingBar = Boolean(
+		thinkingLevel !== undefined &&
+			hasThinkingControl &&
+			currentModel?.reasoning === true,
+	);
+	const activeThinking = normalizeThinkingSegment(thinkingLevel);
+	const activeThinkingSegment =
+		THINKING_SEGMENTS.find((seg) => seg.value === activeThinking) ?? THINKING_SEGMENTS[2];
+
+	function handleCycleThinking() {
+		if (typeof onSelectThinking !== "function") return;
+		const currentIdx = THINKING_SEGMENTS.findIndex(
+			(seg) => seg.value === (activeThinking ?? "medium"),
+		);
+		const nextSeg = THINKING_SEGMENTS[(currentIdx + 1) % THINKING_SEGMENTS.length];
+		if (nextSeg) onSelectThinking(nextSeg.value);
+	}
+
+	// Focus search + outside click / Esc listeners while open.
 	useEffect(() => {
 		if (!open) return;
-		setQuery("");
-		const curIdx =
-			currentProvider && currentModelId
-				? flatItems.findIndex((m) => m.provider === currentProvider && m.id === currentModelId)
-				: -1;
-		setActiveIndex(curIdx >= 0 ? curIdx : 0);
 		searchInputRef.current?.focus();
 		const handleDocMouseDown = (ev: MouseEvent) => {
 			if (containerRef.current && !containerRef.current.contains(ev.target as Node)) {
 				setOpen(false);
+				setQuery("");
 			}
 		};
 		const handleDocKeyDown = (ev: KeyboardEvent) => {
 			if (ev.key === "Escape") {
 				setOpen(false);
+				setQuery("");
 				triggerRef.current?.focus();
 			}
 		};
@@ -158,10 +380,6 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 			document.removeEventListener("keydown", handleDocKeyDown);
 		};
 	}, [open]);
-
-	useEffect(() => {
-		setActiveIndex(0);
-	}, [query]);
 
 	useEffect(() => {
 		setActiveIndex((idx) => {
@@ -181,16 +399,56 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 		}
 	}, [open, activeIndex]);
 
-	function chooseModel(m: ModelInfo) {
-		onSelect(m.provider, m.id);
+	function handleTriggerClick() {
+		if (open) {
+			setOpen(false);
+			setQuery("");
+			return;
+		}
+		// Compute the exact flat order for an empty query so the highlight
+		// lands on the model that is actually selected — never a stale row.
+		const baseItems = buildFlatItems(availableModels, pinnedSet);
+		const selectedIdx =
+			currentProvider && currentModelId
+				? baseItems.findIndex(
+						(m) => m.provider === currentProvider && m.id === currentModelId,
+					)
+				: -1;
+		setQuery("");
+		setActiveIndex(selectedIdx >= 0 ? selectedIdx : 0);
+		setOpen(true);
+	}
+
+	function handleQueryChange(value: string) {
+		setQuery(value);
+		setActiveIndex(0);
+	}
+
+	function closePopover(restoreFocus: boolean) {
 		setOpen(false);
 		setQuery("");
-		triggerRef.current?.focus();
+		if (restoreFocus) triggerRef.current?.focus();
+	}
+
+	function chooseModel(m: ModelInfo) {
+		onSelect(m.provider, m.id);
+		closePopover(true);
 	}
 
 	function handleTogglePin(key: string) {
-		if (typeof togglePinnedModel === "function") {
-			togglePinnedModel(key);
+		if (typeof togglePinnedModel !== "function") return;
+		const activeModel = flatItems[activeIndex];
+		togglePinnedModel(key);
+		// Keep the keyboard cursor on the same model after the list reorders.
+		if (activeModel) {
+			const nextPinnedSet = new Set(pinnedSet);
+			if (nextPinnedSet.has(key)) nextPinnedSet.delete(key);
+			else nextPinnedSet.add(key);
+			const nextItems = buildFlatItems(filteredModels, nextPinnedSet);
+			const nextIdx = nextItems.findIndex(
+				(m) => modelKey(m) === modelKey(activeModel),
+			);
+			if (nextIdx >= 0) setActiveIndex(nextIdx);
 		}
 	}
 
@@ -203,14 +461,26 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 			ev.preventDefault();
 			if (flatItems.length === 0) return;
 			setActiveIndex((idx) => (idx - 1 + flatItems.length) % flatItems.length);
-		} else if (ev.key === "Enter") {
+		} else if (ev.key === "Home") {
+			if (flatItems.length === 0) return;
 			ev.preventDefault();
-			const target = flatItems[activeIndex];
-			if (target) chooseModel(target);
+			setActiveIndex(0);
+		} else if (ev.key === "End") {
+			if (flatItems.length === 0) return;
+			ev.preventDefault();
+			setActiveIndex(flatItems.length - 1);
+		} else if (ev.key === "Enter") {
+			const target = ev.target as HTMLElement | null;
+			if (target && target !== searchInputRef.current && target.closest("button")) {
+				// Let focused child buttons (thinking segment, star, manage) activate.
+				return;
+			}
+			ev.preventDefault();
+			const chosen = flatItems[activeIndex];
+			if (chosen) chooseModel(chosen);
 		} else if (ev.key === "Escape") {
 			ev.preventDefault();
-			setOpen(false);
-			triggerRef.current?.focus();
+			closePopover(true);
 		}
 	}
 
@@ -221,12 +491,15 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 		const isSelected = currentProvider === m.provider && currentModelId === m.id;
 		const isActive = idx >= 0 && idx === activeIndex;
 		const contextLabel = formatContextTokens(m.contextWindow);
+		const displayName = m.name || m.id;
 		return (
 			<div
 				key={key}
+				id={`model-option-${idx}`}
 				data-model-index={idx}
+				data-active={isActive ? "true" : undefined}
 				role="option"
-				aria-selected={isActive}
+				aria-selected={isSelected}
 				className={`model-popover-item${isActive ? " active" : ""}${
 					isSelected ? " is-selected" : ""
 				}`}
@@ -239,128 +512,126 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 					type="button"
 					className={`model-popover-star${pinned ? " is-starred" : ""}`}
 					aria-pressed={pinned}
-					aria-label={pinned ? `取消置顶 ${m.name || m.id}` : `置顶 ${m.name || m.id}`}
-					title={pinned ? "取消置顶" : "置顶模型"}
+					aria-label={pinned ? `取消置顶 ${displayName}` : `置顶 ${displayName}`}
+					title={pinned ? "取消置顶" : "置顶到模型选择器"}
 					onClick={(ev) => {
 						ev.stopPropagation();
 						handleTogglePin(key);
 					}}
 				>
-					<StarGlyph filled={pinned} />
+					<Star
+						size={14}
+						strokeWidth={1.65}
+						fill={pinned ? "currentColor" : "none"}
+						aria-hidden="true"
+					/>
 				</button>
 				<span className="model-popover-item-main">
-					<span className="model-popover-item-name">{m.name || m.id}</span>
+					<span className="model-popover-item-name">{displayName}</span>
 					<span className="model-popover-item-provider">
-						{m.provider} · {m.id}
+						{providerLabel(m.provider)} · {m.id}
 					</span>
 				</span>
 				<span className="model-popover-item-badges">
-					{m.reasoning && <span className="model-cap-badge is-reasoning">推理</span>}
-					{hasVision(m) && <span className="model-cap-badge is-vision">视觉</span>}
-					{contextLabel && <span className="model-cap-badge is-context">{contextLabel}</span>}
+					{m.reasoning && (
+						<span className="model-cap-badge is-reasoning" title="支持深度推理">
+							<Sparkles size={10} strokeWidth={1.65} aria-hidden="true" />
+							推理
+						</span>
+					)}
+					{hasVision(m) && (
+						<span className="model-cap-badge is-vision" title="支持图片视觉">
+							<Eye size={10} strokeWidth={1.65} aria-hidden="true" />
+							视觉
+						</span>
+					)}
+					{contextLabel && (
+						<span className="model-cap-badge is-context" title="上下文窗口">
+							{contextLabel}
+						</span>
+					)}
 				</span>
 				{isSelected && (
 					<span
-						style={{
-							display: "inline-flex",
-							alignItems: "center",
-							color: "var(--accent)",
-							flexShrink: 0,
-						}}
-						aria-label="当前模型"
-						title="当前模型"
+						className="model-popover-check"
+						aria-label="当前生效模型"
+						title="当前生效模型"
 					>
-						<svg
-							width="14"
-							height="14"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							strokeWidth="2.2"
-							strokeLinecap="round"
-							strokeLinejoin="round"
-							aria-hidden="true"
-						>
-							<path d="M20 6L9 17l-5-5" />
-						</svg>
+						<Check size={13} strokeWidth={2.2} aria-hidden="true" />
 					</span>
 				)}
 			</div>
 		);
 	}
 
-	const noAvailableModels = availableModels.length === 0;
-
 	return (
-		<div
-			ref={containerRef}
-			style={{ position: "relative", display: "inline-flex", minWidth: 0 }}
-		>
-			<button
-				ref={triggerRef}
-				type="button"
-				className="model-trigger-btn"
-				aria-haspopup="listbox"
-				aria-expanded={open}
-				title={
-					noAvailableModels
-						? "尚未配置可用模型，点击前往配置"
-						: `${currentModel?.name || triggerName || "选择模型"}${
-								currentProvider ? `（${currentProvider}）` : ""
-							}`
-				}
-				onClick={() => setOpen((v) => !v)}
-			>
-				{noAvailableModels ? (
-					<>
-						<span
-							aria-hidden="true"
-							style={{
-								width: "7px",
-								height: "7px",
-								borderRadius: "50%",
-								background: "var(--amber)",
-								flexShrink: 0,
-							}}
-						/>
-						<span className="model-trigger-name" style={{ color: "var(--amber)" }}>
-							未配置模型
-						</span>
-					</>
-				) : (
-					<>
-						<span
-							aria-hidden="true"
-							style={{
-								width: "7px",
-								height: "7px",
-								borderRadius: "50%",
-								background: "var(--green)",
-								boxShadow: "0 0 0 3px rgba(var(--green-rgb), 0.14)",
-								flexShrink: 0,
-							}}
-						/>
-						<span className="model-trigger-name">
-							{currentModel?.name || triggerName || "选择模型"}
-						</span>
-					</>
-				)}
-				<svg
-					className="model-trigger-caret"
-					width="14"
-					height="14"
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					strokeWidth="1.8"
-					strokeLinecap="round"
-					strokeLinejoin="round"
-					aria-hidden="true"
+		<div ref={containerRef} className="model-picker-root">
+			<style>{POPOVER_STYLES}</style>
+			<div className="model-picker-trigger-group">
+				<button
+					ref={triggerRef}
+					type="button"
+					className="model-trigger-btn"
+					aria-haspopup="listbox"
+					aria-expanded={open}
+					title={triggerTitle}
+					onClick={handleTriggerClick}
 				>
-					<path d="M8 9l4-4 4 4" />
-					<path d="M8 15l4 4 4-4" />
-				</svg>
-			</button>
+					<span
+						aria-hidden="true"
+						style={{
+							width: "7px",
+							height: "7px",
+							borderRadius: "50%",
+							background: currentModel ? "var(--green)" : "var(--amber)",
+							boxShadow: currentModel
+								? "0 0 0 3px rgba(var(--green-rgb), 0.14)"
+								: "0 0 0 3px rgba(var(--amber-rgb), 0.14)",
+							flexShrink: 0,
+						}}
+					/>
+					<span
+						className="model-trigger-name"
+						style={currentModel ? undefined : { color: "var(--amber)" }}
+					>
+						{triggerLabel}
+					</span>
+					{currentModel && (
+						<span className="model-trigger-provider">
+							{providerLabel(currentModel.provider)}
+						</span>
+					)}
+					<ChevronsUpDown
+						className="model-trigger-caret"
+						size={13}
+						strokeWidth={1.65}
+						aria-hidden="true"
+					/>
+				</button>
+
+				{hasThinkingControl && currentModel?.reasoning === true && (
+					<button
+						type="button"
+						className="model-effort-inline"
+						data-thinking-level={activeThinking ?? "medium"}
+						title="点击切换推理强度"
+						aria-label={`推理强度：${activeThinkingSegment.label}，点击切换`}
+						onClick={handleCycleThinking}
+					>
+						<Brain size={12} strokeWidth={1.65} aria-hidden="true" />
+						<span>思考: {activeThinkingSegment.label}</span>
+					</button>
+				)}
+				{hasThinkingControl && currentModel && currentModel.reasoning !== true && (
+					<span
+						className="model-effort-inline is-disabled"
+						title="当前模型不支持扩展思考强度调节"
+						aria-label="当前模型不支持扩展思考强度调节"
+					>
+						无推理档位
+					</span>
+				)}
+			</div>
 
 			{open && (
 				<div
@@ -370,27 +641,18 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 					onKeyDown={handlePopoverKeyDown}
 				>
 					<div className="model-popover-search">
-						<svg
+						<Search
 							className="model-popover-search-icon"
-							width="14"
-							height="14"
-							viewBox="0 0 24 24"
-							fill="none"
-							stroke="currentColor"
-							strokeWidth="1.8"
-							strokeLinecap="round"
-							strokeLinejoin="round"
+							size={14}
+							strokeWidth={1.65}
 							aria-hidden="true"
-						>
-							<circle cx="11" cy="11" r="7" />
-							<path d="M21 21l-4.35-4.35" />
-						</svg>
+						/>
 						<input
 							ref={searchInputRef}
 							type="search"
 							className="model-popover-input"
 							value={query}
-							onChange={(ev) => setQuery(ev.target.value)}
+							onChange={(ev) => handleQueryChange(ev.target.value)}
 							placeholder="搜索模型名 / ID / 供应商..."
 							aria-label="搜索模型"
 							autoComplete="off"
@@ -398,7 +660,43 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 						/>
 					</div>
 
-					<div className="model-popover-list" ref={listRef}>
+					{showThinkingBar && (
+						<div
+							className="model-popover-thinking"
+							role="group"
+							aria-label="思考强度"
+						>
+							<span className="model-popover-thinking-label">
+								<Brain size={13} strokeWidth={1.65} aria-hidden="true" />
+								<span>思考强度</span>
+							</span>
+							<div className="model-popover-thinking-seg">
+								{THINKING_SEGMENTS.map((seg) => {
+									const active = activeThinking === seg.value;
+									return (
+										<button
+											key={seg.value}
+											type="button"
+											className={`model-popover-thinking-btn${
+												active ? " is-active" : ""
+											}`}
+											aria-pressed={active}
+											title={seg.hint}
+											onClick={() => onSelectThinking?.(seg.value)}
+										>
+											{seg.label}
+										</button>
+									);
+								})}
+							</div>
+						</div>
+					)}
+
+					<div
+						className="model-popover-list"
+						ref={listRef}
+						style={{ scrollPaddingBlock: "12px", paddingBottom: "12px" }}
+					>
 						{flatItems.length === 0 ? (
 							<div className="model-popover-empty">
 								{noAvailableModels
@@ -419,7 +717,7 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 								{providerGroups.map((group) => (
 									<div key={group.provider} className="model-popover-group">
 										<div className="model-popover-group-label">
-											<span>{group.provider}</span>
+											<span>{providerLabel(group.provider)}</span>
 											<span>{group.models.length}</span>
 										</div>
 										{group.models.map(renderModelItem)}
@@ -435,12 +733,13 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 							type="button"
 							className="model-popover-manage"
 							onClick={() => {
-								setOpen(false);
-								setQuery("");
+								closePopover(false);
 								onManageProviders();
 							}}
 						>
-							⚙ 管理模型与供应商 →
+							<Settings2 size={12} strokeWidth={1.65} aria-hidden="true" />
+							<span>管理提供商与密钥</span>
+							<ArrowRight size={12} strokeWidth={1.65} aria-hidden="true" />
 						</button>
 					</div>
 				</div>

@@ -1,6 +1,37 @@
 import { useState } from "react";
+import {
+	ArrowUp,
+	Brain,
+	ChevronDown,
+	ChevronRight,
+	Clock,
+	Eye,
+	FileCode,
+	FileText,
+	Folder,
+	FolderOpen,
+	FolderTree,
+	Lock,
+	Plug,
+	RotateCcw,
+	Save,
+	Search,
+	ShieldCheck,
+	Square,
+	Users,
+	WandSparkles,
+	Workflow,
+	X,
+	Zap,
+} from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
+
+const ICON_BTN_STYLE = {
+	display: "inline-flex",
+	alignItems: "center",
+	gap: "5px",
+} as const;
 
 export function RightWorkspacePanel() {
 	const workspaces = useWorkbenchStore((s) => s.workspaces);
@@ -83,14 +114,28 @@ export function RightWorkspacePanel() {
 		<>
 			<div className="universal-card rw-workspace-card">
 				<div className="rw-header">
-					<div className="rw-title" title={activeWorkspace?.root_dir}>
-						{activeWorkspace?.name || "工作区"}
+					<div
+						className="rw-title"
+						title={activeWorkspace?.root_dir}
+						style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 }}
+					>
+						<FolderOpen
+							size={14}
+							strokeWidth={1.65}
+							aria-hidden="true"
+							style={{ color: "var(--accent)", flexShrink: 0 }}
+						/>
+						<span className="truncate" style={{ minWidth: 0 }}>
+							{activeWorkspace?.name || "工作区"}
+						</span>
 					</div>
 					<button
 						type="button"
 						className="btn-xs"
+						style={ICON_BTN_STYLE}
 						onClick={() => openPreview("editor")}
 					>
+						<FileCode size={12} strokeWidth={1.65} aria-hidden="true" />
 						编辑器
 					</button>
 				</div>
@@ -105,16 +150,30 @@ export function RightWorkspacePanel() {
 						type="button"
 						id="rwTabFiles"
 						className={`rw-tab-btn${rightWorkspaceTab === "files" ? " active" : ""}`}
+						style={{
+							display: "inline-flex",
+							alignItems: "center",
+							justifyContent: "center",
+							gap: "5px",
+						}}
 						onClick={() => setRightWorkspaceTab("files")}
 					>
+						<FolderOpen size={12} strokeWidth={1.65} aria-hidden="true" />
 						文件 ({files.length})
 					</button>
 					<button
 						type="button"
 						id="rwTabCheckpoints"
 						className={`rw-tab-btn${rightWorkspaceTab === "checkpoints" ? " active" : ""}`}
+						style={{
+							display: "inline-flex",
+							alignItems: "center",
+							justifyContent: "center",
+							gap: "5px",
+						}}
 						onClick={() => setRightWorkspaceTab("checkpoints")}
 					>
+						<RotateCcw size={12} strokeWidth={1.65} aria-hidden="true" />
 						检查点 ({checkpoints.length})
 					</button>
 				</div>
@@ -122,43 +181,80 @@ export function RightWorkspacePanel() {
 				<div className="rw-content">
 					{rightWorkspaceTab === "files" ? (
 						<>
-							<input
-								type="search"
-								className="input-control"
-								value={fileQuery}
-								onChange={(e) => setFileQuery(e.target.value)}
-								placeholder="搜索工作区文件..."
-								aria-label="搜索工作区文件"
-								style={{ height: "28px", padding: "0 8px", fontSize: "11.5px" }}
-							/>
+							<div style={{ position: "relative" }}>
+								<Search
+									size={12}
+									strokeWidth={1.65}
+									aria-hidden="true"
+									style={{
+										position: "absolute",
+										left: "9px",
+										top: "50%",
+										transform: "translateY(-50%)",
+										color: "var(--text-muted)",
+										pointerEvents: "none",
+									}}
+								/>
+								<input
+									type="search"
+									className="input-control"
+									value={fileQuery}
+									onChange={(e) => setFileQuery(e.target.value)}
+									placeholder="搜索工作区文件..."
+									aria-label="搜索工作区文件"
+									style={{
+										width: "100%",
+										height: "28px",
+										padding: "0 8px 0 26px",
+										fontSize: "11.5px",
+									}}
+								/>
+							</div>
 
 							{workspaceDirPath && (
 								<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
 									<span
 										className="mono-sm truncate"
-										style={{ flex: 1, minWidth: 0, color: "var(--text-muted)" }}
+										style={{
+											display: "inline-flex",
+											alignItems: "center",
+											gap: "5px",
+											flex: 1,
+											minWidth: 0,
+											color: "var(--text-muted)",
+										}}
 										title={`/${workspaceDirPath}`}
 									>
-										/{workspaceDirPath}
+										<FolderOpen
+											size={12}
+											strokeWidth={1.65}
+											aria-hidden="true"
+											style={{ flexShrink: 0 }}
+										/>
+										<span className="truncate" style={{ minWidth: 0 }}>
+											/{workspaceDirPath}
+										</span>
 									</span>
 									<button
 										type="button"
 										className="btn-xs"
+										style={ICON_BTN_STYLE}
 										onClick={() => {
 											const parts = workspaceDirPath.split("/").filter(Boolean);
 											parts.pop();
 											refreshWorkspaceFiles(parts.join("/"));
 										}}
 									>
-										↑ 上级
+										<ArrowUp size={11} strokeWidth={1.65} aria-hidden="true" />
+										上级
 									</button>
 								</div>
 							)}
 
 							{files.length === 0 ? (
-								<span className="mono-sm">当前目录暂无文件。</span>
+								<span className="mono-sm">当前目录暂无文件</span>
 							) : visibleFiles.length === 0 ? (
-								<span className="mono-sm">无匹配文件。</span>
+								<span className="mono-sm">无匹配文件</span>
 							) : (
 								visibleFiles.map((item) => (
 									<div
@@ -168,31 +264,60 @@ export function RightWorkspacePanel() {
 											justifyContent: "space-between",
 											alignItems: "center",
 											gap: "6px",
-											padding: "4px 2px",
+											padding: "5px 2px",
 											borderBottom: "1px solid var(--border)",
 										}}
 									>
 										<span
 											className="mono-sm truncate"
-											style={{ flex: 1, minWidth: 0, color: "var(--text)" }}
+											style={{
+												display: "inline-flex",
+												alignItems: "center",
+												gap: "6px",
+												flex: 1,
+												minWidth: 0,
+												color: "var(--text)",
+											}}
 											title={item.path}
 										>
-											{item.kind === "dir" ? `▸ ${item.name}/` : item.name}
+											{item.kind === "dir" ? (
+												<Folder
+													size={13}
+													strokeWidth={1.65}
+													aria-hidden="true"
+													style={{ color: "var(--accent)", flexShrink: 0 }}
+												/>
+											) : (
+												<FileText
+													size={13}
+													strokeWidth={1.65}
+													aria-hidden="true"
+													style={{ color: "var(--text-muted)", flexShrink: 0 }}
+												/>
+											)}
+											<span className="truncate" style={{ minWidth: 0 }}>
+												{item.name}
+												{item.kind === "dir" ? "/" : ""}
+											</span>
 										</span>
 										{item.kind === "dir" ? (
 											<button
 												type="button"
 												className="btn-xs"
+												style={ICON_BTN_STYLE}
 												onClick={() => refreshWorkspaceFiles(item.path)}
 											>
+												<ChevronRight size={11} strokeWidth={1.65} aria-hidden="true" />
 												进入
 											</button>
 										) : (
 											<button
 												type="button"
 												className="btn-xs"
+												style={ICON_BTN_STYLE}
 												onClick={() => handleOpenFileInEditor(item.path)}
 											>
+												<Eye size={11} strokeWidth={1.65} aria-hidden="true" />
 												预览
 											</button>
 										)}
@@ -213,32 +338,55 @@ export function RightWorkspacePanel() {
 									}}
 								>
 									<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
-										<span className="ui-pill is-ok">目标源码 · 只读</span>
+										<span
+											className="ui-pill is-ok"
+											style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+										>
+											<Lock size={10} strokeWidth={1.65} aria-hidden="true" />
+											目标源码 · 只读
+										</span>
 										{targetSourceDirPath && (
 											<button
 												type="button"
 												className="btn-xs"
+												style={ICON_BTN_STYLE}
 												onClick={() => {
 													const parts = targetSourceDirPath.split("/").filter(Boolean);
 													parts.pop();
 													refreshTargetSourceFiles(parts.join("/"));
 												}}
 											>
+												<ArrowUp size={11} strokeWidth={1.65} aria-hidden="true" />
 												返回上级
 											</button>
 										)}
 									</div>
 									<div
 										className="mono-sm truncate"
-										style={{ color: "var(--text-muted)" }}
+										style={{
+											display: "inline-flex",
+											alignItems: "center",
+											gap: "5px",
+											minWidth: 0,
+											color: "var(--text-muted)",
+										}}
 										title={`${activeWorkspace.target_source_dir}${targetSourceDirPath ? `\\${targetSourceDirPath}` : ""}`}
 									>
-										{activeWorkspace.target_source_dir}{targetSourceDirPath ? `\\${targetSourceDirPath}` : ""}
+										<FolderTree
+											size={12}
+											strokeWidth={1.65}
+											aria-hidden="true"
+											style={{ flexShrink: 0 }}
+										/>
+										<span className="truncate" style={{ minWidth: 0 }}>
+											{activeWorkspace.target_source_dir}
+											{targetSourceDirPath ? `\\${targetSourceDirPath}` : ""}
+										</span>
 									</div>
 									{targetSourceFiles.length === 0 ? (
-										<span className="mono-sm">当前目录为空。</span>
+										<span className="mono-sm">当前目录为空</span>
 									) : visibleTargetSourceFiles.length === 0 ? (
-										<span className="mono-sm">无匹配文件。</span>
+										<span className="mono-sm">无匹配文件</span>
 									) : (
 										visibleTargetSourceFiles.map((item) => (
 											<div
@@ -248,29 +396,57 @@ export function RightWorkspacePanel() {
 													justifyContent: "space-between",
 													alignItems: "center",
 													gap: "6px",
-													padding: "4px 2px",
+													padding: "5px 2px",
 													borderBottom: "1px solid var(--border)",
 												}}
 											>
 												<span
 													className="mono-sm truncate"
-													style={{ flex: 1, minWidth: 0, color: "var(--text)" }}
+													style={{
+														display: "inline-flex",
+														alignItems: "center",
+														gap: "6px",
+														flex: 1,
+														minWidth: 0,
+														color: "var(--text)",
+													}}
 													title={item.path}
 												>
-													{item.kind === "dir" ? `▸ ${item.name}/` : item.name}
+													{item.kind === "dir" ? (
+														<Folder
+															size={13}
+															strokeWidth={1.65}
+															aria-hidden="true"
+															style={{ color: "var(--accent)", flexShrink: 0 }}
+														/>
+													) : (
+														<FileCode
+															size={13}
+															strokeWidth={1.65}
+															aria-hidden="true"
+															style={{ color: "var(--text-muted)", flexShrink: 0 }}
+														/>
+													)}
+													<span className="truncate" style={{ minWidth: 0 }}>
+														{item.name}
+														{item.kind === "dir" ? "/" : ""}
+													</span>
 												</span>
 												{item.kind === "dir" ? (
 													<button
 														type="button"
 														className="btn-xs"
+														style={ICON_BTN_STYLE}
 														onClick={() => refreshTargetSourceFiles(item.path)}
 													>
+														<ChevronRight size={11} strokeWidth={1.65} aria-hidden="true" />
 														进入
 													</button>
 												) : (
 													<button
 														type="button"
 														className="btn-xs"
+														style={ICON_BTN_STYLE}
 														onClick={async () => {
 															if (!activeWsId) return;
 															try {
@@ -282,6 +458,7 @@ export function RightWorkspacePanel() {
 															}
 														}}
 													>
+														<Eye size={11} strokeWidth={1.65} aria-hidden="true" />
 														查看
 													</button>
 												)}
@@ -292,9 +469,20 @@ export function RightWorkspacePanel() {
 							)}
 						</>
 					) : checkpoints.length === 0 ? (
-						<span className="mono-sm">
-							写入或修改文件前会自动保存原子快照 (Hanako CheckpointStore)。
-						</span>
+						<div
+							style={{
+								display: "flex",
+								alignItems: "center",
+								gap: "8px",
+								padding: "8px 2px",
+								color: "var(--text-muted)",
+							}}
+						>
+							<Clock size={14} strokeWidth={1.65} aria-hidden="true" style={{ flexShrink: 0 }} />
+							<span className="mono-sm">
+								文件写入或修改前会自动保存原子快照。
+							</span>
+						</div>
 					) : (
 						checkpoints.slice(0, 20).map((chk) => (
 							<div
@@ -308,23 +496,33 @@ export function RightWorkspacePanel() {
 									borderBottom: "1px solid var(--border)",
 								}}
 							>
-								<div style={{ minWidth: 0, flex: 1 }}>
-									<div
-										className="mono-sm truncate"
-										style={{ color: "var(--text)" }}
-										title={chk.file_path}
-									>
-										{chk.file_path}
-									</div>
-									<div className="mono-sm">
-										{chk.tool_name} | {chk.size_bytes}B
+								<div style={{ display: "flex", alignItems: "center", gap: "6px", minWidth: 0, flex: 1 }}>
+									<Clock
+										size={13}
+										strokeWidth={1.65}
+										aria-hidden="true"
+										style={{ color: "var(--text-muted)", flexShrink: 0 }}
+									/>
+									<div style={{ minWidth: 0, flex: 1 }}>
+										<div
+											className="mono-sm truncate"
+											style={{ color: "var(--text)" }}
+											title={chk.file_path}
+										>
+											{chk.file_path}
+										</div>
+										<div className="mono-sm">
+											{chk.tool_name} | {chk.size_bytes}B
+										</div>
 									</div>
 								</div>
 								<button
 									type="button"
 									className="btn-xs"
+									style={ICON_BTN_STYLE}
 									onClick={() => handleRollback(chk.id)}
 								>
+									<RotateCcw size={11} strokeWidth={1.65} aria-hidden="true" />
 									回滚
 								</button>
 							</div>
@@ -340,8 +538,17 @@ export function RightWorkspacePanel() {
 						aria-expanded={memoryDrawerOpen}
 						onClick={() => setMemoryDrawerOpen(!memoryDrawerOpen)}
 					>
-						<span>持久化记忆 ({memoryItems.length})</span>
-						<span>{memoryDrawerOpen ? "▾" : "▸"}</span>
+						<span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+							<Brain size={13} strokeWidth={1.65} aria-hidden="true" />
+							持久化记忆 ({memoryItems.length})
+						</span>
+						<span style={{ display: "inline-flex", alignItems: "center" }} aria-hidden="true">
+							{memoryDrawerOpen ? (
+								<ChevronDown size={13} strokeWidth={1.65} />
+							) : (
+								<ChevronRight size={13} strokeWidth={1.65} />
+							)}
+						</span>
 					</button>
 
 					{memoryDrawerOpen && (
@@ -392,9 +599,16 @@ export function RightWorkspacePanel() {
 									type="submit"
 									id="btnAddMemory"
 									className="btn-primary"
-									style={{ height: "28px", padding: "0 10px", fontSize: "11.5px" }}
+									style={{
+										...ICON_BTN_STYLE,
+										justifyContent: "center",
+										height: "28px",
+										padding: "0 10px",
+										fontSize: "11.5px",
+									}}
 									disabled={!memContent.trim()}
 								>
+									<Save size={12} strokeWidth={1.65} aria-hidden="true" />
 									保存记忆
 								</button>
 							</form>
@@ -420,12 +634,13 @@ export function RightWorkspacePanel() {
 											type="button"
 											className="btn-xs"
 											aria-label="删除记忆"
+											title="删除记忆"
 											onClick={async () => {
 												await api.deleteMemory(m.id);
 												setMemoryItems((prev) => prev.filter((item) => item.id !== m.id));
 											}}
 										>
-											×
+											<X size={12} strokeWidth={1.65} aria-hidden="true" />
 										</button>
 									</div>
 									<div className="mono-sm" style={{ color: "var(--text)" }}>
@@ -446,13 +661,16 @@ export function RightWorkspacePanel() {
 					aria-expanded={showWorkflowsBody}
 					onClick={() => setWfExpanded((v) => !v)}
 				>
-					<span>工作流记录</span>
+					<span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+						<Workflow size={13} strokeWidth={1.65} aria-hidden="true" />
+						工作流记录
+					</span>
 					<span className="ui-pill">{workflows.length}</span>
 				</button>
 				{showWorkflowsBody && (
 					<div className="rw-fold-body">
 						{workflows.length === 0 ? (
-							<span className="mono-sm">通过 run_workflow 执行的编排记录将显示在此处。</span>
+							<span className="mono-sm">编排记录将显示在此处。</span>
 						) : (
 							workflows.slice(0, 5).map((wf) => (
 								<div key={wf.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
@@ -464,7 +682,7 @@ export function RightWorkspacePanel() {
 										<button
 											type="button"
 											className="btn-danger"
-											style={{ height: "24px", padding: "0 8px", fontSize: "11px" }}
+											style={{ ...ICON_BTN_STYLE, height: "24px", padding: "0 8px", fontSize: "11px" }}
 											onClick={async () => {
 												await api.abortWorkflow(wf.id);
 												if (activeWsId) {
@@ -473,6 +691,7 @@ export function RightWorkspacePanel() {
 												}
 											}}
 										>
+											<Square size={10} strokeWidth={1.65} aria-hidden="true" />
 											中断
 										</button>
 									)}
@@ -491,13 +710,16 @@ export function RightWorkspacePanel() {
 					aria-expanded={showSubagentsBody}
 					onClick={() => setSubExpanded((v) => !v)}
 				>
-					<span>子代理与异步任务</span>
+					<span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+						<Users size={13} strokeWidth={1.65} aria-hidden="true" />
+						子代理与异步任务
+					</span>
 					<span className="ui-pill">{subagents.length} / {deferredTasks.length}</span>
 				</button>
 				{showSubagentsBody && (
 					<div className="rw-fold-body">
 						{subagents.length === 0 && deferredTasks.length === 0 ? (
-							<span className="mono-sm">同步或异步子代理委派任务将显示在此处。</span>
+							<span className="mono-sm">同步或异步子代理任务将显示在此处。</span>
 						) : (
 							subagents.slice(0, 5).map((run) => (
 								<div key={run.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
@@ -509,7 +731,7 @@ export function RightWorkspacePanel() {
 										<button
 											type="button"
 											className="btn-danger"
-											style={{ height: "24px", padding: "0 8px", fontSize: "11px" }}
+											style={{ ...ICON_BTN_STYLE, height: "24px", padding: "0 8px", fontSize: "11px" }}
 											onClick={async () => {
 												await api.abortSubagent(run.id);
 												if (activeSessionId) {
@@ -518,6 +740,7 @@ export function RightWorkspacePanel() {
 												}
 											}}
 										>
+											<Square size={10} strokeWidth={1.65} aria-hidden="true" />
 											中断
 										</button>
 									)}
@@ -529,9 +752,36 @@ export function RightWorkspacePanel() {
 			</div>
 
 			<div className="universal-card" style={{ padding: "8px 12px" }}>
-				<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
-					<span className="mono-sm truncate" style={{ flex: 1, minWidth: 0 }}>技能：{skills.length} | MCP：{connectedMcp}/{mcpServers.length}</span>
-					<span className={`ui-pill ${activeWorkspace?.approval_mode === "auto" ? "is-warn" : "is-accent"}`}>
+				<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+					<span
+						className="mono-sm truncate"
+						style={{
+							display: "inline-flex",
+							alignItems: "center",
+							gap: "10px",
+							flex: 1,
+							minWidth: 0,
+							color: "var(--text-muted)",
+						}}
+					>
+						<span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+							<WandSparkles size={11} strokeWidth={1.65} aria-hidden="true" />
+							技能 {skills.length}
+						</span>
+						<span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+							<Plug size={11} strokeWidth={1.65} aria-hidden="true" />
+							MCP {connectedMcp}/{mcpServers.length}
+						</span>
+					</span>
+					<span
+						className={`ui-pill ${activeWorkspace?.approval_mode === "auto" ? "is-warn" : "is-accent"}`}
+						style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+					>
+						{activeWorkspace?.approval_mode === "auto" ? (
+							<Zap size={10} strokeWidth={1.65} aria-hidden="true" />
+						) : (
+							<ShieldCheck size={10} strokeWidth={1.65} aria-hidden="true" />
+						)}
 						{activeWorkspace?.approval_mode === "auto" ? "自动放行" : "受控审批"}
 					</span>
 				</div>

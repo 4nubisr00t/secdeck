@@ -9,6 +9,17 @@ import {
 	type ClipboardEvent,
 	type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import {
+	AtSign,
+	ChevronDown,
+	ChevronRight,
+	Command,
+	ImagePlus,
+	Send,
+	Square,
+	X,
+	Zap,
+} from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { PromptImageAttachment, RoleProfileDef, ThinkingLevel } from "../../types";
 import { ModelPickerPopover } from "./ModelPickerPopover";
@@ -37,14 +48,6 @@ interface SlashCommandItem {
 
 const DRAFT_STORAGE_PREFIX = "workbench.draft.";
 const MAX_IMAGE_ATTACHMENTS = 4;
-
-const THINKING_OPTIONS: Array<{ value: ThinkingLevel; label: string }> = [
-	{ value: "off", label: "思考：关" },
-	{ value: "minimal", label: "思考：极简" },
-	{ value: "low", label: "思考：低" },
-	{ value: "medium", label: "思考：中" },
-	{ value: "high", label: "思考：高" },
-];
 
 const FALLBACK_ROLE_PROFILE: RoleProfileDef = {
 	id: "general",
@@ -566,8 +569,18 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							<span className="badge warn">协同中</span>
 							<span>{subagentSummary}</span>
 						</span>
-						<span className="mono-sm" style={{ flexShrink: 0, opacity: 0.75 }}>
-							查看详情 ▸
+						<span
+							className="mono-sm"
+							style={{
+								display: "inline-flex",
+								alignItems: "center",
+								gap: 2,
+								flexShrink: 0,
+								opacity: 0.75,
+							}}
+						>
+							查看详情
+							<ChevronRight size={12} strokeWidth={1.9} aria-hidden="true" />
 						</span>
 					</div>
 				</div>
@@ -591,7 +604,21 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 									: currentTodo.content
 								: "全部步骤已完成"}
 						</span>
-						<span className="mono-sm">{todoExpanded ? "收起" : "详情"}</span>
+						<span
+							className="mono-sm"
+							style={{ display: "inline-flex", alignItems: "center", gap: 2, flexShrink: 0 }}
+						>
+							{todoExpanded ? "收起" : "详情"}
+							<ChevronDown
+								size={12}
+								strokeWidth={1.9}
+								aria-hidden="true"
+								style={{
+									transform: todoExpanded ? "rotate(180deg)" : "none",
+									transition: "transform 120ms ease",
+								}}
+							/>
+						</span>
 					</button>
 					{todoExpanded && (
 						<div className="todo-status-list">
@@ -643,7 +670,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 									aria-label="移除图片"
 									onClick={() => setImages((prev) => prev.filter((_, i) => i !== idx))}
 								>
-									×
+									<X size={11} strokeWidth={2.1} aria-hidden="true" />
 								</button>
 							</div>
 						))}
@@ -651,6 +678,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							<div className="composer-chip" title="草稿内容已载入输入框，可一键清除">
 								<span>{draftChip}</span>
 								<button type="button" className="btn-xs" onClick={clearDraft}>
+									<X size={11} strokeWidth={2.1} aria-hidden="true" />
 									清除
 								</button>
 							</div>
@@ -678,7 +706,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 									}}
 								>
 									<span className="autocomplete-item-icon" aria-hidden="true">
-										/
+										<Command size={12} strokeWidth={1.9} />
 									</span>
 									<span className="autocomplete-item-title">{cmd.label}</span>
 									<span className="autocomplete-item-desc">{cmd.desc}</span>
@@ -708,7 +736,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 									}}
 								>
 									<span className="autocomplete-item-icon" aria-hidden="true">
-										@
+										<AtSign size={12} strokeWidth={1.9} />
 									</span>
 									<span className="autocomplete-item-title">{f.path}</span>
 									<span className="autocomplete-item-desc">{f.size} B</span>
@@ -739,12 +767,14 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							currentModelId={currentModel?.id ?? null}
 							onSelect={onSelectModel}
 							onManageProviders={() => openSettings("providers")}
+							thinkingLevel={thinkingLevel}
+							onSelectThinking={onSelectThinking}
 						/>
 
 						<select
 							id="roleProfileSelect"
 							className="role-pill"
-							style={{ maxWidth: 150 }}
+							style={{ maxWidth: 132, minWidth: 0, flexShrink: 1 }}
 							value={roleSelectValue}
 							disabled={!session || isStreaming}
 							title={roleTitle}
@@ -754,23 +784,6 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							{roleOptions.map((rp) => (
 								<option key={rp.id} value={rp.id} title={rp.description}>
 									{rp.shortLabel}
-								</option>
-							))}
-						</select>
-
-						<select
-							id="thinkingSelect"
-							className="thinking-toggle"
-							style={{ maxWidth: 128 }}
-							value={thinkingLevel}
-							disabled={isStreaming}
-							title="切换思考深度"
-							aria-label="思考深度"
-							onChange={(e) => onSelectThinking(e.target.value as ThinkingLevel)}
-						>
-							{THINKING_OPTIONS.map((opt) => (
-								<option key={opt.value} value={opt.value}>
-									{opt.label}
 								</option>
 							))}
 						</select>
@@ -797,21 +810,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							disabled={!session}
 							onClick={() => fileInputRef.current?.click()}
 						>
-							<svg
-								width="15"
-								height="15"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								strokeWidth="1.8"
-								strokeLinecap="round"
-								strokeLinejoin="round"
-								aria-hidden="true"
-							>
-								<rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-								<circle cx="8.5" cy="8.5" r="1.5" />
-								<polyline points="21 15 16 10 5 21" />
-							</svg>
+							<ImagePlus size={15} strokeWidth={1.8} aria-hidden="true" />
 						</button>
 						<input
 							ref={fileInputRef}
@@ -830,8 +829,9 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 								border: "none",
 								background: "transparent",
 								padding: 0,
-								minWidth: 120,
-								maxWidth: 176,
+								minWidth: 96,
+								maxWidth: 144,
+								flex: "0 1 136px",
 								textAlign: "left",
 								cursor: session ? "pointer" : "default",
 							}}
@@ -861,9 +861,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 								aria-label="停止生成"
 								onClick={onAbort}
 							>
-								<svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-									<rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor" />
-								</svg>
+								<Square size={11} fill="currentColor" strokeWidth={0} aria-hidden="true" />
 							</button>
 						)}
 
@@ -879,20 +877,11 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							}
 							onClick={handleSubmit}
 						>
-							<svg
-								width="13"
-								height="13"
-								viewBox="0 0 24 24"
-								fill="none"
-								stroke="currentColor"
-								strokeWidth="2"
-								strokeLinecap="round"
-								strokeLinejoin="round"
-								aria-hidden="true"
-							>
-								<path d="M5 12h14" />
-								<path d="M13 6l6 6-6 6" />
-							</svg>
+							{isStreaming ? (
+								<Zap size={13} strokeWidth={2} aria-hidden="true" />
+							) : (
+								<Send size={13} strokeWidth={2} aria-hidden="true" />
+							)}
 							{isStreaming ? "Steer 插话" : "发送"}
 						</button>
 					</div>

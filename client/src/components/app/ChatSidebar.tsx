@@ -1,7 +1,36 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	Blocks,
+	BookBookmark,
+	Check,
+	ChevronDown,
+	CircleQuestionMark,
+	Columns2,
+	Ellipsis,
+	FileDown,
+	FolderKanban,
+	FolderPlus,
+	GitFork,
+	MessageSquare,
+	Minimize2,
+	Moon,
+	Network,
+	PanelLeftClose,
+	PanelLeftOpen,
+	Pencil,
+	Search,
+	Settings,
+	SlidersHorizontal,
+	SquarePen,
+	Sun,
+	Terminal,
+	Trash,
+	X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
-import type { SessionSearchHit } from "../../types";
+import type { SessionSearchHit, WorkspaceMode } from "../../types";
 
 interface ChatSidebarProps {
 	onNewSession: () => Promise<void>;
@@ -17,6 +46,47 @@ interface SessionRow {
 	title: string;
 	updatedAt: number;
 	snippet?: string;
+}
+
+const ICON_STROKE = 1.65;
+
+const MODE_RAIL_OPTIONS: Array<{ mode: WorkspaceMode; title: string; Icon: LucideIcon }> = [
+	{ mode: "chat", title: "对话模式 · 专注主对话 (Ctrl+1)", Icon: MessageSquare },
+	{ mode: "split", title: "分屏模式 · 对话与画布并排 (Ctrl+2)", Icon: Columns2 },
+	{ mode: "canvas", title: "画布模式 · 作战图谱全屏展开 (Ctrl+3)", Icon: Network },
+];
+
+interface RailIconButtonProps {
+	icon: LucideIcon;
+	title: string;
+	active?: boolean;
+	disabled?: boolean;
+	id?: string;
+	onClick: () => void;
+}
+
+function RailIconButton({ icon: Icon, title, active = false, disabled = false, id, onClick }: RailIconButtonProps) {
+	return (
+		<button
+			type="button"
+			id={id}
+			className={`rail-icon-btn${active ? " active" : ""}`}
+			style={disabled ? { opacity: 0.4, cursor: "not-allowed" } : undefined}
+			title={title}
+			aria-label={title}
+			disabled={disabled}
+			onClick={onClick}
+		>
+			<Icon size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+		</button>
+	);
+}
+
+function isEditableElement(el: Element | null): boolean {
+	if (!el) return false;
+	const tag = el.tagName;
+	if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+	return (el as HTMLElement).isContentEditable === true;
 }
 
 function formatRelativeTime(ts: number): string {
@@ -49,16 +119,24 @@ export function ChatSidebar({
 	const wsConnected = useWorkbenchStore((s) => s.wsConnected);
 	const currentRoleProfile = useWorkbenchStore((s) => s.currentRoleProfile);
 	const theme = useWorkbenchStore((s) => s.theme);
+	const workspaceMode = useWorkbenchStore((s) => s.workspaceMode);
+	const ledgerDrawerOpen = useWorkbenchStore((s) => s.ledgerDrawerOpen);
+	const previewOpen = useWorkbenchStore((s) => s.previewOpen);
+	const jianOpen = useWorkbenchStore((s) => s.jianOpen);
 
 	const selectWorkspace = useWorkbenchStore((s) => s.selectWorkspace);
 	const openWorkspaceSession = useWorkbenchStore((s) => s.openWorkspaceSession);
 	const openFolderPicker = useWorkbenchStore((s) => s.openFolderPicker);
 	const togglePanel = useWorkbenchStore((s) => s.togglePanel);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
+	const openGuide = useWorkbenchStore((s) => s.openGuide);
 	const setSessions = useWorkbenchStore((s) => s.setSessions);
 	const refreshAllWorkspaceSessions = useWorkbenchStore((s) => s.refreshAllWorkspaceSessions);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const setTheme = useWorkbenchStore((s) => s.setTheme);
+	const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
+	const setWorkspaceMode = useWorkbenchStore((s) => s.setWorkspaceMode);
+	const setLedgerDrawerOpen = useWorkbenchStore((s) => s.setLedgerDrawerOpen);
 
 	const [wsMenuOpen, setWsMenuOpen] = useState(false);
 	const [searchQuery, setSearchQuery] = useState("");
@@ -69,8 +147,62 @@ export function ChatSidebar({
 	const [renameDraft, setRenameDraft] = useState("");
 	const [creating, setCreating] = useState(false);
 	const cancelRenameRef = useRef(false);
+	const searchInputRef = useRef<HTMLInputElement | null>(null);
+	const pendingFocusSearchRef = useRef(false);
 
 	const activeWorkspace = workspaces.find((w) => w.id === activeWsId) || null;
+	const utilityDrawerOpen = previewOpen || jianOpen;
+	const themeToggleTitle = theme === "dark" ? "切换到浅色主题" : "切换到深色主题";
+
+	const focusSidebarSearch = useCallback(() => {
+		if (sidebarOpen) {
+			const input = searchInputRef.current;
+			if (input) {
+				input.focus();
+				input.select();
+			}
+			return;
+		}
+		pendingFocusSearchRef.current = true;
+		toggleSidebar();
+	}, [sidebarOpen, toggleSidebar]);
+
+	useEffect(() => {
+		if (!sidebarOpen || !pendingFocusSearchRef.current) return;
+		pendingFocusSearchRef.current = false;
+		const input = searchInputRef.current;
+		if (input) {
+			input.focus();
+			input.select();
+		}
+	}, [sidebarOpen]);
+
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+			const active = document.activeElement;
+			if (
+				isEditableElement(active) ||
+				isEditableElement(e.target as Element | null)
+			) {
+				return;
+			}
+			const st = useWorkbenchStore.getState();
+			if (
+				st.settingsOpen ||
+				st.commandPaletteOpen ||
+				st.guideOpen ||
+				st.newSessionModalOpen ||
+				st.folderPickerOpen
+			) {
+				return;
+			}
+			e.preventDefault();
+			focusSidebarSearch();
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [focusSidebarSearch]);
 
 	useEffect(() => {
 		if (!wsMenuOpen && !menuSessionId) return;
@@ -88,10 +220,17 @@ export function ChatSidebar({
 		setRenamingId(null);
 	}, [activeWsId]);
 
+	useEffect(() => {
+		if (!sidebarOpen) {
+			setWsMenuOpen(false);
+			setMenuSessionId(null);
+		}
+	}, [sidebarOpen]);
+
 	// Live cross-session search: title matches are filtered locally, content snippets come from the workspace search API.
 	useEffect(() => {
 		const q = searchQuery.trim();
-		if (!activeWsId || !q) {
+		if (!sidebarOpen || !activeWsId || !q) {
 			setSearchHits([]);
 			setSearching(false);
 			return;
@@ -115,7 +254,7 @@ export function ChatSidebar({
 			cancelled = true;
 			clearTimeout(timer);
 		};
-	}, [activeWsId, searchQuery]);
+	}, [sidebarOpen, activeWsId, searchQuery]);
 
 	const queryLower = searchQuery.trim().toLowerCase();
 	const rows = useMemo<SessionRow[]>(() => {
@@ -207,416 +346,576 @@ export function ChatSidebar({
 		}
 	}
 
+	function handleToggleTheme() {
+		setTheme(theme === "dark" ? "light" : "dark");
+	}
+
+	function handleToggleUtilityDrawer() {
+		const st = useWorkbenchStore.getState();
+		if (st.previewOpen || st.jianOpen) {
+			useWorkbenchStore.setState({ previewOpen: false, jianOpen: false });
+		} else {
+			st.openPreview("terminal");
+		}
+	}
+
+	function handleOpenSettings() {
+		openSettings("workspace");
+	}
+
 	return (
 		<aside className={`sidebar${sidebarOpen ? "" : " collapsed"}`} id="sidebar">
-			<div className="sidebar-inner">
-				{/* Clean workspace switcher */}
-				<div style={{ position: "relative", width: "100%" }}>
-					<button
-						type="button"
-						id="wsSwitcherBtn"
-						className="ws-switcher-btn"
-						title={activeWorkspace ? `当前工作区：${activeWorkspace.name}（${activeWorkspace.root_dir}）` : "切换工作区"}
-						aria-haspopup="menu"
-						aria-expanded={wsMenuOpen}
-						onClick={(e) => {
-							e.stopPropagation();
-							setMenuSessionId(null);
-							setWsMenuOpen((v) => !v);
+			{sidebarOpen ? (
+				<div className="sidebar-inner">
+					{/* Workspace switcher + collapse */}
+					<div
+						style={{
+							position: "relative",
+							display: "flex",
+							alignItems: "center",
+							gap: 4,
+							padding: "8px 8px 6px",
+							flexShrink: 0,
 						}}
 					>
-						<span className="ws-switcher-icon" aria-hidden="true">
-							<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-								<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
-							</svg>
-						</span>
-						<span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 1 }}>
-							<span className="ws-switcher-name" style={{ width: "100%" }}>
-								{activeWorkspace?.name || "尚未打开工作区"}
-							</span>
-							{activeWorkspace && (
-								<span className="ws-switcher-path" style={{ width: "100%" }}>
-									{activeWorkspace.root_dir}
-								</span>
-							)}
-						</span>
-						<svg className="ws-switcher-caret" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-							<polyline points="6 9 12 15 18 9" />
-						</svg>
-					</button>
-
-					{wsMenuOpen && (
-						<div
-							className="session-dropdown"
-							role="menu"
-							style={{ left: 8, right: 8, top: "calc(100% - 4px)", minWidth: 0 }}
-							onClick={(e) => e.stopPropagation()}
+						<button
+							type="button"
+							id="wsSwitcherBtn"
+							className="ws-switcher-btn"
+							style={{ flex: 1, minWidth: 0, width: "auto", margin: 0 }}
+							title={
+								activeWorkspace
+									? `当前工作区：${activeWorkspace.name}（${activeWorkspace.root_dir}）`
+									: "切换工作区"
+							}
+							aria-haspopup="menu"
+							aria-expanded={wsMenuOpen}
+							onClick={(e) => {
+								e.stopPropagation();
+								setMenuSessionId(null);
+								setWsMenuOpen((v) => !v);
+							}}
 						>
-							{workspaces.map((ws) => (
+							<span className="ws-switcher-icon" aria-hidden="true">
+								<FolderKanban size={14} strokeWidth={ICON_STROKE} />
+							</span>
+							<span
+								style={{
+									flex: 1,
+									minWidth: 0,
+									display: "flex",
+									flexDirection: "column",
+									alignItems: "flex-start",
+									gap: 1,
+								}}
+							>
+								<span className="ws-switcher-name" style={{ width: "100%" }}>
+									{activeWorkspace?.name || "尚未打开工作区"}
+								</span>
+								{activeWorkspace && (
+									<span className="ws-switcher-path" style={{ width: "100%" }}>
+										{activeWorkspace.root_dir}
+									</span>
+								)}
+							</span>
+							<ChevronDown
+								className="ws-switcher-caret"
+								size={14}
+								strokeWidth={ICON_STROKE}
+								aria-hidden="true"
+							/>
+						</button>
+						<button
+							type="button"
+							id="btnCollapseSidebar"
+							className="sidebar-action-btn"
+							style={{ width: 28, height: 28, minWidth: 28, flexShrink: 0 }}
+							title="收起侧边栏 (Ctrl+B)"
+							aria-label="收起侧边栏"
+							onClick={toggleSidebar}
+						>
+							<PanelLeftClose size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+						</button>
+
+						{wsMenuOpen && (
+							<div
+								className="session-dropdown"
+								role="menu"
+								style={{ left: 8, right: 8, top: "calc(100% - 4px)", minWidth: 0 }}
+								onClick={(e) => e.stopPropagation()}
+							>
+								{workspaces.map((ws) => (
+									<button
+										key={ws.id}
+										type="button"
+										role="menuitem"
+										className="session-menu-option"
+										title={ws.root_dir}
+										onClick={() => {
+											setWsMenuOpen(false);
+											if (ws.id !== activeWsId) selectWorkspace(ws.id);
+										}}
+									>
+										<span className="truncate" style={{ flex: 1, minWidth: 0 }}>
+											{ws.name}
+										</span>
+										{ws.id === activeWsId && (
+											<Check
+												size={13}
+												strokeWidth={ICON_STROKE}
+												aria-hidden="true"
+												style={{ color: "var(--accent)", flexShrink: 0 }}
+											/>
+										)}
+									</button>
+								))}
+								{workspaces.length > 0 && (
+									<div style={{ height: 1, margin: "4px 2px", background: "var(--border)" }} />
+								)}
 								<button
-									key={ws.id}
 									type="button"
 									role="menuitem"
 									className="session-menu-option"
-									title={ws.root_dir}
+									id="btnOpenFolderPicker"
 									onClick={() => {
 										setWsMenuOpen(false);
-										if (ws.id !== activeWsId) selectWorkspace(ws.id);
+										openFolderPicker();
 									}}
 								>
-									<span className="truncate" style={{ flex: 1, minWidth: 0 }}>
-										{ws.name}
-									</span>
-									{ws.id === activeWsId && (
-										<span style={{ color: "var(--accent)", flexShrink: 0 }} aria-hidden="true">
-											✓
-										</span>
-									)}
+									<FolderPlus size={13} strokeWidth={ICON_STROKE} aria-hidden="true" style={{ flexShrink: 0 }} />
+									<span className="truncate">打开本地文件夹作为工作区</span>
 								</button>
-							))}
-							{workspaces.length > 0 && (
-								<div style={{ height: 1, margin: "4px 2px", background: "var(--border)" }} />
-							)}
-							<button
-								type="button"
-								role="menuitem"
-								className="session-menu-option"
-								id="btnOpenFolderPicker"
-								onClick={() => {
-									setWsMenuOpen(false);
-									openFolderPicker();
-								}}
-							>
-								+ 打开本地文件夹作为工作区
-							</button>
-						</div>
-					)}
-				</div>
+							</div>
+						)}
+					</div>
 
-				{/* New session primary action + advanced assembly */}
-				<div style={{ display: "flex", alignItems: "center", gap: 6, padding: "0 8px 8px", flexShrink: 0 }}>
-					<button
-						type="button"
-						id="btnNewSession"
-						className="btn-primary btn-sm"
-						style={{ flex: 1, minWidth: 0 }}
-						disabled={!activeWsId || creating}
-						title={activeWsId ? "在当前工作区快速新建会话" : "请先打开或选择一个工作区"}
-						onClick={() => void handleQuickCreateSession()}
-					>
-						<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-							<line x1="12" y1="5" x2="12" y2="19" />
-							<line x1="5" y1="12" x2="19" y2="12" />
-						</svg>
-						<span>{creating ? "新建中…" : "新建会话"}</span>
-					</button>
-					<button
-						type="button"
-						id="btnNewSessionAdvanced"
-						className="btn-icon btn-sm"
-						style={{ width: 28, height: 28, flexShrink: 0 }}
-						title="高级装配（角色 / 能力包）"
-						aria-label="高级装配"
-						onClick={() => void onNewSession()}
-					>
-						<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-							<line x1="4" y1="21" x2="4" y2="14" />
-							<line x1="4" y1="10" x2="4" y2="3" />
-							<line x1="12" y1="21" x2="12" y2="12" />
-							<line x1="12" y1="8" x2="12" y2="3" />
-							<line x1="20" y1="21" x2="20" y2="16" />
-							<line x1="20" y1="12" x2="20" y2="3" />
-							<line x1="1" y1="14" x2="7" y2="14" />
-							<line x1="9" y1="8" x2="15" y2="8" />
-							<line x1="17" y1="16" x2="23" y2="16" />
-						</svg>
-					</button>
-				</div>
-
-				{/* Session search */}
-				<div className="sidebar-search">
-					<svg className="sidebar-search-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-						<circle cx="11" cy="11" r="8" />
-						<line x1="21" y1="21" x2="16.65" y2="16.65" />
-					</svg>
-					<input
-						type="search"
-						className="sidebar-search-input"
-						value={searchQuery}
-						placeholder="搜索会话与内容…"
-						aria-label="搜索当前工作区会话"
-						onChange={(e) => setSearchQuery(e.target.value)}
-						onKeyDown={(e) => {
-							if (e.key === "Escape") {
-								setSearchQuery("");
-								e.currentTarget.blur();
-							}
+					{/* New session primary action + advanced assembly */}
+					<div
+						style={{
+							display: "flex",
+							alignItems: "center",
+							gap: 6,
+							padding: "0 8px 8px",
+							flexShrink: 0,
 						}}
-					/>
-					{searching ? (
-						<span className="mono-sm" style={{ fontSize: 9.5, color: "var(--text-muted)", flexShrink: 0 }}>
-							…
-						</span>
-					) : searchQuery ? (
+					>
 						<button
 							type="button"
-							className="session-menu-btn"
-							style={{ opacity: 1 }}
-							title="清除搜索"
-							aria-label="清除搜索"
-							onClick={() => setSearchQuery("")}
+							id="btnNewSession"
+							className="btn-primary btn-sm"
+							style={{ flex: 1, minWidth: 0, height: 32, padding: "0 12px" }}
+							disabled={!activeWsId || creating}
+							title={activeWsId ? "在当前工作区快速新建会话" : "请先打开或选择一个工作区"}
+							onClick={() => void handleQuickCreateSession()}
 						>
-							×
+							<SquarePen size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+							<span>{creating ? "新建中…" : "新建会话"}</span>
 						</button>
-					) : (
-						<span className="sidebar-search-kbd">/</span>
-					)}
-				</div>
+						<button
+							type="button"
+							id="btnNewSessionAdvanced"
+							className="btn-secondary btn-sm"
+							style={{
+								height: 32,
+								padding: "0 10px",
+								gap: 5,
+								flexShrink: 0,
+								display: "inline-flex",
+								alignItems: "center",
+							}}
+							title="高级装配（角色 / 能力包）"
+							aria-label="高级装配（角色 / 能力包）"
+							onClick={() => void onNewSession()}
+						>
+							<SlidersHorizontal size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+							<span>装配新建</span>
+						</button>
+					</div>
 
-				{/* Clean session list */}
-				<div className="session-list" id="sessionsList">
-					{workspaces.length === 0 ? (
-						<div className="inspector-card" style={{ margin: "8px 4px", gap: 8 }}>
-							<span className="mono-sm">尚未打开任何文件夹工作区。</span>
-							<button type="button" className="btn-primary btn-sm" onClick={openFolderPicker}>
-								+ 打开本地文件夹
+					{/* Session search */}
+					<div className="sidebar-search">
+						<Search
+							className="sidebar-search-icon"
+							size={14}
+							strokeWidth={ICON_STROKE}
+							aria-hidden="true"
+						/>
+						<input
+							ref={searchInputRef}
+							type="search"
+							className="sidebar-search-input"
+							value={searchQuery}
+							placeholder="搜索会话与内容…"
+							aria-label="搜索当前工作区会话"
+							onChange={(e) => setSearchQuery(e.target.value)}
+							onKeyDown={(e) => {
+								if (e.key === "Escape") {
+									setSearchQuery("");
+									e.currentTarget.blur();
+								}
+							}}
+						/>
+						{searching ? (
+							<span
+								className="mono-sm"
+								style={{ fontSize: 9.5, color: "var(--text-muted)", flexShrink: 0 }}
+							>
+								…
+							</span>
+						) : searchQuery ? (
+							<button
+								type="button"
+								className="session-menu-btn"
+								style={{ opacity: 1, width: 22, height: 22 }}
+								title="清除搜索"
+								aria-label="清除搜索"
+								onClick={() => setSearchQuery("")}
+							>
+								<X size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
 							</button>
-						</div>
-					) : rows.length === 0 ? (
-						<div className="mono-sm" style={{ padding: "10px 8px", opacity: 0.65 }}>
-							{queryLower ? "没有匹配的会话" : "暂无会话，点击上方「新建会话」开始"}
-						</div>
-					) : (
-						<>
-							<div className="session-list-label">
-								<span>{queryLower ? "搜索结果" : "会话"}</span>
-								<span>{rows.length}</span>
+						) : (
+							<span className="sidebar-search-kbd">/</span>
+						)}
+					</div>
+
+					{/* Clean session list */}
+					<div className="session-list" id="sessionsList">
+						{workspaces.length === 0 ? (
+							<div className="inspector-card" style={{ margin: "8px 4px", gap: 8 }}>
+								<span className="mono-sm">尚未打开任何文件夹工作区。</span>
+								<button type="button" className="btn-primary btn-sm" onClick={openFolderPicker}>
+									<FolderPlus size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+									<span>打开本地文件夹</span>
+								</button>
 							</div>
-							{rows.map((row) => {
-								const isActive = row.id === activeSessionId;
-								const menuOpen = menuSessionId === row.id;
-								const isRenaming = renamingId === row.id;
-								const dotClass =
-									isActive && isStreaming
-										? " is-running"
-										: isActive && wsConnected
-											? " is-done"
-											: "";
-								return (
-									<div
-										key={row.id}
-										className={`session-item${isActive ? " active" : ""}`}
-										onClick={() => handleSelectRow(row)}
-									>
-										<span
-											className={`session-status-dot${dotClass}`}
-											title={
-												isActive && isStreaming
-													? "生成中"
-													: isActive && wsConnected
-														? "已连接"
-														: "会话"
-											}
-										/>
-										<div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
-											{isRenaming ? (
-												<input
-													className="session-rename-input"
-													value={renameDraft}
-													autoFocus
-													aria-label="重命名会话"
-													onFocus={(e) => e.currentTarget.select()}
-													onClick={(e) => e.stopPropagation()}
-													onChange={(e) => setRenameDraft(e.target.value)}
-													onBlur={() => void commitRename(row)}
-													onKeyDown={(e) => {
-														if (e.key === "Enter") {
-															e.preventDefault();
-															e.stopPropagation();
-															e.currentTarget.blur();
-														} else if (e.key === "Escape") {
-															e.preventDefault();
-															e.stopPropagation();
-															cancelRename();
-															e.currentTarget.blur();
-														}
-													}}
-												/>
-											) : (
-												<div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-													<span
-														className="session-item-title"
-														title={`${row.title}（双击重命名）`}
-														onDoubleClick={(e) => {
-															e.stopPropagation();
-															beginRename(row);
+						) : rows.length === 0 ? (
+							<div className="mono-sm" style={{ padding: "10px 8px", opacity: 0.65 }}>
+								{queryLower ? "没有匹配的会话" : "暂无会话，点击上方「新建会话」开始"}
+							</div>
+						) : (
+							<>
+								<div className="session-list-label">
+									<span>{queryLower ? "搜索结果" : "会话"}</span>
+									<span>{rows.length}</span>
+								</div>
+								{rows.map((row) => {
+									const isActive = row.id === activeSessionId;
+									const menuOpen = menuSessionId === row.id;
+									const isRenaming = renamingId === row.id;
+									const dotClass =
+										isActive && isStreaming
+											? " is-running"
+											: isActive && wsConnected
+												? " is-done"
+												: "";
+									return (
+										<div
+											key={row.id}
+											className={`session-item${isActive ? " active" : ""}`}
+											style={{ paddingLeft: 10 }}
+											onClick={() => handleSelectRow(row)}
+											onDoubleClick={(e) => {
+												if (isRenaming) return;
+												if (e.target instanceof HTMLElement && e.target.closest("button, input")) return;
+												e.stopPropagation();
+												beginRename(row);
+											}}
+										>
+											<span
+												className={`session-status-dot${dotClass}`}
+												title={
+													isActive && isStreaming
+														? "生成中"
+														: isActive && wsConnected
+															? "已连接"
+															: "会话"
+												}
+											/>
+											<div
+												style={{
+													flex: 1,
+													minWidth: 0,
+													display: "flex",
+													flexDirection: "column",
+													gap: 2,
+												}}
+											>
+												{isRenaming ? (
+													<input
+														className="session-rename-input"
+														value={renameDraft}
+														autoFocus
+														aria-label="重命名会话"
+														onFocus={(e) => e.currentTarget.select()}
+														onClick={(e) => e.stopPropagation()}
+														onChange={(e) => setRenameDraft(e.target.value)}
+														onBlur={() => void commitRename(row)}
+														onKeyDown={(e) => {
+															if (e.key === "Enter") {
+																e.preventDefault();
+																e.stopPropagation();
+																e.currentTarget.blur();
+															} else if (e.key === "Escape") {
+																e.preventDefault();
+																e.stopPropagation();
+																cancelRename();
+																e.currentTarget.blur();
+															}
 														}}
-													>
-														{row.title}
-													</span>
+													/>
+												) : (
+													<div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+														<span
+															className="session-item-title"
+															title={`${row.title}（双击重命名）`}
+														>
+															{row.title}
+														</span>
+														<span
+															className="mono-sm"
+															style={{
+																fontSize: 10,
+																flexShrink: 0,
+																color: "var(--text-muted)",
+															}}
+														>
+															{formatRelativeTime(row.updatedAt)}
+														</span>
+													</div>
+												)}
+												{row.snippet && !isRenaming && (
 													<span
 														className="mono-sm"
-														style={{ fontSize: 10, flexShrink: 0, color: "var(--text-muted)", opacity: 0.8 }}
+														style={{
+															fontSize: 10,
+															color: "var(--text-muted)",
+															overflow: "hidden",
+															textOverflow: "ellipsis",
+															whiteSpace: "nowrap",
+														}}
 													>
-														{formatRelativeTime(row.updatedAt)}
+														{row.snippet}
 													</span>
-												</div>
-											)}
-											{row.snippet && !isRenaming && (
-												<span
-													className="mono-sm"
-													style={{
-														fontSize: 10,
-														color: "var(--text-muted)",
-														overflow: "hidden",
-														textOverflow: "ellipsis",
-														whiteSpace: "nowrap",
-													}}
-												>
-													{row.snippet}
-												</span>
-											)}
-										</div>
+												)}
+											</div>
 
-										{!isRenaming && (
-											<div className="session-item-actions">
-												<button
-													type="button"
-													className="session-menu-btn"
-													title="会话操作"
-													aria-label="会话操作"
-													aria-haspopup="menu"
-													aria-expanded={menuOpen}
-													onClick={(e) => {
-														e.stopPropagation();
-														setWsMenuOpen(false);
-														setMenuSessionId(menuOpen ? null : row.id);
-													}}
-												>
-													⋯
-												</button>
-												{menuOpen && (
-													<div
-														className="session-dropdown"
-														role="menu"
-														onClick={(e) => e.stopPropagation()}
+											{!isRenaming && (
+												<div className="session-item-actions">
+													<button
+														type="button"
+														className="session-menu-btn"
+														title="会话操作"
+														aria-label="会话操作"
+														aria-haspopup="menu"
+														aria-expanded={menuOpen}
+														onClick={(e) => {
+															e.stopPropagation();
+															setWsMenuOpen(false);
+															setMenuSessionId(menuOpen ? null : row.id);
+														}}
 													>
-														<button type="button" role="menuitem" onClick={() => beginRename(row)}>
-															重命名
-														</button>
-														<button
-															type="button"
-															role="menuitem"
-															onClick={() => {
-																setMenuSessionId(null);
-																void onForkSession(row.id);
-															}}
+														<Ellipsis size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
+													</button>
+													{menuOpen && (
+														<div
+															className="session-dropdown"
+															role="menu"
+															onClick={(e) => e.stopPropagation()}
 														>
-															派生分支 (Fork)
-														</button>
-														<button
-															type="button"
-															role="menuitem"
-															onClick={() => {
-																setMenuSessionId(null);
-																void onExportSession(row.id);
-															}}
-														>
-															导出 Markdown
-														</button>
-														{isActive && (
+															<button type="button" role="menuitem" onClick={() => beginRename(row)}>
+																<Pencil size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+																<span>重命名</span>
+															</button>
 															<button
 																type="button"
 																role="menuitem"
 																onClick={() => {
 																	setMenuSessionId(null);
-																	onCompactSession();
+																	void onForkSession(row.id);
 																}}
 															>
-																压缩上下文
+																<GitFork size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+																<span>派生分支</span>
 															</button>
-														)}
-														<button
-															type="button"
-															role="menuitem"
-															className="danger"
-															onClick={() => {
-																setMenuSessionId(null);
-																void onDeleteSession(row.id);
-															}}
-														>
-															删除会话
-														</button>
-													</div>
-												)}
-											</div>
-										)}
-									</div>
-								);
-							})}
-						</>
-					)}
-				</div>
-
-				{/* Quiet footer: extensions, system settings, theme toggle */}
-				<div className="sidebar-footer">
-					<button
-						type="button"
-						id="btnPanelExtensions"
-						className={`sidebar-footer-btn${activePanel ? " active" : ""}`}
-						title="扩展与能力"
-						aria-label="扩展与能力"
-						onClick={() => togglePanel(activePanel ? activePanel : "toolpacks")}
-					>
-						<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-							<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-							<polyline points="3.27 6.96 12 12.01 20.73 6.96" />
-							<line x1="12" y1="22.08" x2="12" y2="12" />
-						</svg>
-					</button>
-					<button
-						type="button"
-						id="btnOpenSettings"
-						className="sidebar-footer-btn"
-						title="系统设置"
-						aria-label="系统设置"
-						onClick={() => openSettings("workspace")}
-					>
-						<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-							<circle cx="12" cy="12" r="3" />
-							<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-						</svg>
-					</button>
-					<span className="sidebar-footer-spacer" />
-					<button
-						type="button"
-						id="btnThemeToggle"
-						className="sidebar-footer-btn"
-						title={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-						aria-label={theme === "dark" ? "切换到浅色主题" : "切换到深色主题"}
-						onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
-					>
-						{theme === "dark" ? (
-							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-								<circle cx="12" cy="12" r="5" />
-								<line x1="12" y1="1" x2="12" y2="3" />
-								<line x1="12" y1="21" x2="12" y2="23" />
-								<line x1="4.22" y1="4.22" x2="5.64" y2="5.64" />
-								<line x1="18.36" y1="18.36" x2="19.78" y2="19.78" />
-								<line x1="1" y1="12" x2="3" y2="12" />
-								<line x1="21" y1="12" x2="23" y2="12" />
-								<line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
-								<line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
-							</svg>
-						) : (
-							<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-								<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
-							</svg>
+															<button
+																type="button"
+																role="menuitem"
+																onClick={() => {
+																	setMenuSessionId(null);
+																	void onExportSession(row.id);
+																}}
+															>
+																<FileDown size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+																<span>导出 Markdown</span>
+															</button>
+															{isActive && (
+																<button
+																	type="button"
+																	role="menuitem"
+																	onClick={() => {
+																		setMenuSessionId(null);
+																		onCompactSession();
+																	}}
+																>
+																	<Minimize2 size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+																	<span>压缩上下文</span>
+																</button>
+															)}
+															<button
+																type="button"
+																role="menuitem"
+																className="danger"
+																onClick={() => {
+																	setMenuSessionId(null);
+																	void onDeleteSession(row.id);
+																}}
+															>
+																<Trash size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+																<span>删除会话</span>
+															</button>
+														</div>
+													)}
+												</div>
+											)}
+										</div>
+									);
+								})}
+							</>
 						)}
-					</button>
+					</div>
+
+					{/* Quiet footer: extensions, settings, theme toggle */}
+					<div className="sidebar-footer">
+						<button
+							type="button"
+							id="btnPanelExtensions"
+							className={`sidebar-footer-btn${activePanel ? " active" : ""}`}
+							title="扩展与运行态"
+							aria-label="扩展与运行态"
+							onClick={() => togglePanel(activePanel ? activePanel : "toolpacks")}
+						>
+							<Blocks size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
+						</button>
+						<button
+							type="button"
+							id="btnOpenSettings"
+							className="sidebar-footer-btn"
+							title="设置"
+							aria-label="设置"
+							onClick={handleOpenSettings}
+						>
+							<Settings size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
+						</button>
+						<button
+							type="button"
+							id="btnOpenGuide"
+							className="sidebar-footer-btn"
+							style={{ width: "auto", padding: "0 8px", gap: 5, fontSize: 11 }}
+							title="上手指南"
+							aria-label="打开上手指南"
+							onClick={openGuide}
+						>
+							<CircleQuestionMark size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
+							<span>上手指南</span>
+						</button>
+						<span className="sidebar-footer-spacer" />
+						<button
+							type="button"
+							id="btnThemeToggle"
+							className="sidebar-footer-btn"
+							title={themeToggleTitle}
+							aria-label={themeToggleTitle}
+							onClick={handleToggleTheme}
+						>
+							{theme === "dark" ? (
+								<Sun size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
+							) : (
+								<Moon size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
+							)}
+						</button>
+					</div>
 				</div>
-			</div>
-			<div className="resize-handle resize-handle-right" onMouseDown={onStartResize} />
+			) : (
+				<div
+					className="sidebar-rail"
+					id="sidebarRail"
+					role="toolbar"
+					aria-label="侧栏快捷图标轨"
+					aria-orientation="vertical"
+				>
+					{/* Top: expand + quick new session */}
+					<RailIconButton
+						id="railExpandSidebar"
+						icon={PanelLeftOpen}
+						title="展开侧边栏 (Ctrl+B)"
+						onClick={toggleSidebar}
+					/>
+					<RailIconButton
+						id="railNewSession"
+						icon={SquarePen}
+						title={
+							activeWsId
+								? creating
+									? "正在新建会话…"
+									: "快速新建会话"
+								: "请先打开或选择一个工作区"
+						}
+						disabled={!activeWsId || creating}
+						onClick={() => void handleQuickCreateSession()}
+					/>
+
+					<span className="rail-sep" aria-hidden="true" />
+
+					{/* Middle: workspace modes + ledger + utility drawer */}
+					{MODE_RAIL_OPTIONS.map((opt) => (
+						<RailIconButton
+							key={opt.mode}
+							icon={opt.Icon}
+							title={opt.title}
+							active={workspaceMode === opt.mode}
+							onClick={() => setWorkspaceMode(opt.mode)}
+						/>
+					))}
+					<span className="rail-sep" aria-hidden="true" />
+					<RailIconButton
+						id="railLedger"
+						icon={BookBookmark}
+						title={ledgerDrawerOpen ? "收起能力账本" : "能力账本（凭据与覆盖前沿）"}
+						active={ledgerDrawerOpen}
+						onClick={() => setLedgerDrawerOpen(!ledgerDrawerOpen)}
+					/>
+					<RailIconButton
+						id="railUtilityDrawer"
+						icon={Terminal}
+						title={utilityDrawerOpen ? "收起实用抽屉" : "实用抽屉（终端 / 文件 / 浏览器）"}
+						active={utilityDrawerOpen}
+						onClick={handleToggleUtilityDrawer}
+					/>
+
+					<span className="rail-spacer" aria-hidden="true" />
+
+					{/* Bottom: guide + theme + settings */}
+					<RailIconButton
+						id="railOpenGuide"
+						icon={CircleQuestionMark}
+						title="上手指南"
+						onClick={openGuide}
+					/>
+					<RailIconButton
+						id="railThemeToggle"
+						icon={theme === "dark" ? Sun : Moon}
+						title={themeToggleTitle}
+						onClick={handleToggleTheme}
+					/>
+					<RailIconButton
+						id="railOpenSettings"
+						icon={Settings}
+						title="设置"
+						onClick={handleOpenSettings}
+					/>
+				</div>
+			)}
+			{sidebarOpen && <div className="resize-handle resize-handle-right" onMouseDown={onStartResize} />}
 		</aside>
 	);
 }

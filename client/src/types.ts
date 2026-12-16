@@ -315,6 +315,16 @@ export interface ProviderModelView {
 	source: "enabled" | "discovered" | "default" | "registry";
 }
 
+export interface ProviderProbeStatus {
+	ok: boolean;
+	status?: number;
+	latencyMs?: number;
+	error?: string;
+	diagnosisCode?: string;
+	actionableHint?: string;
+	testedAt: number;
+}
+
 export interface ProviderSummary {
 	id: string;
 	displayName: string;
@@ -329,6 +339,7 @@ export interface ProviderSummary {
 	isCustom: boolean;
 	hint?: string;
 	discoveredAt: number | null;
+	probeStatus?: ProviderProbeStatus | null;
 	models: ProviderModelView[];
 }
 

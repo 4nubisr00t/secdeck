@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Check, CheckCheck, ShieldAlert, X } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { ApprovalRequest } from "../../types";
@@ -88,6 +89,12 @@ export function ApprovalCard({ approval, onSendCorrection }: ApprovalCardProps) 
 						minWidth: 0,
 					}}
 				>
+					<ShieldAlert
+						size={15}
+						strokeWidth={1.9}
+						style={{ color: "var(--amber)", flexShrink: 0 }}
+						aria-hidden="true"
+					/>
 					<span>需要确认执行</span>
 					<code
 						style={{
@@ -149,6 +156,7 @@ export function ApprovalCard({ approval, onSendCorrection }: ApprovalCardProps) 
 					title={noteText ? "拒绝并发送纠偏说明" : "拒绝本次工具执行"}
 					onClick={() => handleDecision("deny")}
 				>
+					<X size={14} strokeWidth={2.1} aria-hidden="true" />
 					{busy === "deny" ? "拒绝中..." : "拒绝"}
 				</button>
 				<button
@@ -158,6 +166,7 @@ export function ApprovalCard({ approval, onSendCorrection }: ApprovalCardProps) 
 					title={`本会话内后续 ${approval.toolName} 调用免弹窗放行（仍强制校验 scope.json 边界）`}
 					onClick={() => handleDecision("session")}
 				>
+					<CheckCheck size={14} strokeWidth={2} aria-hidden="true" />
 					{busy === "session" ? "放行中..." : "本会话放行"}
 				</button>
 				<button
@@ -167,6 +176,7 @@ export function ApprovalCard({ approval, onSendCorrection }: ApprovalCardProps) 
 					title="仅允许本次工具执行"
 					onClick={() => handleDecision("allow")}
 				>
+					<Check size={14} strokeWidth={2.2} aria-hidden="true" />
 					{busy === "allow" ? "允许中..." : "允许一次"}
 				</button>
 			</div>

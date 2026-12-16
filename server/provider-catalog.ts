@@ -605,9 +605,11 @@ export const DEFAULT_PROVIDER_MODELS: Record<string, CatalogModelDef[]> = {
 		{ id: "sonar-reasoning-pro", name: "Sonar Reasoning Pro", contextWindow: 128_000, maxTokens: 16_384, reasoning: true, vision: false },
 	],
 	"opencode-go": [
-		{ id: "glm-5", name: "GLM-5", contextWindow: 200_000, maxTokens: 16_384, reasoning: true, vision: false },
-		{ id: "kimi-k2.5", name: "Kimi K2.5", contextWindow: 256_000, maxTokens: 32_768, reasoning: true, vision: true },
-		{ id: "minimax-m2.5", name: "MiniMax M2.5", contextWindow: 200_000, maxTokens: 16_384, reasoning: true, vision: false },
+		{ id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", contextWindow: 1_000_000, maxTokens: 65_536, reasoning: true, vision: true },
+		{ id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", contextWindow: 1_000_000, maxTokens: 65_536, reasoning: true, vision: true },
+		{ id: "claude-haiku-5-5", name: "Claude Haiku 5.5", contextWindow: 1_000_000, maxTokens: 65_536, reasoning: true, vision: true },
+		{ id: "glm-5.3", name: "GLM-5.3", contextWindow: 1_000_000, maxTokens: 65_536, reasoning: true, vision: false },
+		{ id: "kimi-k3", name: "Kimi K3", contextWindow: 1_048_576, maxTokens: 65_536, reasoning: true, vision: true },
 	],
 	ollama: [
 		{ id: "qwen3:14b", name: "Qwen3 14B", contextWindow: 128_000, maxTokens: 16_384, reasoning: true, vision: false },

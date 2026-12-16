@@ -1,3 +1,34 @@
+import {
+	Activity,
+	ArrowRight,
+	Ban,
+	Binary,
+	BookBookmark,
+	ChevronDown,
+	ChevronRight,
+	CircleCheck,
+	CircleDot,
+	Clock,
+	Cpu,
+	Crosshair,
+	Database,
+	ExternalLink,
+	Globe,
+	KeyRound,
+	ListFilter,
+	PackageOpen,
+	Pin,
+	PinOff,
+	Plus,
+	PowerOff,
+	RotateCcw,
+	SkipForward,
+	Ticket,
+	Trash,
+	TriangleExclamationPoint,
+	X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
@@ -44,6 +75,17 @@ const KIND_CLASS: Record<CapabilityKind, string> = {
 	other: "kind-misc",
 };
 
+const KIND_ICONS: Record<CapabilityKind, LucideIcon> = {
+	credential: KeyRound,
+	session: Ticket,
+	key: KeyRound,
+	offset: Crosshair,
+	primitive: Cpu,
+	endpoint: Globe,
+	symbol: Binary,
+	other: PackageOpen,
+};
+
 const FRONTIER_STATES: FrontierState[] = [
 	"untested",
 	"running",
@@ -60,6 +102,15 @@ const FRONTIER_STATE_LABELS: Record<FrontierState, string> = {
 	vulnerable: "漏洞",
 	out_of_scope: "范围外",
 	waived: "已跳过",
+};
+
+const FRONTIER_STATE_ICONS: Record<FrontierState, LucideIcon> = {
+	untested: Clock,
+	running: Activity,
+	verified_clean: CircleCheck,
+	vulnerable: TriangleExclamationPoint,
+	out_of_scope: Ban,
+	waived: SkipForward,
 };
 
 const FRONTIER_FILTERS: Array<[FrontierFilter, string]> = [
@@ -273,9 +324,15 @@ export function LedgerFrontierDrawer() {
 			aria-hidden={!ledgerDrawerOpen}
 			aria-label="全局能力账本与覆盖前沿矩阵"
 		>
-			<div className="ledger-drawer-header">
+			<div className="ledger-drawer-header" style={{ padding: "12px 14px" }}>
 				<div className="ledger-drawer-title">
-					<span>能力账本 & 覆盖前沿</span>
+					<BookBookmark
+						size={14}
+						strokeWidth={1.7}
+						aria-hidden="true"
+						style={{ color: "var(--accent)", flexShrink: 0 }}
+					/>
+					<span>能力账本 &amp; 覆盖前沿</span>
 					{opsGraph?.stats ? (
 						<>
 							<span className="badge ok">
@@ -294,47 +351,75 @@ export function LedgerFrontierDrawer() {
 					aria-label="关闭账本抽屉"
 					onClick={() => setLedgerDrawerOpen(false)}
 				>
-					×
+					<X size={15} strokeWidth={1.8} aria-hidden="true" />
 				</button>
 			</div>
 
-			<div className="node-subwin-tabs" role="tablist" style={{ padding: "0 8px" }}>
+			<div className="node-subwin-tabs" role="tablist" style={{ padding: "0 10px" }}>
 				<button
 					type="button"
 					role="tab"
 					aria-selected={tab === "capabilities"}
 					className={`node-subwin-tab${tab === "capabilities" ? " active" : ""}`}
+					style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
 					onClick={() => setTab("capabilities")}
 				>
-					全局能力账本 ({capabilities.length})
+					<Database size={12} strokeWidth={1.8} aria-hidden="true" />
+					<span>全局能力账本 ({capabilities.length})</span>
 				</button>
 				<button
 					type="button"
 					role="tab"
 					aria-selected={tab === "frontier"}
 					className={`node-subwin-tab${tab === "frontier" ? " active" : ""}`}
+					style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
 					onClick={() => setTab("frontier")}
 				>
-					覆盖前沿矩阵 ({frontierCells.length})
+					<ListFilter size={12} strokeWidth={1.8} aria-hidden="true" />
+					<span>覆盖前沿矩阵 ({frontierCells.length})</span>
 				</button>
 			</div>
 
-			<div className="ledger-drawer-body">
+			<div className="ledger-drawer-body" style={{ gap: 10, padding: "12px 12px 18px" }}>
 				{tab === "capabilities" ? (
 					<>
 						{capabilities.length === 0 ? (
-							<div className="mono-sm">
-								暂无共享能力条目。子代理可通过 canvas_record_capability 自动登记，或在下方手动登记。
+							<div
+								className="ledger-card"
+								style={{
+									alignItems: "center",
+									textAlign: "center",
+									gap: 8,
+									padding: "22px 14px",
+									borderStyle: "dashed",
+									background: "transparent",
+								}}
+							>
+								<PackageOpen
+									size={22}
+									strokeWidth={1.5}
+									aria-hidden="true"
+									style={{ color: "var(--text-muted)" }}
+								/>
+								<span className="mono-sm" style={{ maxWidth: 260 }}>
+									暂无共享能力条目。子代理可通过 canvas_record_capability 自动登记，或在下方手动登记。
+								</span>
 							</div>
 						) : (
 							capabilities.map((cap) => {
 								const sourceNodeId = cap.source_node_id;
 								const pinned = cap.pinned === 1;
+								const revoked = cap.status === "revoked";
+								const KindIcon = KIND_ICONS[cap.kind] ?? PackageOpen;
 								return (
 									<div
 										key={cap.id}
 										className={`ledger-card${pinned ? " pinned" : ""}`}
-										style={cap.status === "revoked" ? { opacity: 0.62 } : undefined}
+										style={{
+											gap: 6,
+											padding: "10px 11px",
+											...(revoked ? { opacity: 0.62 } : {}),
+										}}
 									>
 										<div className="ledger-card-head">
 											<div
@@ -344,34 +429,62 @@ export function LedgerFrontierDrawer() {
 													gap: 5,
 													flexWrap: "wrap",
 													minWidth: 0,
+													flex: 1,
 												}}
 											>
 												<span
 													className={`ledger-kind-tag ${KIND_CLASS[cap.kind] || "kind-misc"}`}
 												>
-													{cap.kind}
+													<KindIcon size={10} strokeWidth={2} aria-hidden="true" />
+													<span>{cap.kind}</span>
 												</span>
 												<span
 													className="ledger-card-title"
-													style={{ whiteSpace: "normal" }}
+													style={{ whiteSpace: "normal", flex: 1 }}
 													title={`${cap.holder} -> ${cap.verb} -> ${cap.object}`}
 												>
-													{cap.holder}{" "}
-													<span style={{ color: "var(--text-muted)" }}>→</span>{" "}
-													{cap.verb}{" "}
-													<span style={{ color: "var(--text-muted)" }}>→</span>{" "}
-													{cap.object}
+													<span
+														style={{
+															display: "inline-flex",
+															alignItems: "center",
+															flexWrap: "wrap",
+															gap: 4,
+															minWidth: 0,
+														}}
+													>
+														<span>{cap.holder}</span>
+														<ArrowRight
+															size={11}
+															strokeWidth={1.8}
+															aria-hidden="true"
+															style={{ color: "var(--text-muted)", flexShrink: 0 }}
+														/>
+														<span>{cap.verb}</span>
+														<ArrowRight
+															size={11}
+															strokeWidth={1.8}
+															aria-hidden="true"
+															style={{ color: "var(--text-muted)", flexShrink: 0 }}
+														/>
+														<span>{cap.object}</span>
+													</span>
 												</span>
 											</div>
 											<button
 												type="button"
 												className="ledger-pin-btn"
 												title={pinned ? "取消钉选" : "钉选到账本顶部"}
+												aria-label={pinned ? "取消钉选" : "钉选到账本顶部"}
 												aria-pressed={pinned}
 												disabled={busyKey !== null}
+												style={pinned ? { color: "var(--amber)" } : undefined}
 												onClick={() => void toggleCapPin(cap)}
 											>
-												{pinned ? "★" : "☆"}
+												{pinned ? (
+													<Pin size={13} strokeWidth={1.8} aria-hidden="true" />
+												) : (
+													<PinOff size={13} strokeWidth={1.8} aria-hidden="true" />
+												)}
 											</button>
 										</div>
 										{cap.value_summary ? (
@@ -380,6 +493,7 @@ export function LedgerFrontierDrawer() {
 												style={{
 													color: "var(--accent)",
 													whiteSpace: "pre-wrap",
+													fontSize: 11.5,
 												}}
 											>
 												{cap.value_summary}
@@ -388,7 +502,7 @@ export function LedgerFrontierDrawer() {
 										{cap.evidence ? (
 											<div
 												className="ledger-card-meta"
-												style={{ whiteSpace: "pre-wrap" }}
+												style={{ whiteSpace: "pre-wrap", lineHeight: 1.5 }}
 											>
 												证据：{cap.evidence}
 											</div>
@@ -401,12 +515,8 @@ export function LedgerFrontierDrawer() {
 												flexWrap: "wrap",
 											}}
 										>
-											{cap.status === "revoked" ? (
-												<span className="badge danger">已作废</span>
-											) : null}
-											{cap.verified === 1 ? (
-												<span className="badge ok">已验证</span>
-											) : null}
+											{revoked ? <span className="badge danger">已作废</span> : null}
+											{cap.verified === 1 ? <span className="badge ok">已验证</span> : null}
 											{pinned ? <span className="badge warn">钉选</span> : null}
 											<span
 												className="ledger-card-meta"
@@ -419,18 +529,26 @@ export function LedgerFrontierDrawer() {
 											<button
 												type="button"
 												className="node-quick-action"
+												title={revoked ? "恢复该能力条目" : "作废该能力条目"}
 												disabled={busyKey !== null}
 												onClick={() => void toggleCapStatus(cap)}
 											>
-												{cap.status === "active" ? "作废" : "恢复"}
+												{revoked ? (
+													<RotateCcw size={11} strokeWidth={1.8} aria-hidden="true" />
+												) : (
+													<PowerOff size={11} strokeWidth={1.8} aria-hidden="true" />
+												)}
+												<span>{revoked ? "恢复" : "作废"}</span>
 											</button>
 											<button
 												type="button"
 												className="node-quick-action"
+												title="删除能力条目"
 												disabled={busyKey !== null}
 												onClick={() => void removeCapability(cap)}
 											>
-												删除
+												<Trash size={11} strokeWidth={1.8} aria-hidden="true" />
+												<span>删除</span>
 											</button>
 											{sourceNodeId ? (
 												<button
@@ -439,7 +557,8 @@ export function LedgerFrontierDrawer() {
 													title="打开能力来源节点子窗口"
 													onClick={() => openNodeWindow(sourceNodeId)}
 												>
-													跳来源节点
+													<ExternalLink size={11} strokeWidth={1.8} aria-hidden="true" />
+													<span>跳来源节点</span>
 												</button>
 											) : null}
 										</div>
@@ -448,7 +567,7 @@ export function LedgerFrontierDrawer() {
 							})
 						)}
 
-						<div className="ledger-card">
+						<div className="ledger-card" style={{ gap: 8, padding: "10px 11px" }}>
 							<button
 								type="button"
 								className="btn-xs"
@@ -456,7 +575,12 @@ export function LedgerFrontierDrawer() {
 								aria-expanded={capFormOpen}
 								onClick={() => setCapFormOpen((v) => !v)}
 							>
-								{capFormOpen ? "▾ 收起手动登记表单" : "▸ 手动登记共享能力"}
+								{capFormOpen ? (
+									<ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
+								) : (
+									<ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" />
+								)}
+								<span>{capFormOpen ? "收起手动登记表单" : "手动登记共享能力"}</span>
 							</button>
 							{capFormOpen ? (
 								<>
@@ -552,7 +676,8 @@ export function LedgerFrontierDrawer() {
 										}
 										onClick={() => void submitCapability()}
 									>
-										{busyKey === "cap:new" ? "提交中…" : "提交共享能力"}
+										<Plus size={13} strokeWidth={1.8} aria-hidden="true" />
+										<span>{busyKey === "cap:new" ? "提交中…" : "提交共享能力"}</span>
 									</button>
 								</>
 							) : null}
@@ -566,6 +691,7 @@ export function LedgerFrontierDrawer() {
 									key={filterId}
 									type="button"
 									className={`node-quick-action${frontierFilter === filterId ? " active" : ""}`}
+									aria-pressed={frontierFilter === filterId}
 									onClick={() => setFrontierFilter(filterId)}
 								>
 									{label} ({frontierCounts[filterId]})
@@ -574,17 +700,37 @@ export function LedgerFrontierDrawer() {
 						</div>
 
 						{filteredFrontier.length === 0 ? (
-							<div className="mono-sm">当前筛选条件下暂无覆盖前沿单元。</div>
+							<div
+								className="ledger-card"
+								style={{
+									alignItems: "center",
+									textAlign: "center",
+									gap: 8,
+									padding: "22px 14px",
+									borderStyle: "dashed",
+									background: "transparent",
+								}}
+							>
+								<ListFilter
+									size={22}
+									strokeWidth={1.5}
+									aria-hidden="true"
+									style={{ color: "var(--text-muted)" }}
+								/>
+								<span className="mono-sm">当前筛选条件下暂无覆盖前沿单元。</span>
+							</div>
 						) : (
-							<div className="frontier-grid">
+							<div className="frontier-grid" style={{ gap: 8 }}>
 								{filteredFrontier.map((cell) => {
 									const state = (cell.state || "untested") as FrontierState;
 									const linkedNodeId = cell.linked_node_id;
+									const StateIcon = FRONTIER_STATE_ICONS[state] ?? CircleDot;
 									return (
 										<div
 											key={cell.id}
 											className={`frontier-row state-${state}`}
 											data-state={state}
+											style={{ gap: 7, padding: "9px 11px" }}
 										>
 											<div
 												style={{
@@ -599,7 +745,8 @@ export function LedgerFrontierDrawer() {
 													className={`frontier-state-pill state-${state}`}
 													data-state={state}
 												>
-													{FRONTIER_STATE_LABELS[state] || state}
+													<StateIcon size={10} strokeWidth={2} aria-hidden="true" />
+													<span>{FRONTIER_STATE_LABELS[state] || state}</span>
 												</span>
 												<span
 													className="frontier-row-main"
@@ -615,7 +762,8 @@ export function LedgerFrontierDrawer() {
 														title="打开绑定的节点子窗口"
 														onClick={() => openNodeWindow(linkedNodeId)}
 													>
-														打开节点
+														<ExternalLink size={11} strokeWidth={1.8} aria-hidden="true" />
+														<span>打开节点</span>
 													</button>
 												) : null}
 											</div>
@@ -687,7 +835,8 @@ export function LedgerFrontierDrawer() {
 														void setFrontierState(cell, "waived")
 													}
 												>
-													Waive 跳过
+													<Ban size={11} strokeWidth={1.8} aria-hidden="true" />
+													<span>Waive 跳过</span>
 												</button>
 												<button
 													type="button"
@@ -697,7 +846,8 @@ export function LedgerFrontierDrawer() {
 														void setFrontierState(cell, "verified_clean")
 													}
 												>
-													标记无洞 Clean
+													<CircleCheck size={11} strokeWidth={1.8} aria-hidden="true" />
+													<span>标记无洞 Clean</span>
 												</button>
 												<button
 													type="button"
@@ -707,7 +857,12 @@ export function LedgerFrontierDrawer() {
 														void setFrontierState(cell, "vulnerable")
 													}
 												>
-													标记漏洞
+													<TriangleExclamationPoint
+														size={11}
+														strokeWidth={1.8}
+														aria-hidden="true"
+													/>
+													<span>标记漏洞</span>
 												</button>
 											</div>
 										</div>
@@ -716,7 +871,7 @@ export function LedgerFrontierDrawer() {
 							</div>
 						)}
 
-						<div className="ledger-card">
+						<div className="ledger-card" style={{ gap: 8, padding: "10px 11px" }}>
 							<button
 								type="button"
 								className="btn-xs"
@@ -724,7 +879,12 @@ export function LedgerFrontierDrawer() {
 								aria-expanded={frontierFormOpen}
 								onClick={() => setFrontierFormOpen((v) => !v)}
 							>
-								{frontierFormOpen ? "▾ 收起新增前沿表单" : "▸ 新增待测前沿"}
+								{frontierFormOpen ? (
+									<ChevronDown size={12} strokeWidth={1.8} aria-hidden="true" />
+								) : (
+									<ChevronRight size={12} strokeWidth={1.8} aria-hidden="true" />
+								)}
+								<span>{frontierFormOpen ? "收起新增前沿表单" : "新增待测前沿"}</span>
 							</button>
 							{frontierFormOpen ? (
 								<>
@@ -790,7 +950,8 @@ export function LedgerFrontierDrawer() {
 										}
 										onClick={() => void submitFrontier()}
 									>
-										{busyKey === "frontier:new" ? "提交中…" : "新增待测前沿"}
+										<Plus size={13} strokeWidth={1.8} aria-hidden="true" />
+										<span>{busyKey === "frontier:new" ? "提交中…" : "新增待测前沿"}</span>
 									</button>
 								</>
 							) : null}

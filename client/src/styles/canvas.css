@@ -4,6 +4,177 @@
    capability ledger & coverage frontier · React Flow overrides
    ========================================================================== */
 
+/* ── Push-layout research workspace (zero-overlap canvas + node panel) ───── */
+.ops-workspace-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.ops-canvas-stage {
+  flex: 1 1 0;
+  min-width: 320px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ops-canvas-stage > .ops-canvas-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  height: auto;
+}
+
+/* Push, don't overlay: panel is a flex sibling of the canvas stage */
+.node-subwin-panel {
+  position: relative;
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  width: clamp(400px, 38%, 540px);
+  min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg);
+  overflow: hidden;
+  z-index: 2;
+  container-type: inline-size;
+  container-name: subwin-panel;
+  animation: node-subwin-panel-in var(--duration-slow) var(--ease-out);
+}
+
+.node-subwin-panel.is-side-by-side {
+  width: clamp(680px, 56%, 860px);
+}
+
+.node-subwin-panel.is-collapsed,
+.node-subwin-panel[hidden] {
+  display: none !important;
+}
+
+@keyframes node-subwin-panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.node-subwin-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-shrink: 0;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  box-shadow: var(--surface-highlight);
+}
+
+.node-subwin-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-subwin-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.node-subwin-panel-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--duration-fast), color var(--duration-fast),
+    border-color var(--duration-fast);
+}
+
+.node-subwin-panel-close:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+  color: var(--text);
+}
+
+.node-subwin-panel-body {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px 12px 12px;
+  overflow: hidden;
+}
+
+.node-subwin-panel.is-side-by-side .node-subwin-panel-body {
+  flex-direction: row;
+}
+
+.node-subwin-panel-body > .node-subwin {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Direct child sub-window fills the pushed panel edge-to-edge */
+.node-subwin-panel > .node-subwin {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Allow legacy dock markup to live inside the pushed panel without overlaying */
+.node-subwin-panel > .node-subwin-dock,
+.node-subwin-panel-body > .node-subwin-dock {
+  position: static;
+  inset: auto;
+  width: auto;
+  max-width: none;
+  z-index: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  pointer-events: auto;
+}
+
+.node-subwin-panel .node-subwin-dock > div {
+  pointer-events: auto;
+}
+
 /* ── Ops Panel ───────────────────────────────────────────────────────────── */
 .ops-panel {
   position: relative;
@@ -44,6 +215,8 @@
   display: flex;
   flex-direction: column;
   position: relative;
+  container-type: inline-size;
+  container-name: ops-panel;
 }
 
 /* Legacy ops header (kept tidy for existing panels) */
@@ -235,13 +408,34 @@
   border-radius: var(--radius-pill);
   border: 1px solid var(--glass-border);
   background: var(--glass-bg);
-  -webkit-backdrop-filter: blur(var(--blur-md)) saturate(160%);
-  backdrop-filter: blur(var(--blur-md)) saturate(160%);
-  box-shadow: var(--shadow-md), var(--glass-highlight);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-md), var(--surface-highlight);
   color: var(--text);
   font-size: 11.5px;
   line-height: 1;
   white-space: nowrap;
+  overflow: hidden;
+}
+
+@container ops-panel (max-width: 640px) {
+  .canvas-hud {
+    gap: 3px;
+    padding: 0 6px;
+  }
+  .canvas-hud-count,
+  .canvas-hud-divider {
+    display: none;
+  }
+  .canvas-hud-btn {
+    padding: 0 6px;
+  }
+}
+
+@container ops-panel (max-width: 520px) {
+  .canvas-hud-btn > span:not(.canvas-hud-badge) {
+    display: none;
+  }
 }
 
 .canvas-hud-title {
@@ -464,6 +658,72 @@
 
 .ops-canvas-wrap .react-flow__edge-path {
   stroke: var(--border-strong);
+  transition: stroke var(--duration-fast) var(--ease-out),
+    stroke-width var(--duration-fast) var(--ease-out);
+}
+
+.ops-canvas-wrap .react-flow__edge:hover .react-flow__edge-path {
+  stroke: rgba(var(--accent-rgb), 0.55);
+}
+
+/* Animated lineage / execution glow edge */
+.glow-edge-animated {
+  --edge-glow-color: var(--accent);
+  --edge-glow-rgb: var(--accent-rgb);
+}
+
+.ops-canvas-wrap .react-flow__edge.glow-edge-animated .react-flow__edge-path,
+.ops-canvas-wrap .react-flow__edge-path.glow-edge-animated,
+.ops-canvas-wrap .react-flow__edge.glow-edge-animated path,
+.glow-edge-animated .react-flow__edge-path,
+path.glow-edge-animated,
+line.glow-edge-animated {
+  stroke: var(--edge-glow-color, var(--accent)) !important;
+  stroke-width: 2.1 !important;
+  stroke-linecap: round;
+  stroke-dasharray: 7 7;
+  filter: drop-shadow(0 0 4px rgba(var(--edge-glow-rgb, var(--accent-rgb)), 0.75))
+    drop-shadow(0 0 10px rgba(var(--edge-glow-rgb, var(--accent-rgb)), 0.30));
+  animation: glow-edge-dash 1.05s linear infinite;
+  will-change: stroke-dashoffset;
+}
+
+.glow-edge-animated.edge-ok,
+.glow-edge-animated.is-ok,
+.glow-edge-animated[data-tone="ok"],
+.glow-edge-animated[data-tone="success"] {
+  --edge-glow-color: var(--green);
+  --edge-glow-rgb: var(--green-rgb);
+}
+
+.glow-edge-animated.edge-warn,
+.glow-edge-animated.is-warn,
+.glow-edge-animated[data-tone="warn"] {
+  --edge-glow-color: var(--amber);
+  --edge-glow-rgb: var(--amber-rgb);
+}
+
+.glow-edge-animated.edge-danger,
+.glow-edge-animated.is-danger,
+.glow-edge-animated[data-tone="danger"],
+.glow-edge-animated[data-tone="finding"] {
+  --edge-glow-color: var(--danger);
+  --edge-glow-rgb: var(--danger-rgb);
+}
+
+.glow-edge-animated.edge-cyan,
+.glow-edge-animated[data-tone="cyan"] {
+  --edge-glow-color: var(--cyan);
+  --edge-glow-rgb: var(--cyan-rgb);
+}
+
+@keyframes glow-edge-dash {
+  from {
+    stroke-dashoffset: 28;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
 }
 
 .ops-canvas-wrap .react-flow__attribution {
@@ -472,63 +732,106 @@
 
 /* ── Canvas Node Cards ───────────────────────────────────────────────────── */
 .ops-node-card {
+  --node-accent: var(--accent);
+  --node-accent-rgb: var(--accent-rgb);
   position: relative;
   width: 248px;
   min-height: 78px;
-  padding: 9px 11px;
-  border-radius: var(--radius-md);
+  padding: 11px 12px 10px;
+  border-radius: 12px;
   border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
   background: var(--bg-surface);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--bg-elevated) 68%, var(--bg-surface)),
+    var(--bg-surface) 58%
+  );
   color: var(--text);
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--surface-highlight), var(--shadow-sm);
   display: flex;
   flex-direction: column;
   gap: 5px;
   transition: border-color var(--duration-fast) var(--ease-out),
     box-shadow var(--duration-fast) var(--ease-out),
-    background var(--duration-fast) var(--ease-out);
+    background var(--duration-fast) var(--ease-out),
+    transform var(--duration-fast) var(--ease-out),
+    opacity 180ms ease,
+    filter 180ms ease;
+}
+
+/* Light theme: crisp white cards with ceramic elevation off the slate canvas */
+[data-theme="light"] .ops-node-card {
+  background: #ffffff;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 18px rgba(15, 23, 42, 0.05);
+}
+
+.ops-node-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 12px 12px 0 0;
+  background: linear-gradient(
+    90deg,
+    var(--node-accent),
+    color-mix(in srgb, var(--node-accent) 42%, transparent) 55%,
+    transparent 94%
+  );
+  box-shadow: 0 0 12px color-mix(in srgb, var(--node-accent) 50%, transparent);
+  opacity: 0.95;
+  pointer-events: none;
 }
 
 .ops-node-card:hover {
   border-color: var(--border-strong);
-  border-left-color: var(--accent);
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--surface-highlight), var(--shadow-md),
+    0 0 0 1px rgba(var(--node-accent-rgb), 0.10);
+  transform: translateY(-1px);
 }
 
 .ops-node-card.selected {
   border-color: rgba(var(--accent-rgb), 0.75);
-  border-left-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.22), var(--shadow-md);
+  box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.22), var(--surface-highlight),
+    var(--shadow-md);
 }
 
 .ops-node-card.type-scope {
-  border-left-color: var(--cyan);
+  --node-accent: var(--cyan);
+  --node-accent-rgb: var(--cyan-rgb);
 }
 
 .ops-node-card.type-asset {
-  border-left-color: #60a5fa;
+  --node-accent: var(--blue);
+  --node-accent-rgb: var(--blue-rgb);
 }
 
 .ops-node-card.type-intent {
-  border-left-color: var(--amber);
+  --node-accent: var(--amber);
+  --node-accent-rgb: var(--amber-rgb);
 }
 
 .ops-node-card.type-step {
-  border-left-color: var(--violet);
+  --node-accent: var(--violet);
+  --node-accent-rgb: var(--violet-rgb);
 }
 
 .ops-node-card.type-finding {
-  border-left-color: var(--danger);
+  --node-accent: var(--danger);
+  --node-accent-rgb: var(--danger-rgb);
 }
 
 .ops-node-card.type-report {
-  border-left-color: var(--green);
+  --node-accent: var(--green);
+  --node-accent-rgb: var(--green-rgb);
 }
 
 .ops-node-card.type-group,
 .ops-node-card.type-analysis {
-  border-left-color: var(--accent);
+  --node-accent: var(--accent);
+  --node-accent-rgb: var(--accent-rgb);
 }
 
 .ops-node-top {
@@ -595,24 +898,27 @@
 @keyframes ops-pulse-ring {
   0% {
     box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0.4), 0 0 16px rgba(var(--cyan-rgb), 0.14),
-      var(--shadow-sm);
+      var(--surface-highlight), var(--shadow-sm);
   }
   70% {
     box-shadow: 0 0 0 7px rgba(var(--accent-rgb), 0), 0 0 22px rgba(var(--cyan-rgb), 0.26),
-      var(--shadow-sm);
+      var(--surface-highlight), var(--shadow-sm);
   }
   100% {
     box-shadow: 0 0 0 0 rgba(var(--accent-rgb), 0), 0 0 16px rgba(var(--cyan-rgb), 0.14),
-      var(--shadow-sm);
+      var(--surface-highlight), var(--shadow-sm);
   }
 }
 
 /* Human verdicts */
 .ops-node-card.ops-node-verdict-confirmed {
+  --node-accent: var(--green);
+  --node-accent-rgb: var(--green-rgb);
   border-color: rgba(var(--green-rgb), 0.42);
-  border-left-color: var(--green);
-  background: linear-gradient(180deg, rgba(var(--green-rgb), 0.1), var(--bg-surface) 58%);
-  box-shadow: 0 0 0 1px rgba(var(--green-rgb), 0.14), var(--shadow-sm);
+  background: var(--bg-surface);
+  background: linear-gradient(180deg, rgba(var(--green-rgb), 0.10), var(--bg-surface) 58%);
+  box-shadow: 0 0 0 1px rgba(var(--green-rgb), 0.14), var(--surface-highlight),
+    var(--shadow-sm);
 }
 
 .ops-node-card.ops-node-verdict-confirmed .ops-node-badges .ops-badge-verdict {
@@ -620,9 +926,12 @@
 }
 
 .ops-node-card.ops-node-verdict-refuted {
+  --node-accent: var(--danger);
+  --node-accent-rgb: var(--danger-rgb);
   border-color: rgba(var(--danger-rgb), 0.34);
-  border-left-color: var(--danger);
+  background: var(--bg-surface);
   background: linear-gradient(180deg, rgba(var(--danger-rgb), 0.08), var(--bg-surface) 58%);
+  box-shadow: var(--surface-highlight), var(--shadow-sm);
   opacity: 0.82;
 }
 
@@ -636,9 +945,11 @@
 }
 
 .ops-node-card.ops-node-verdict-waived {
+  --node-accent: var(--text-muted);
+  --node-accent-rgb: var(--text-muted-rgb);
   border-color: var(--border);
-  border-left-color: var(--text-muted);
   background: var(--overlay-1);
+  box-shadow: var(--surface-highlight);
   opacity: 0.6;
   filter: saturate(0.25);
 }
@@ -648,16 +959,53 @@
   opacity: 0.86;
 }
 
+/* Lineage focus & contextual dimming */
+.ops-node-card.is-dimmed {
+  opacity: 0.62;
+  filter: saturate(0.75);
+  transition: opacity 180ms ease, filter 180ms ease;
+}
+
+.ops-node-card.is-dimmed:hover {
+  opacity: 0.78;
+}
+
+[data-theme="light"] .ops-node-card.is-dimmed {
+  opacity: 0.68;
+  filter: none;
+}
+
+[data-theme="light"] .ops-node-card.is-dimmed:hover {
+  opacity: 0.84;
+}
+
+.ops-node-card.is-lineage-focus {
+  border-color: rgba(var(--accent-rgb), 0.55);
+  box-shadow: 0 0 0 1px rgba(var(--accent-rgb), 0.25), var(--surface-highlight),
+    var(--shadow-md);
+}
+
+.ops-node-card.is-lineage-focus::before {
+  opacity: 1;
+  box-shadow: 0 0 16px rgba(var(--accent-rgb), 0.70);
+}
+
 /* Group node */
 .ops-node-card.ops-node-group {
   margin: 2px 6px 8px 0;
   border: 1px dashed rgba(var(--accent-rgb), 0.5);
-  border-left: 3px solid var(--accent);
   border-radius: var(--radius-md);
+  background: var(--bg-surface);
   background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.09), var(--bg-surface) 55%);
   box-shadow: 5px 5px 0 -1px var(--bg-surface), 5px 5px 0 0 rgba(var(--accent-rgb), 0.24),
-    var(--shadow-sm);
+    var(--surface-highlight), var(--shadow-sm);
   overflow: visible;
+}
+
+[data-theme="light"] .ops-node-card.ops-node-group {
+  background: linear-gradient(180deg, rgba(var(--accent-rgb), 0.07), #ffffff 55%);
+  box-shadow: 5px 5px 0 -1px #ffffff, 5px 5px 0 0 rgba(var(--accent-rgb), 0.24),
+    0 1px 2px rgba(15, 23, 42, 0.06), 0 6px 18px rgba(15, 23, 42, 0.05);
 }
 
 .ops-node-card.ops-node-group::after {
@@ -912,9 +1260,9 @@
   border-radius: var(--radius-lg);
   border: 1px solid var(--border-strong);
   background: color-mix(in srgb, var(--bg-surface) 90%, transparent);
-  -webkit-backdrop-filter: blur(var(--blur-md)) saturate(150%);
-  backdrop-filter: blur(var(--blur-md)) saturate(150%);
-  box-shadow: var(--shadow-lg), var(--glass-highlight);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--shadow-lg), var(--surface-highlight);
   color: var(--text);
 }
 
@@ -1402,7 +1750,6 @@
   white-space: pre;
   overflow: auto;
   max-height: 420px;
-  scrollbar-width: thin;
 }
 
 .dual-track-code code {
@@ -1425,6 +1772,161 @@
 
 .dual-track-code .code-number {
   color: var(--amber);
+}
+
+.dual-track-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.dual-track-toolbar-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.dual-track-info-banner {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(var(--cyan-rgb), 0.26);
+  background: rgba(var(--cyan-rgb), 0.07);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+/* Scrollable code body with sticky line-number gutter */
+.dual-track-code-wrap {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  min-width: 0;
+  max-height: 420px;
+  overflow: auto;
+  background: var(--code-bg);
+}
+
+.dual-track-code-wrap::-webkit-scrollbar {
+  height: 7px;
+  width: 7px;
+}
+
+.dual-track-code-wrap::-webkit-scrollbar-track {
+  background: rgba(148, 163, 184, 0.08);
+  border-radius: 999px;
+}
+
+.dual-track-code-wrap::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.42);
+  border-radius: 999px;
+}
+
+.dual-track-code-wrap::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.65);
+}
+
+/* Semantic zoom overview mode (zoom < 0.92): counter-scaled >= 12px effective screen titles */
+.ops-node-card.is-compact-zoom {
+  padding: 10px 12px;
+  gap: 5px;
+}
+
+.ops-node-card.is-compact-zoom .ops-node-kind {
+  font-size: clamp(11px, calc(10.5px / var(--rf-zoom, 1)), 17px);
+}
+
+.ops-node-card.is-compact-zoom .ops-node-title,
+.ops-node-card.is-compact-zoom .ops-node-dualname .semantic-name {
+  font-size: clamp(13px, calc(12.6px / var(--rf-zoom, 1)), 23px);
+  font-weight: 700;
+  line-height: 1.24;
+  -webkit-line-clamp: 2;
+}
+
+.ops-node-card.is-compact-zoom .ops-node-dualname .original-name {
+  font-size: clamp(11px, calc(10.5px / var(--rf-zoom, 1)), 17px);
+}
+
+.ops-node-card.is-compact-zoom .ops-node-summary {
+  display: none;
+}
+
+.ops-node-card.is-compact-zoom .ops-badge-re-addr {
+  font-size: clamp(10.5px, calc(10px / var(--rf-zoom, 1)), 16px);
+  padding: 2px 7px;
+}
+
+@container subwin-panel (max-width: 600px) {
+  .dual-track-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .dual-track-pane-header {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .dual-track-code-wrap {
+    max-height: 240px;
+  }
+  .dual-track-code-wrap .dual-track-code {
+    font-size: 10px;
+    line-height: 1.62;
+    padding: 9px 8px;
+  }
+  .dual-track-code-wrap .dual-track-linenos {
+    font-size: 9.5px;
+    line-height: 1.62;
+    padding: 9px 5px 9px 7px;
+  }
+}
+
+.dual-track-linenos {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  padding: 11px 8px 11px 10px;
+  border-right: 1px solid var(--border-subtle);
+  background: var(--code-bg);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 19px;
+  text-align: right;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.dual-track-linenos span {
+  display: block;
+  min-width: 1.8em;
+}
+
+.dual-track-code-wrap > .dual-track-code {
+  flex: 1 0 auto;
+  width: auto;
+  max-height: none;
+  overflow: visible;
+  margin: 0;
+  border-radius: 0;
+  background: transparent;
+  line-height: 19px;
+}
+
+.dual-track-pane-title .ops-badge-re-addr {
+  flex-shrink: 0;
 }
 
 .dual-track-kv-wrap {
@@ -1857,8 +2359,72 @@
   text-decoration: line-through;
 }
 
+/* Pushed panel gracefully stacks only when the canvas workspace is truly narrow */
+@container ops-panel (max-width: 640px) {
+  .ops-workspace-split {
+    flex-direction: column;
+  }
+
+  .ops-canvas-stage {
+    flex: 1 1 48%;
+    min-width: 0;
+  }
+
+  .node-subwin-panel,
+  .node-subwin-panel.is-side-by-side {
+    width: 100%;
+    flex: 1 1 52%;
+    border-left: none;
+    border-top: 1px solid var(--border);
+    animation-name: node-subwin-panel-in-up;
+  }
+}
+
+/* Side-by-side split panes between 641-860px: keep the drawer readable without clipping */
+@container ops-panel (min-width: 641px) and (max-width: 860px) {
+  .ops-canvas-stage {
+    min-width: 0;
+  }
+
+  .node-subwin-panel {
+    width: clamp(400px, 48%, 420px);
+  }
+
+  .node-subwin-panel.is-side-by-side {
+    width: min(50%, 480px);
+  }
+}
+
+@keyframes node-subwin-panel-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* ── Responsive ──────────────────────────────────────────────────────────── */
 @media (max-width: 1100px) {
+  .ops-workspace-split {
+    flex-direction: column;
+  }
+
+  .ops-canvas-stage {
+    flex: 1 1 48%;
+    min-width: 0;
+  }
+
+  .node-subwin-panel,
+  .node-subwin-panel.is-side-by-side {
+    width: 100%;
+    flex: 1 1 52%;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+
   .dual-track-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1911,11 +2477,21 @@
   .frontier-state-pill.state-running::before,
   .frontier-state-pill[data-state="running"]::before,
   .node-subwin-dock,
+  .node-subwin-panel,
+  .ops-canvas-wrap .react-flow__edge.glow-edge-animated .react-flow__edge-path,
+  .ops-canvas-wrap .react-flow__edge.glow-edge-animated path,
+  .glow-edge-animated .react-flow__edge-path,
+  path.glow-edge-animated,
+  .node-subwin-panel-body,
+  .ledger-drawer {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .ops-node-card,
   .ops-node-quick-actions,
-  .ledger-drawer,
   .ledger-card,
   .frontier-row {
-    animation: none !important;
     transition: none !important;
   }
 }

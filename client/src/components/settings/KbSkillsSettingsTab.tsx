@@ -1,25 +1,44 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type CSSProperties, type FormEvent } from "react";
+import {
+	Check,
+	ChevronDown,
+	ChevronRight,
+	FolderCog,
+	FolderOpen,
+	Library,
+	ListChecks,
+	Plus,
+	RefreshCw,
+	Search,
+	Trash,
+	WandSparkles,
+	X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { KbPreset, KbSource, SkillBundle } from "../../types";
 
-function SectionIcon({ path }: { path: string }) {
+function SectionIcon({ icon: Icon }: { icon: LucideIcon }) {
 	return (
 		<span className="settings-section-icon">
-			<svg
-				width="14"
-				height="14"
-				viewBox="0 0 24 24"
-				fill="none"
-				stroke="currentColor"
-				strokeWidth="1.7"
-				strokeLinecap="round"
-				strokeLinejoin="round"
-				dangerouslySetInnerHTML={{ __html: path }}
-			/>
+			<Icon size={14} strokeWidth={1.65} aria-hidden="true" />
 		</span>
 	);
 }
+
+const ICON_BTN_STYLE: CSSProperties = {
+	display: "inline-flex",
+	alignItems: "center",
+	gap: "5px",
+};
+
+const SUBTITLE_STYLE: CSSProperties = {
+	display: "inline-flex",
+	alignItems: "center",
+	gap: "6px",
+	fontSize: "12px",
+};
 
 export function KbSkillsSettingsTab() {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
@@ -183,7 +202,7 @@ export function KbSkillsSettingsTab() {
 			<section className="settings-section-card" id="kbSourcesCard">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>' />
+						<SectionIcon icon={Library} />
 						<span>知识库源管理</span>
 					</div>
 					<div className="settings-section-actions">
@@ -193,7 +212,7 @@ export function KbSkillsSettingsTab() {
 					</div>
 				</div>
 				<div className="settings-section-desc">
-					知识库以只读方式挂载到当前工作区，供 Agent 检索引用。外部 sec-arsenal/kb 会自动作为只读知识源参与检索。
+					知识库以只读方式挂载供 Agent 检索；SEC Arsenal 会自动作为只读来源参与检索。
 				</div>
 
 				<div className="settings-section-body">
@@ -215,7 +234,7 @@ export function KbSkillsSettingsTab() {
 									<span className="badge">{arsenalKb.file_count} 篇文档</span>
 								</div>
 								<div className="kb-row-desc">
-									外部 sec-arsenal 安全知识库，自动参与检索与读取，不会写入或覆盖用户挂载。
+									外部安全知识库，自动参与检索与读取，不会覆盖用户挂载。
 								</div>
 								<div className="kb-row-path">{arsenalKb.root_path}</div>
 							</div>
@@ -228,7 +247,7 @@ export function KbSkillsSettingsTab() {
 						</div>
 					) : (
 						<div className="settings-section-desc">
-							未检测到外部 SEC Arsenal KB。若同级存在 sec-arsenal/kb 目录，将自动只读挂载并显示文档篇数。
+							未检测到外部 SEC Arsenal KB；同级存在 sec-arsenal/kb 时将自动只读挂载。
 						</div>
 					)}
 
@@ -249,7 +268,13 @@ export function KbSkillsSettingsTab() {
 								gap: "8px",
 							}}
 						>
-							<span className="settings-section-title" style={{ fontSize: "12px" }}>
+							<span className="settings-section-title" style={SUBTITLE_STYLE}>
+								<FolderOpen
+									size={13}
+									strokeWidth={1.65}
+									aria-hidden="true"
+									style={{ color: "var(--accent)" }}
+								/>
 								本地预设一键挂载
 							</span>
 							<span className="mono-sm">{kbPresets.length} 个预设</span>
@@ -268,15 +293,25 @@ export function KbSkillsSettingsTab() {
 											type="button"
 											id={`btnMountKbPreset-${idx}`}
 											className="btn-secondary btn-xs"
+											style={{ ...ICON_BTN_STYLE, maxWidth: "100%" }}
 											title={`${preset.kind} · ${preset.rootPath}`}
 											disabled={!preset.exists || !activeWsId || mounted}
 											onClick={() => void handleMountPreset(preset)}
 										>
-											{mounted
-												? `${preset.name}（已挂载）`
-												: preset.exists
-													? `+ 挂载 ${preset.name}`
-													: `${preset.name}（路径不存在）`}
+											{mounted ? (
+												<Check size={11} strokeWidth={1.65} aria-hidden="true" />
+											) : preset.exists ? (
+												<Plus size={11} strokeWidth={1.65} aria-hidden="true" />
+											) : (
+												<X size={11} strokeWidth={1.65} aria-hidden="true" />
+											)}
+											<span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+												{mounted
+													? `${preset.name}（已挂载）`
+													: preset.exists
+														? `挂载 ${preset.name}`
+														: `${preset.name}（路径不存在）`}
+											</span>
 										</button>
 									);
 								})
@@ -295,7 +330,13 @@ export function KbSkillsSettingsTab() {
 							borderTop: "1px solid var(--border)",
 						}}
 					>
-						<div className="settings-section-title" style={{ fontSize: "12px" }}>
+						<div className="settings-section-title" style={SUBTITLE_STYLE}>
+							<FolderCog
+								size={13}
+								strokeWidth={1.65}
+								aria-hidden="true"
+								style={{ color: "var(--accent)" }}
+							/>
 							挂载自定义知识库目录（只读）
 						</div>
 						<div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -332,10 +373,12 @@ export function KbSkillsSettingsTab() {
 								type="submit"
 								id="btnMountKb"
 								className="btn-primary"
+								style={ICON_BTN_STYLE}
 								disabled={
 									kbBusy || !activeWsId || !kbName.trim() || !kbPath.trim()
 								}
 							>
+								<Plus size={13} strokeWidth={1.65} aria-hidden="true" />
 								{kbBusy ? "挂载中..." : "挂载"}
 							</button>
 						</div>
@@ -352,13 +395,19 @@ export function KbSkillsSettingsTab() {
 								borderTop: "1px solid var(--border)",
 							}}
 						>
-							<span className="settings-section-title" style={{ fontSize: "12px" }}>
+							<span className="settings-section-title" style={SUBTITLE_STYLE}>
+								<ListChecks
+									size={13}
+									strokeWidth={1.65}
+									aria-hidden="true"
+									style={{ color: "var(--accent)" }}
+								/>
 								已挂载来源 ({mountedKbSources.length})
 							</span>
 							<span className="mono-sm">共 {kbSources.reduce((n, k) => n + k.file_count, 0)} 篇文档</span>
 						</div>
 						{mountedKbSources.length === 0 ? (
-							<span className="mono-sm">暂无其他手动或预设挂载的知识库来源。</span>
+							<span className="mono-sm">暂无其他手动或预设挂载的知识库来源</span>
 						) : (
 							mountedKbSources.map((kb) => (
 								<div
@@ -394,9 +443,10 @@ export function KbSkillsSettingsTab() {
 										<button
 											type="button"
 											className="btn-xs"
-											style={{ color: "var(--danger)" }}
+											style={{ ...ICON_BTN_STYLE, color: "var(--danger)" }}
 											onClick={() => void handleDeleteKb(kb)}
 										>
+											<Trash size={12} strokeWidth={1.65} aria-hidden="true" />
 											卸载
 										</button>
 									</div>
@@ -410,7 +460,7 @@ export function KbSkillsSettingsTab() {
 			<section className="settings-section-card" id="kbSkillsCard">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/>' />
+						<SectionIcon icon={WandSparkles} />
 						<span>工作区技能源与技能开关</span>
 					</div>
 					<div className="settings-section-actions">
@@ -421,26 +471,43 @@ export function KbSkillsSettingsTab() {
 							type="button"
 							id="btnRefreshSkills"
 							className="btn-xs"
+							style={ICON_BTN_STYLE}
 							onClick={() => void handleRefreshSkills()}
 						>
+							<RefreshCw size={12} strokeWidth={1.65} aria-hidden="true" />
 							刷新技能
 						</button>
 					</div>
 				</div>
 				<div className="settings-section-desc">
-					按能力包分组管理当前工作区技能来源，支持搜索过滤与单技能 / 整包一键启停。SEC Arsenal 外部技能源会自动索引。
+					按能力包分组管理技能来源，支持搜索与单项 / 整包启停；SEC Arsenal 技能源自动索引。
 				</div>
 
 				<div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-					<input
-						id="kbSkillsSearchInput"
-						type="search"
-						className="input-control"
-						style={{ flex: 1, minWidth: "200px" }}
-						value={skillQuery}
-						onChange={(e) => setSkillQuery(e.target.value)}
-						placeholder="搜索技能名称、说明、来源或分组包..."
-					/>
+					<div style={{ position: "relative", flex: 1, minWidth: "200px" }}>
+						<Search
+							size={13}
+							strokeWidth={1.65}
+							aria-hidden="true"
+							style={{
+								position: "absolute",
+								left: "9px",
+								top: "50%",
+								transform: "translateY(-50%)",
+								color: "var(--text-muted)",
+								pointerEvents: "none",
+							}}
+						/>
+						<input
+							id="kbSkillsSearchInput"
+							type="search"
+							className="input-control"
+							style={{ width: "100%", paddingLeft: "27px" }}
+							value={skillQuery}
+							onChange={(e) => setSkillQuery(e.target.value)}
+							placeholder="搜索技能名称、说明、来源或分组包..."
+						/>
+					</div>
 					<span className="mono-sm">
 						显示 {filteredSkills.length} / {skills.length} 项
 					</span>
@@ -487,7 +554,13 @@ export function KbSkillsSettingsTab() {
 												}))
 											}
 										>
-											<span className="bundle-chevron">{isExpanded ? "v" : ">"}</span>
+											<span className="bundle-chevron" aria-hidden="true">
+												{isExpanded ? (
+													<ChevronDown size={12} strokeWidth={1.65} />
+												) : (
+													<ChevronRight size={12} strokeWidth={1.65} />
+												)}
+											</span>
 											<span className="bundle-title">{bundle.name}</span>
 											<span className={`badge ${bundle.enabledCount > 0 ? "ok" : ""}`}>
 												{bundle.enabledCount}/{bundle.totalCount}
@@ -518,11 +591,17 @@ export function KbSkillsSettingsTab() {
 												className={`btn-xs toggle-pill${
 													bundle.enabledCount > 0 ? " on" : ""
 												}`}
+												style={ICON_BTN_STYLE}
 												disabled={!activeWsId}
 												onClick={() =>
 													void handleToggleBundle(bundle, !allEnabled)
 												}
 											>
+												{allEnabled ? (
+													<X size={11} strokeWidth={1.65} aria-hidden="true" />
+												) : (
+													<Check size={11} strokeWidth={1.65} aria-hidden="true" />
+												)}
 												{allEnabled
 													? "全关闭"
 													: bundle.enabledCount > 0
@@ -533,11 +612,13 @@ export function KbSkillsSettingsTab() {
 												<button
 													type="button"
 													className="btn-xs"
+													style={{ ...ICON_BTN_STYLE, color: "var(--danger)" }}
 													title="移除此自定义导入的技能来源"
 													onClick={() =>
 														void handleDeleteSkillSource(removableSource.id)
 													}
 												>
+													<Trash size={11} strokeWidth={1.65} aria-hidden="true" />
 													删除来源
 												</button>
 											)}

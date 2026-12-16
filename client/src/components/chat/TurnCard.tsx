@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { Check, ChevronRight, Copy, RotateCcw, Sparkles } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { ChatTurnItem, PromptImageAttachment } from "../../types";
 import { renderMarkdownSafe } from "../../utils/markdownSafe";
+import { enhanceMarkdownCodeBlocks } from "../../utils/syntaxHighlight";
 import { ToolCallTimeline, formatDurationMs } from "./ToolCallTimeline";
 
 export interface TurnCardProps {
@@ -21,35 +23,6 @@ async function copyToClipboard(text: string): Promise<boolean> {
 		/* clipboard unavailable */
 	}
 	return false;
-}
-
-function escapeHtmlAttr(value: string): string {
-	return value
-		.replace(/&/g, "&amp;")
-		.replace(/"/g, "&quot;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;");
-}
-
-function decorateCodeBlocks(html: string): string {
-	return html.replace(
-		/<pre><code(?:\s+class="([^"]*)")?>([\s\S]*?)<\/code><\/pre>/g,
-		(_match: string, classValue: string | undefined, code: string) => {
-			const langMatch = /(?:^|\s)language-([a-zA-Z0-9_+#.-]+)/.exec(classValue || "");
-			const lang = langMatch ? langMatch[1] : "text";
-			const safeLang = escapeHtmlAttr(lang);
-			const codeAttr = langMatch ? ` class="language-${safeLang}"` : "";
-			return (
-				`<div class="code-block">` +
-				`<div class="code-block-header">` +
-				`<span class="code-block-lang">${safeLang}</span>` +
-				`<button type="button" class="code-block-copy-btn" data-code-copy="true" aria-label="复制代码">复制</button>` +
-				`</div>` +
-				`<pre><code${codeAttr}>${code}</code></pre>` +
-				`</div>`
-			);
-		},
-	);
 }
 
 interface ThinkingAccordionProps {
@@ -89,31 +62,25 @@ function ThinkingAccordion({ thinking, isLive }: ThinkingAccordionProps) {
 				aria-expanded={open}
 				onClick={() => setManualOpen(!open)}
 			>
-				<span className="thinking-dots" aria-hidden="true">
-					{[0, 1, 2].map((idx) => (
-						<span
-							key={idx}
-							className="thinking-dot"
-							style={isLive ? undefined : { animation: "none", opacity: 0.5 }}
-						/>
-					))}
-				</span>
+				<Sparkles
+					size={13}
+					strokeWidth={1.75}
+					aria-hidden="true"
+					style={{
+						flexShrink: 0,
+						color: isLive ? "var(--accent)" : "var(--text-muted)",
+						animation: isLive ? "thinking-breathe 1.6s ease-in-out infinite" : undefined,
+					}}
+				/>
 				<span className="thinking-label">{isLive ? "正在思考..." : "思考过程"}</span>
 				<span className="thinking-duration">{durationText}</span>
-				<svg
+				<ChevronRight
 					className="thinking-chevron"
-					width="14"
-					height="14"
-					viewBox="0 0 24 24"
-					fill="none"
-					stroke="currentColor"
-					strokeWidth="1.9"
-					strokeLinecap="round"
-					strokeLinejoin="round"
+					size={14}
+					strokeWidth={1.9}
 					aria-hidden="true"
-				>
-					<path d="M6 9l6 6 6-6" />
-				</svg>
+					style={{ transform: open ? "rotate(90deg)" : "none" }}
+				/>
 			</button>
 			<div ref={bodyRef} className="thinking-accordion-body">
 				{thinking}
@@ -132,6 +99,8 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 
 	const [streamElapsedMs, setStreamElapsedMs] = useState(0);
 	const streamStartRef = useRef<number | null>(null);
+	const [copied, setCopied] = useState(false);
+	const copyTimerRef = useRef<number | null>(null);
 
 	useEffect(() => {
 		if (!turn.isStreaming) return;
@@ -143,10 +112,16 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 		return () => window.clearInterval(timer);
 	}, [turn.isStreaming]);
 
+	useEffect(() => {
+		return () => {
+			if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+		};
+	}, []);
+
 	const markdownHtml = useMemo(() => {
 		const raw = turn.text || "";
 		if (!raw) return "";
-		return decorateCodeBlocks(renderMarkdownSafe(raw));
+		return enhanceMarkdownCodeBlocks(renderMarkdownSafe(raw));
 	}, [turn.text]);
 
 	const tools = turn.tools || [];
@@ -189,7 +164,7 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 			return;
 		}
 		copyBtn.dataset.copied = "true";
-		copyBtn.textContent = "已复制";
+		copyBtn.textContent = "已复制 ✓";
 		showToast("已复制代码块");
 		window.setTimeout(() => {
 			if (!copyBtn.isConnected) return;
@@ -202,6 +177,13 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 		if (!turn.text) return;
 		const ok = await copyToClipboard(turn.text);
 		showToast(ok ? "已复制全文 Markdown" : "复制失败，请手动选择文本复制");
+		if (!ok) return;
+		setCopied(true);
+		if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+		copyTimerRef.current = window.setTimeout(() => {
+			setCopied(false);
+			copyTimerRef.current = null;
+		}, 1500);
 	}
 
 	async function handlePreviewToolFile(filePath: string, isSource: boolean) {
@@ -253,7 +235,12 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 				<div className="turn-actions">
 					{turn.text && (
 						<button type="button" className="btn-xs" title="复制消息" onClick={handleCopyMarkdown}>
-							复制
+							{copied ? (
+								<Check size={12} strokeWidth={2.1} aria-hidden="true" />
+							) : (
+								<Copy size={12} strokeWidth={1.8} aria-hidden="true" />
+							)}
+							{copied ? "已复制" : "复制"}
 						</button>
 					)}
 					{turn.text && !isStreaming && onResend && (
@@ -263,6 +250,7 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 							title="重新发送这条消息"
 							onClick={() => onResend(turn.text, turn.images)}
 						>
+							<RotateCcw size={12} strokeWidth={1.8} aria-hidden="true" />
 							重发
 						</button>
 					)}
@@ -305,7 +293,12 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 							title="复制全文 Markdown"
 							onClick={handleCopyMarkdown}
 						>
-							复制 Markdown
+							{copied ? (
+								<Check size={12} strokeWidth={2.1} aria-hidden="true" />
+							) : (
+								<Copy size={12} strokeWidth={1.8} aria-hidden="true" />
+							)}
+							{copied ? "已复制" : "复制 Markdown"}
 						</button>
 					)}
 					{metaParts.length > 0 && (

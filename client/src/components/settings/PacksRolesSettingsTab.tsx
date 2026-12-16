@@ -1,27 +1,39 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import {
+	Boxes,
+	Check,
+	FolderTree,
+	Plug,
+	Plus,
+	RefreshCw,
+	Save,
+	UserRound,
+	Users,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { RoleSkillMode, ToolpackMcpSuggestion, ToolpackView } from "../../types";
 
-function SectionIcon({ path }: { path: string }) {
+function SectionIcon({ icon: Icon }: { icon: LucideIcon }) {
 	return (
 		<span className="settings-section-icon">
-			<svg
-				width="14"
-				height="14"
-				viewBox="0 0 24 24"
-				fill="none"
-				stroke="currentColor"
-				strokeWidth="1.7"
-				strokeLinecap="round"
-				strokeLinejoin="round"
-				dangerouslySetInnerHTML={{ __html: path }}
-			/>
+			<Icon size={14} strokeWidth={1.65} aria-hidden="true" />
 		</span>
 	);
 }
 
-export function PacksRolesSettingsTab() {
+const ICON_BTN_STYLE: CSSProperties = {
+	display: "inline-flex",
+	alignItems: "center",
+	gap: "5px",
+};
+
+export function PacksRolesSettingsTab({
+	onDirtyChange,
+}: {
+	onDirtyChange?: (dirty: boolean) => void;
+}) {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const toolpacks = useWorkbenchStore((s) => s.toolpacks);
 	const roleProfiles = useWorkbenchStore((s) => s.roleProfiles);
@@ -35,6 +47,7 @@ export function PacksRolesSettingsTab() {
 	const refreshRoleProfiles = useWorkbenchStore((s) => s.refreshRoleProfiles);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 
+	const [subTab, setSubTab] = useState<"packs" | "roles">("packs");
 	const [packBusyId, setPackBusyId] = useState<string | null>(null);
 
 	const [selectedRoleEditId, setSelectedRoleEditId] = useState("general");
@@ -43,6 +56,7 @@ export function PacksRolesSettingsTab() {
 	const [rolePromptAddon, setRolePromptAddon] = useState("");
 	const [roleSkillSearch, setRoleSkillSearch] = useState("");
 	const [roleEditBusy, setRoleEditBusy] = useState(false);
+	const [syncedRoleId, setSyncedRoleId] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (!activeWsId) return;
@@ -56,11 +70,40 @@ export function PacksRolesSettingsTab() {
 	}, [roleProfiles, selectedRoleEditId]);
 
 	useEffect(() => {
-		if (!activeRoleEdit) return;
+		if (!activeRoleEdit) {
+			setSyncedRoleId(null);
+			return;
+		}
 		setRoleSkillMode(activeRoleEdit.skillMode || "curated");
 		setRoleCustomSkills(activeRoleEdit.customSkills || activeRoleEdit.activeSkills || []);
 		setRolePromptAddon(activeRoleEdit.promptAddon || "");
+		setSyncedRoleId(activeRoleEdit.id);
 	}, [activeRoleEdit?.id, activeRoleEdit?.skillMode, activeRoleEdit?.promptAddon]);
+
+	const roleDraftDirty = useMemo(() => {
+		if (!activeRoleEdit || syncedRoleId !== activeRoleEdit.id) return false;
+		const baselineMode = activeRoleEdit.skillMode || "curated";
+		const baselineCustom = activeRoleEdit.customSkills || activeRoleEdit.activeSkills || [];
+		const sameSkills =
+			roleCustomSkills.length === baselineCustom.length &&
+			[...roleCustomSkills].sort().join("\u0000") ===
+				[...baselineCustom].sort().join("\u0000");
+		return (
+			roleSkillMode !== baselineMode ||
+			!sameSkills ||
+			rolePromptAddon !== (activeRoleEdit.promptAddon || "")
+		);
+	}, [activeRoleEdit, syncedRoleId, roleSkillMode, roleCustomSkills, rolePromptAddon]);
+
+	useEffect(() => {
+		onDirtyChange?.(roleDraftDirty);
+	}, [roleDraftDirty, onDirtyChange]);
+
+	useEffect(() => {
+		return () => {
+			onDirtyChange?.(false);
+		};
+	}, [onDirtyChange]);
 
 	const activeRoleIndex = activeRoleEdit
 		? roleProfiles.findIndex((r) => r.id === activeRoleEdit.id)
@@ -139,10 +182,40 @@ export function PacksRolesSettingsTab() {
 
 	return (
 		<div id="assistantsSettingsPanel" style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-			<section className="settings-section-card" id="toolpacksSection">
+			<div
+				className="packs-roles-subtabs"
+				role="tablist"
+				aria-label="能力包与角色预设视图"
+			>
+				<button
+					type="button"
+					role="tab"
+					id="subtabToolpacks"
+					aria-selected={subTab === "packs"}
+					className={`packs-roles-subtab${subTab === "packs" ? " active" : ""}`}
+					onClick={() => setSubTab("packs")}
+				>
+					<Boxes size={13} strokeWidth={1.65} aria-hidden="true" />
+					<span>垂直能力包 ({toolpacks.length})</span>
+				</button>
+				<button
+					type="button"
+					role="tab"
+					id="subtabRoleProfiles"
+					aria-selected={subTab === "roles"}
+					className={`packs-roles-subtab${subTab === "roles" ? " active" : ""}`}
+					onClick={() => setSubTab("roles")}
+				>
+					<Users size={13} strokeWidth={1.65} aria-hidden="true" />
+					<span>专精角色预设 ({roleProfiles.length})</span>
+				</button>
+			</div>
+
+			{subTab === "packs" && (
+				<section className="settings-section-card" id="toolpacksSection">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<path d="M12 2l9 5-9 5-9-5 9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/>' />
+						<SectionIcon icon={Boxes} />
 						<span>垂直能力包装配</span>
 					</div>
 					<div className="settings-section-actions">
@@ -153,24 +226,56 @@ export function PacksRolesSettingsTab() {
 							type="button"
 							id="btnRefreshToolpacks"
 							className="btn-xs"
+							style={ICON_BTN_STYLE}
 							onClick={() => void refreshToolpacks()}
 						>
+							<RefreshCw size={12} strokeWidth={1.65} aria-hidden="true" />
 							重新探测
 						</button>
 					</div>
 				</div>
 
 				<div className="settings-section-desc">
-					统一管理内置能力包与外部 G:\pantest\sec-arsenal 能力包（re-binary-pack、pwn-pack、web-pentest-pack、mobile-mini-pack、crypto-ai-pack、codec-pack
-					等）。开关按当前工作区持久化，环境探针实时反馈工具链就绪状态。
+					统一管理内置与外部 sec-arsenal 能力包；开关按工作区保存，探针实时反馈工具链就绪状态。
+				</div>
+
+				<div
+					className="packs-roles-summary"
+					style={{
+						display: "flex",
+						alignItems: "center",
+						justifyContent: "space-between",
+						gap: "8px",
+						flexWrap: "wrap",
+					}}
+				>
+					<span className="mono-sm">
+						能力包 {toolpacks.length} 个 · 已启用 {enabledPackCount} 个
+					</span>
+					<button
+						type="button"
+						id="btnJumpToRoles"
+						className="btn-xs"
+						style={ICON_BTN_STYLE}
+						onClick={() => setSubTab("roles")}
+					>
+						<Users size={12} strokeWidth={1.65} aria-hidden="true" />
+						<span>管理 {roleProfiles.length} 个角色预设 →</span>
+					</button>
 				</div>
 
 				{toolpacks.length === 0 ? (
 					<div className="settings-section-desc">
-						暂未发现能力包。请确认工作区已加载，或点击「重新探测」刷新本地能力包注册表。
+						暂未发现能力包。请确认工作区已加载，或点击「重新探测」刷新本地注册表。
 					</div>
 				) : (
-					<div className="pack-grid">
+					<div
+						className="pack-grid"
+						style={{
+							gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 280px), 1fr))",
+							gap: "12px",
+						}}
+					>
 						{toolpacks.map((pack) => {
 							const isExternal = pack.source === "external";
 							const suggestions =
@@ -179,10 +284,28 @@ export function PacksRolesSettingsTab() {
 									: pack.mcpBindSuggestion
 										? [pack.mcpBindSuggestion]
 										: [];
-							const probeReady = pack.probes.filter((p) => p.available).length;
-							const probeTitle = pack.probes
-								.map((p) => `${p.label}：${p.detail}（${p.available ? "可用" : "未就绪"}）`)
-								.join("\n");
+							const totalProbes = pack.probes.length;
+							const readyProbes = pack.probes.filter((p) => p.available).length;
+							const partialReady = totalProbes > 0 && readyProbes < totalProbes;
+							const failedProbes = pack.probes.filter((p) => !p.available);
+							const probeTitle = partialReady
+								? `未就绪探针：${failedProbes
+										.map((p) => `${p.label}（${p.detail}）`)
+										.join("；")}\n${pack.statusText}`
+								: pack.probes
+										.map(
+											(p) =>
+												`${p.label}：${p.detail}（${
+													p.available ? "可用" : "未就绪"
+												}）`,
+										)
+										.join("\n") || pack.statusText;
+							const statusLabel = partialReady
+								? `部分就绪 ${readyProbes}/${totalProbes}`
+								: pack.enabled
+									? pack.statusText || (isExternal ? "已启用" : "全部就绪")
+									: "已停用";
+							const statusOk = !partialReady && pack.ready && pack.enabled;
 							const busy = packBusyId === pack.id;
 							return (
 								<article
@@ -200,25 +323,15 @@ export function PacksRolesSettingsTab() {
 											}}
 										>
 											<span className="pack-card-icon">
-												<svg
-													width="15"
-													height="15"
-													viewBox="0 0 24 24"
-													fill="none"
-													stroke="currentColor"
-													strokeWidth="1.7"
-													strokeLinecap="round"
-													strokeLinejoin="round"
-													aria-hidden="true"
-												>
-													<path d="M12 2l9 5-9 5-9-5 9-5z" />
-													<path d="M3 12l9 5 9-5" />
-													<path d="M3 17l9 5 9-5" />
-												</svg>
+												<Boxes size={15} strokeWidth={1.65} aria-hidden="true" />
 											</span>
-											<div style={{ minWidth: 0 }}>
-												<div className="pack-card-title">{pack.name}</div>
-												<div className="pack-card-id">{pack.id}</div>
+											<div style={{ minWidth: 0, flex: 1 }}>
+												<div className="pack-card-title" style={{ wordBreak: "break-word" }}>
+													{pack.name}
+												</div>
+												<div className="pack-card-id" style={{ wordBreak: "break-all" }}>
+													{pack.id}
+												</div>
 											</div>
 										</div>
 										<button
@@ -259,11 +372,15 @@ export function PacksRolesSettingsTab() {
 										className="pack-card-meta"
 										title={probeTitle || pack.statusText}
 									>
-										<span className={`status-dot ${pack.ready ? "ok" : "warn"}`} />
-										<span style={{ color: pack.ready ? "var(--green)" : "var(--amber)" }}>
-											{pack.statusText}
+										<span className={`status-dot ${statusOk ? "ok" : "warn"}`} />
+										<span style={{ color: statusOk ? "var(--green)" : "var(--amber)" }}>
+											{statusLabel}
 										</span>
-										<span>· 探针 {probeReady}/{pack.probes.length}</span>
+										{!partialReady && totalProbes > 0 && (
+											<span>
+												· 探针 {readyProbes}/{totalProbes}
+											</span>
+										)}
 										{pack.tools.length > 0 && <span>· {pack.tools.length} 工具</span>}
 									</div>
 
@@ -271,25 +388,49 @@ export function PacksRolesSettingsTab() {
 										<span
 											className="mono-sm"
 											style={{
+												display: "inline-flex",
+												alignItems: "center",
+												gap: "5px",
 												minWidth: 0,
-												overflow: "hidden",
-												textOverflow: "ellipsis",
-												whiteSpace: "nowrap",
+												color: "var(--text-muted)",
 											}}
 											title={pack.packPath || pack.category}
 										>
-											{pack.packPath || pack.category}
+											<FolderTree
+												size={11}
+												strokeWidth={1.65}
+												aria-hidden="true"
+												style={{ flexShrink: 0 }}
+											/>
+											<span
+												style={{
+													minWidth: 0,
+													overflow: "hidden",
+													textOverflow: "ellipsis",
+													whiteSpace: "nowrap",
+												}}
+											>
+												{pack.packPath || pack.category}
+											</span>
 										</span>
 										<div
 											style={{
 												display: "flex",
 												gap: "6px",
 												flexWrap: "wrap",
+												alignItems: "center",
 												justifyContent: "flex-start",
+												minWidth: 0,
 											}}
 										>
 											{suggestions.length === 0 ? (
-												<span className="mono-sm">无需 MCP 绑定</span>
+												<span
+													className="mono-sm"
+													style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}
+												>
+													<Plug size={11} strokeWidth={1.65} aria-hidden="true" />
+													无需 MCP 绑定
+												</span>
 											) : (
 												suggestions.map((suggestion, idx) => (
 													<button
@@ -301,13 +442,24 @@ export function PacksRolesSettingsTab() {
 																: `btnBindToolpackMcp-${pack.id}-${idx}`
 														}
 														className="btn-secondary btn-xs"
+														style={{
+															display: "inline-flex",
+															alignItems: "center",
+															gap: "4px",
+															maxWidth: "100%",
+														}}
 														disabled={busy || !activeWsId || suggestion.alreadyBound}
 														title={`${suggestion.name} · ${suggestion.transport}`}
 														onClick={() => void handleBindMcp(pack, suggestion)}
 													>
+														{suggestion.alreadyBound ? (
+															<Check size={11} strokeWidth={1.65} aria-hidden="true" />
+														) : (
+															<Plus size={11} strokeWidth={1.65} aria-hidden="true" />
+														)}
 														{suggestion.alreadyBound
 															? `已绑定 ${suggestion.name}`
-															: `+ 绑定 ${suggestion.name}`}
+															: `绑定 ${suggestion.name}`}
 													</button>
 												))
 											)}
@@ -318,12 +470,14 @@ export function PacksRolesSettingsTab() {
 						})}
 					</div>
 				)}
-			</section>
+				</section>
+			)}
 
-			<section className="settings-section-card" id="roleProfilesSection">
+			{subTab === "roles" && (
+				<section className="settings-section-card" id="roleProfilesSection">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>' />
+						<SectionIcon icon={Users} />
 						<span>专精角色预设</span>
 					</div>
 					<div className="settings-section-actions">
@@ -334,10 +488,7 @@ export function PacksRolesSettingsTab() {
 					</div>
 				</div>
 				<div className="settings-section-desc">
-					主会话与 spawn_subagent 子代理共用同一套角色预设，覆盖 general / web-audit / whitebox /
-					miniprogram / mobile-re / binary-re（逆向专家）/ pwn-exploit（利用专家）/ verifier 等 8
-					大专精角色。技能装配支持 curated / custom / workspace / none 四种策略，并可为每个角色定制
-					Prompt Addon。
+					主会话与子代理共用同一套专精角色预设，支持四种技能装配策略，并可按角色定制 Prompt Addon。
 				</div>
 
 				{roleProfiles.length === 0 || !activeRoleEdit ? (
@@ -383,7 +534,19 @@ export function PacksRolesSettingsTab() {
 											title={rp.description}
 											onClick={() => setSelectedRoleEditId(rp.id)}
 										>
-											<span className="pv-item-left">
+											<span
+												className="pv-item-left"
+												style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 }}
+											>
+												<UserRound
+													size={13}
+													strokeWidth={1.65}
+													aria-hidden="true"
+													style={{
+														flexShrink: 0,
+														color: isActive ? "var(--accent)" : "var(--text-muted)",
+													}}
+												/>
 												<span className="pv-item-name">{rp.name}</span>
 											</span>
 											<span className="badge">{rp.activeSkillCount ?? 0}</span>
@@ -422,6 +585,12 @@ export function PacksRolesSettingsTab() {
 									>
 										<span className="badge">模型分层 {activeRoleEdit.defaultTier}</span>
 										<span className="badge">
+											<Boxes
+												size={11}
+												strokeWidth={1.65}
+												aria-hidden="true"
+												style={{ verticalAlign: "-1px", marginRight: "4px" }}
+											/>
 											推荐能力包{" "}
 											{activeRoleEdit.recommendedToolpacks.join(", ") || "无"}
 										</span>
@@ -524,7 +693,7 @@ export function PacksRolesSettingsTab() {
 									)}
 
 									<label className="form-field">
-										<span>自定义 Prompt Addon（覆盖默认角色系统提示词）</span>
+										<span>自定义 Prompt Addon（覆盖默认系统提示词）</span>
 										<textarea
 											id="rolePromptAddonInput"
 											className="input-control"
@@ -544,15 +713,17 @@ export function PacksRolesSettingsTab() {
 										}}
 									>
 										<span className="mono-sm">
-											保存后即时作用于主会话与后续 spawn_subagent 子代理。
+											保存后即时生效于主会话与新建子代理。
 										</span>
 										<button
 											type="button"
 											id="btnSaveRoleProfile"
 											className="btn-primary"
+											style={ICON_BTN_STYLE}
 											disabled={roleEditBusy}
 											onClick={() => void handleSaveRoleProfile()}
 										>
+											<Save size={13} strokeWidth={1.65} aria-hidden="true" />
 											{roleEditBusy ? "保存中..." : "保存角色配置"}
 										</button>
 									</div>
@@ -561,7 +732,8 @@ export function PacksRolesSettingsTab() {
 						</div>
 					</div>
 				)}
-			</section>
+				</section>
+			)}
 		</div>
 	);
 }

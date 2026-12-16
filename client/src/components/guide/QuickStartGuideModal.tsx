@@ -34,7 +34,7 @@ export function QuickStartGuideModal() {
 				<div className="modal-header">
 					<div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
 						<h3 style={{ margin: 0 }}>SecDeck 上手指南与核心概念</h3>
-						<span className="badge ok">v0.2</span>
+						<span className="badge ok">v3.0</span>
 					</div>
 					<button type="button" id="btnCloseGuideModal" className="btn-xs" onClick={closeGuide}>
 						关闭 (Esc)

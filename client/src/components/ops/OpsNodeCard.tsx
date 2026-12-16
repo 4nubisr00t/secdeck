@@ -1,4 +1,21 @@
-import { Handle, Position, type NodeProps } from "@xyflow/react";
+import { useContext, type CSSProperties } from "react";
+import { Handle, Position, useViewportStore, type NodeProps } from "@xyflow/react";
+import { OpsCanvasFocusContext } from "./OpsCanvasFocusContext";
+import {
+	ChevronsDownUp,
+	ChevronsUpDown,
+	Cpu,
+	Crosshair,
+	FileText,
+	Globe,
+	Layers,
+	PanelRightOpen,
+	Shield,
+	Terminal,
+	TriangleExclamationPoint,
+	Zap,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type {
 	HumanVerdict,
@@ -11,6 +28,8 @@ import type {
 export interface OpsFlowNodeData extends Record<string, unknown> {
 	raw: OpsNode;
 	isSelected: boolean;
+	isDimmed?: boolean;
+	isLineageFocus?: boolean;
 	onToggleGroupCollapse?: (groupNodeId: string, collapsed: boolean) => void;
 }
 
@@ -23,6 +42,17 @@ const TYPE_LABELS: Record<OpsNodeType, string> = {
 	report: "阶段报告",
 	group: "宏节点组",
 	analysis: "分析节点",
+};
+
+const TYPE_ICONS: Record<OpsNodeType, LucideIcon> = {
+	scope: Shield,
+	asset: Globe,
+	intent: Crosshair,
+	step: Terminal,
+	finding: TriangleExclamationPoint,
+	report: FileText,
+	group: Layers,
+	analysis: Cpu,
 };
 
 const STATUS_LABELS: Record<string, string> = {
@@ -109,8 +139,17 @@ export function OpsNodeCard({ data }: NodeProps) {
 
 	const liveStream = useWorkbenchStore((s) => s.branchLiveStreams[raw.id]);
 	const openNodeWindow = useWorkbenchStore((s) => s.openNodeWindow);
+	const quantizedZoom = useViewportStore((state) => Math.max(0.35, Math.round(state.transform[2] * 20) / 20));
+	const isCompactZoom = quantizedZoom < 0.92;
+	const focusCtx = useContext(OpsCanvasFocusContext);
+	const isSelected = focusCtx.selectedNodeId === raw.id || Boolean(typed.isSelected);
+	const isLineageFocus =
+		(focusCtx.lineageActive && focusCtx.lineageNodeIds.has(raw.id)) || Boolean(typed.isLineageFocus);
+	const isDimmed =
+		(focusCtx.lineageActive && !focusCtx.lineageNodeIds.has(raw.id)) || Boolean(typed.isDimmed);
 
 	const typeLabel = TYPE_LABELS[raw.node_type] || raw.node_type;
+	const TypeIcon = TYPE_ICONS[raw.node_type] ?? Cpu;
 	const statusText = STATUS_LABELS[raw.status] || raw.status;
 	const statusTone = statusDotTone(raw);
 
@@ -141,10 +180,13 @@ export function OpsNodeCard({ data }: NodeProps) {
 	const cardClassName = [
 		"ops-node-card",
 		`type-${raw.node_type}`,
-		typed.isSelected ? "selected" : "",
+		isSelected ? "selected" : "",
 		isLive ? "ops-node-live" : "",
 		isGroup ? "ops-node-group" : "",
 		verdict ? `ops-node-verdict-${verdict}` : "",
+		isDimmed ? "is-dimmed" : "",
+		isLineageFocus ? "is-lineage-focus" : "",
+		isCompactZoom ? "is-compact-zoom" : "",
 	]
 		.filter(Boolean)
 		.join(" ");
@@ -152,10 +194,8 @@ export function OpsNodeCard({ data }: NodeProps) {
 	return (
 		<div
 			className={cardClassName}
-			onDoubleClick={(e) => {
-				e.stopPropagation();
-				openNodeWindow(raw.id);
-			}}
+			data-node-id={raw.id}
+			style={{ "--rf-zoom": String(quantizedZoom) } as CSSProperties}
 		>
 			<Handle type="target" position={Position.Left} className="ops-node-handle" />
 
@@ -165,14 +205,15 @@ export function OpsNodeCard({ data }: NodeProps) {
 					className="ops-node-quick-btn"
 					title="深挖"
 					aria-label="深挖"
-					style={{ width: "auto", padding: "0 6px" }}
+					style={{ width: "auto", padding: "0 6px", gap: 3 }}
 					onMouseDown={(e) => e.stopPropagation()}
 					onClick={(e) => {
 						e.stopPropagation();
 						openNodeWindow(raw.id);
 					}}
 				>
-					深挖
+					<PanelRightOpen size={11} strokeWidth={1.8} aria-hidden="true" />
+					<span>深挖</span>
 				</button>
 				{isGroup && (
 					<button
@@ -180,22 +221,39 @@ export function OpsNodeCard({ data }: NodeProps) {
 						className="ops-node-quick-btn"
 						title={isCollapsed ? "展开宏节点" : "折叠宏节点"}
 						aria-label="展开 / 折叠"
-						style={{ width: "auto", padding: "0 6px" }}
+						style={{ width: "auto", padding: "0 6px", gap: 3 }}
 						onMouseDown={(e) => e.stopPropagation()}
 						onClick={(e) => {
 							e.stopPropagation();
 							typed.onToggleGroupCollapse?.(raw.id, raw.is_collapsed !== 1);
 						}}
 					>
-						{isCollapsed ? "展开" : "折叠"}
+						{isCollapsed ? (
+							<ChevronsUpDown size={11} strokeWidth={1.8} aria-hidden="true" />
+						) : (
+							<ChevronsDownUp size={11} strokeWidth={1.8} aria-hidden="true" />
+						)}
+						<span>{isCollapsed ? "展开" : "折叠"}</span>
 					</button>
 				)}
 			</div>
 
 			<div className="ops-node-top">
-				<span className="ops-node-kind" title={[typeLabel, typeMeta].filter(Boolean).join(" / ")}>
-					{typeLabel}
-					{typeMeta ? ` / ${typeMeta}` : ""}
+				<span
+					className="ops-node-kind"
+					title={[typeLabel, typeMeta].filter(Boolean).join(" / ")}
+					style={{ display: "inline-flex", alignItems: "center", gap: 4 }}
+				>
+					<TypeIcon
+						size={12}
+						strokeWidth={1.8}
+						aria-hidden="true"
+						style={{ flexShrink: 0, color: "var(--node-accent)" }}
+					/>
+					<span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+						{typeLabel}
+						{typeMeta ? ` / ${typeMeta}` : ""}
+					</span>
 				</span>
 				<div className="ops-node-badges">
 					{isLive && (
@@ -203,7 +261,14 @@ export function OpsNodeCard({ data }: NodeProps) {
 							className="ops-badge-live"
 							title={liveStream?.activeTool ? `正在执行：${liveStream.activeTool}` : "分支运行中"}
 						>
-							{liveStream?.activeTool ? `⚡ ${liveStream.activeTool}` : "运行中"}
+							{liveStream?.activeTool ? (
+								<>
+									<Zap size={10} strokeWidth={2} aria-hidden="true" />
+									<span>{liveStream.activeTool}</span>
+								</>
+							) : (
+								"运行中"
+							)}
 						</span>
 					)}
 					<span
@@ -225,13 +290,14 @@ export function OpsNodeCard({ data }: NodeProps) {
 			{hasDualName ? (
 				<div
 					className="ops-node-dualname"
+					data-testid={`ops-node-title-${raw.id}`}
 					title={[semanticName || raw.label, originalName].filter(Boolean).join(" / ")}
 				>
 					<span className="semantic-name">{semanticName || raw.label}</span>
 					{originalName && <span className="original-name">{originalName}</span>}
 				</div>
 			) : (
-				<div className="ops-node-title" title={raw.label}>
+				<div className="ops-node-title" data-testid={`ops-node-title-${raw.id}`} title={raw.label}>
 					{raw.label}
 				</div>
 			)}

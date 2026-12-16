@@ -1,4 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	Braces,
+	Columns2,
+	GripVertical,
+	MessageSquare,
+	Network,
+	PanelRight,
+	PanelRightOpen,
+	Radio,
+	RefreshCw,
+	ShieldCheck,
+	X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type CSSProperties,
+	type MouseEvent as ReactMouseEvent,
+} from "react";
 import { api } from "../../api";
 import { useWorkbenchStore, type BranchLiveStream } from "../../stores/useWorkbenchStore";
 import type {
@@ -17,6 +39,9 @@ import { SubWinSessionTab } from "./subwin/SubWinSessionTab";
 
 type DockLayout = "stacked" | "side-by-side";
 type SubWindowTab = "session" | "review" | "dual" | "projection";
+
+const MIN_PANEL_WIDTH = 360;
+const MAX_PANEL_WIDTH = 680;
 
 const FALLBACK_ROLE_OPTIONS: Array<{ id: string; label: string }> = [
 	{ id: "general", label: "general · 通用" }, { id: "web-audit", label: "web-audit · Web 审计" },
@@ -37,9 +62,11 @@ const NODE_STATUS_LABELS: Record<string, string> = {
 const VERDICT_LABELS: Record<HumanVerdict, string> = {
 	confirmed: "已确认", refuted: "证伪", waived: "跳过", unreviewed: "待审",
 };
-const TAB_OPTIONS: Array<{ id: SubWindowTab; label: string }> = [
-	{ id: "session", label: "深度子会话" }, { id: "review", label: "人工验收 & Hint" },
-	{ id: "dual", label: "双轨视图 & 详情" }, { id: "projection", label: "血缘局部投影" },
+const TAB_OPTIONS: Array<{ id: SubWindowTab; label: string; icon: LucideIcon }> = [
+	{ id: "session", label: "子会话", icon: MessageSquare },
+	{ id: "review", label: "验收 & Hint", icon: ShieldCheck },
+	{ id: "dual", label: "双轨视图", icon: Braces },
+	{ id: "projection", label: "血缘投影", icon: Network },
 ];
 
 function truncateText(value: string, maxLen: number): string {
@@ -149,8 +176,8 @@ function NodeSubWindowPane({
 
 	return (
 		<article className="node-subwin" onMouseDown={() => { if (!isActive) onFocus(); }}>
-			<header className="node-subwin-header">
-				<div className="node-subwin-title">
+			<header className="node-subwin-header" style={{ flexWrap: "wrap", rowGap: 6 }}>
+				<div className="node-subwin-title" style={{ flexWrap: "wrap", rowGap: 4 }}>
 					<span className={`badge ${nodeStatusTone(node)}`}>{typeLabel}</span>
 					<span className="badge">{statusLabel}</span>
 					{payload?.semantic_name || payload?.original_name ? (
@@ -166,7 +193,7 @@ function NodeSubWindowPane({
 						<span className="truncate" title={node?.label || nodeId}>{node?.label || nodeId}</span>
 					)}
 				</div>
-				<div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+				<div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, marginLeft: "auto" }}>
 					{isLive ? <span className="ops-badge-live" title="子代理实时运行中">LIVE</span> : null}
 					{currentVerdict !== "unreviewed" ? (
 						<span className={`ops-badge-verdict is-${currentVerdict}`} data-verdict={currentVerdict}>
@@ -176,24 +203,32 @@ function NodeSubWindowPane({
 					{activeHintCount > 0 ? (
 						<span className="ops-badge-hint" title="存在活跃人工 Hint">Hint {activeHintCount}</span>
 					) : null}
-					<button type="button" className="btn-xs" title="刷新节点会话历史" disabled={loading || refreshing}
+					<button type="button" className="btn-xs" title="刷新节点会话历史" aria-label="刷新节点会话历史"
+						disabled={loading || refreshing} style={{ width: 24, padding: 0 }}
 						onClick={(e) => { e.stopPropagation(); void loadSession(true); }}>
-						{refreshing ? "…" : "↻"}
+						<RefreshCw size={12} strokeWidth={1.8} aria-hidden="true"
+							style={{ opacity: loading || refreshing ? 0.55 : 1 }} />
 					</button>
 					<button type="button" className="node-subwin-close" title="关闭节点子窗口" aria-label="关闭节点子窗口"
 						onClick={(e) => { e.stopPropagation(); onClose(); }}>
-						×
+						<X size={15} strokeWidth={1.8} aria-hidden="true" />
 					</button>
 				</div>
 			</header>
 
-			<div className="node-subwin-tabs" role="tablist">
-				{TAB_OPTIONS.map((item) => (
-					<button key={item.id} type="button" role="tab" aria-selected={tab === item.id}
-						className={`node-subwin-tab${tab === item.id ? " active" : ""}`} onClick={() => setTab(item.id)}>
-						{item.label}
-					</button>
-				))}
+			<div className="node-subwin-tabs" role="tablist" aria-label="节点研究标签">
+				{TAB_OPTIONS.map((item) => {
+					const TabIcon = item.icon;
+					return (
+						<button key={item.id} type="button" role="tab" aria-selected={tab === item.id}
+							className={`node-subwin-tab${tab === item.id ? " active" : ""}`}
+							style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+							onClick={() => setTab(item.id)}>
+							<TabIcon size={12} strokeWidth={1.8} aria-hidden="true" />
+							<span>{item.label}</span>
+						</button>
+					);
+				})}
 			</div>
 
 			<div className="node-subwin-body">
@@ -231,6 +266,11 @@ export function NodeSubSessionWindow() {
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const roleProfiles = useWorkbenchStore((s) => s.roleProfiles);
 	const [layout, setLayout] = useState<DockLayout>("stacked");
+	const [customWidth, setCustomWidth] = useState<number | null>(null);
+	const [resizing, setResizing] = useState(false);
+	const [canResize, setCanResize] = useState(true);
+	const panelRef = useRef<HTMLElement | null>(null);
+	const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
 
 	const roleOptions = useMemo(() => {
 		const profiles: RoleProfileDef[] = roleProfiles ?? [];
@@ -242,47 +282,219 @@ export function NodeSubSessionWindow() {
 		return FALLBACK_ROLE_OPTIONS;
 	}, [roleProfiles]);
 
+	// 仅当工作台为左右分栏布局时允许拖拽调整宽度（上下堆叠布局保持 100% 宽度）
+	useEffect(() => {
+		const panel = panelRef.current;
+		const parent = panel?.parentElement;
+		if (!panel || !parent) return;
+		const updateResizable = () => {
+			const horizontal = parent.clientWidth > 640 && window.innerWidth > 1100;
+			setCanResize(horizontal);
+		};
+		updateResizable();
+		if (typeof ResizeObserver === "undefined") {
+			window.addEventListener("resize", updateResizable);
+			return () => window.removeEventListener("resize", updateResizable);
+		}
+		const observer = new ResizeObserver(updateResizable);
+		observer.observe(parent);
+		window.addEventListener("resize", updateResizable);
+		return () => {
+			observer.disconnect();
+			window.removeEventListener("resize", updateResizable);
+		};
+	}, [activeWsId, openNodeWindows.length]);
+
+	useEffect(() => {
+		if (!resizing) return;
+		const onMouseMove = (event: MouseEvent) => {
+			const drag = dragRef.current;
+			if (!drag) return;
+			const next = Math.min(
+				MAX_PANEL_WIDTH,
+				Math.max(MIN_PANEL_WIDTH, drag.startWidth + (drag.startX - event.clientX)),
+			);
+			setCustomWidth(Math.round(next));
+		};
+		const onMouseUp = () => {
+			setResizing(false);
+			dragRef.current = null;
+		};
+		window.addEventListener("mousemove", onMouseMove);
+		window.addEventListener("mouseup", onMouseUp);
+		const prevCursor = document.body.style.cursor;
+		const prevUserSelect = document.body.style.userSelect;
+		document.body.style.cursor = "col-resize";
+		document.body.style.userSelect = "none";
+		return () => {
+			window.removeEventListener("mousemove", onMouseMove);
+			window.removeEventListener("mouseup", onMouseUp);
+			document.body.style.cursor = prevCursor;
+			document.body.style.userSelect = prevUserSelect;
+		};
+	}, [resizing]);
+
 	if (!activeWsId || openNodeWindows.length === 0) return null;
 	const activeId = activeNodeWindowId && openNodeWindows.includes(activeNodeWindowId)
 		? activeNodeWindowId
 		: openNodeWindows[openNodeWindows.length - 1] ?? null;
-	const visibleIds = layout === "side-by-side" ? openNodeWindows : activeId ? [activeId] : [];
+	const sideBySide = layout === "side-by-side";
+	const visibleIds = sideBySide ? openNodeWindows : activeId ? [activeId] : [];
 	const nodesById = new Map<string, OpsNode>();
 	for (const node of opsGraph?.nodes ?? []) nodesById.set(node.id, node);
 
+	function handleResizeStart(event: ReactMouseEvent<HTMLDivElement>) {
+		if (!canResize) return;
+		event.preventDefault();
+		event.stopPropagation();
+		const currentWidth = panelRef.current?.getBoundingClientRect().width ?? 420;
+		dragRef.current = { startX: event.clientX, startWidth: currentWidth };
+		setResizing(true);
+	}
+
+	function handleLayoutChange(next: DockLayout) {
+		setLayout(next);
+		setCustomWidth(null);
+	}
+
+	const panelStyle: CSSProperties = {
+		...(canResize && customWidth !== null ? { width: `${customWidth}px` } : {}),
+		transition: resizing ? "none" : "width var(--duration-slow) var(--ease-out)",
+	};
+
 	return (
-		<div className={`node-subwin-dock ${layout === "side-by-side" ? "is-side-by-side" : "is-stacked"}`}
-			style={layout === "side-by-side" ? { flexDirection: "column" } : undefined}>
-			<div className="inspector-card" style={{
-				pointerEvents: "auto", flexShrink: 0, flexDirection: "row", alignItems: "center",
-				justifyContent: "space-between", flexWrap: "wrap", gap: 6, padding: "6px 8px",
-				boxShadow: "var(--shadow-md)",
-			}}>
-				<div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap", minWidth: 0 }}>
-					<span style={{ fontSize: "var(--fs-hint)", fontWeight: 600, color: "var(--text-muted)" }}>节点子窗口</span>
+		<aside
+			ref={panelRef}
+			className={`node-subwin-panel${sideBySide ? " is-side-by-side" : ""}`}
+			style={panelStyle}
+			data-testid="node-subwin-panel"
+			aria-label="节点研究工作台"
+		>
+			{canResize ? (
+				<div
+					role="separator"
+					aria-orientation="vertical"
+					aria-label="调整节点研究分栏宽度"
+					title="拖拽调整分栏宽度（360–680px），双击恢复默认"
+					onMouseDown={handleResizeStart}
+					onDoubleClick={() => setCustomWidth(null)}
+					style={{
+						position: "absolute",
+						left: 0,
+						top: 0,
+						bottom: 0,
+						width: 4,
+						zIndex: 6,
+						display: "flex",
+						alignItems: "center",
+						justifyContent: "center",
+						cursor: "col-resize",
+						touchAction: "none",
+						background: resizing ? "rgba(var(--accent-rgb), 0.65)" : "transparent",
+						transition: "background var(--duration-fast)",
+					}}
+				>
+					<GripVertical
+						size={10}
+						strokeWidth={2}
+						aria-hidden="true"
+						style={{
+							pointerEvents: "none",
+							transform: "translateX(3px)",
+							color: resizing ? "var(--accent)" : "var(--text-muted)",
+							opacity: resizing ? 0.95 : 0.3,
+						}}
+					/>
+				</div>
+			) : null}
+
+			<header className="node-subwin-panel-header">
+				<div className="node-subwin-panel-title">
+					<PanelRightOpen
+						size={14}
+						strokeWidth={1.7}
+						aria-hidden="true"
+						style={{ color: "var(--accent)", flexShrink: 0 }}
+					/>
+					<span>节点研究工作台</span>
+					<span className="badge">{openNodeWindows.length > 1 ? `${openNodeWindows.length} 节点` : "单节点"}</span>
+				</div>
+				<div className="node-subwin-panel-actions">
+					<button
+						type="button"
+						className={`btn-xs${!sideBySide ? " active" : ""}`}
+						title="单节点聚焦"
+						aria-pressed={!sideBySide}
+						onClick={() => handleLayoutChange("stacked")}
+					>
+						<PanelRight size={12} strokeWidth={1.8} aria-hidden="true" />
+						<span>单窗</span>
+					</button>
+					<button
+						type="button"
+						className={`btn-xs${sideBySide ? " active" : ""}`}
+						title="多节点并排对比"
+						aria-pressed={sideBySide}
+						onClick={() => handleLayoutChange("side-by-side")}
+					>
+						<Columns2 size={12} strokeWidth={1.8} aria-hidden="true" />
+						<span>并排</span>
+					</button>
+				</div>
+			</header>
+
+			<div
+				className="node-subwin-tabs"
+				style={{ padding: "0 8px", justifyContent: "space-between", gap: 6 }}
+			>
+				<div
+					role="tablist"
+					aria-label="打开的节点窗口"
+					style={{
+						display: "flex",
+						alignItems: "center",
+						gap: 2,
+						minWidth: 0,
+						overflowX: "auto",
+						scrollbarWidth: "thin",
+					}}
+				>
 					{openNodeWindows.map((id) => {
 						const gNode = nodesById.get(id);
 						const live = Boolean(branchLiveStreams[id]?.isLive);
+						const isActive = id === activeId;
 						return (
-							<button key={id} type="button" className={`node-quick-action${id === activeId ? " active" : ""}`}
-								title={gNode?.label || id} onClick={() => focusNodeWindow(id)}>
-								{live ? <span style={{ color: "var(--cyan)" }}>●</span> : null}
-								{truncateText(gNode?.label || id, 16)}
+							<button
+								key={id}
+								type="button"
+								role="tab"
+								aria-selected={isActive}
+								className={`node-subwin-tab${isActive ? " active" : ""}`}
+								title={gNode?.label || id}
+								style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
+								onClick={() => focusNodeWindow(id)}
+							>
+								{live ? (
+									<Radio
+										size={11}
+										strokeWidth={2}
+										aria-hidden="true"
+										style={{ color: "var(--cyan)", flexShrink: 0 }}
+									/>
+								) : null}
+								<span style={{ overflow: "hidden", textOverflow: "ellipsis", maxWidth: 150 }}>
+									{truncateText(gNode?.label || id, 16)}
+								</span>
 							</button>
 						);
 					})}
 				</div>
-				<div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-					<button type="button" className={`btn-xs${layout === "stacked" ? " active" : ""}`}
-						title="多标签单窗口聚焦" onClick={() => setLayout("stacked")}>单窗聚焦</button>
-					<button type="button" className={`btn-xs${layout === "side-by-side" ? " active" : ""}`}
-						title="并排对比查看 2~3 个打开的节点窗口" onClick={() => setLayout("side-by-side")}>并排对比</button>
-				</div>
+				<span className="canvas-hud-badge" title="最多同时打开 3 个节点研究窗口">
+					{openNodeWindows.length} / 3
+				</span>
 			</div>
-			<div style={{
-				display: "flex", flexDirection: layout === "side-by-side" ? "row" : "column", gap: 10,
-				flex: 1, minHeight: 0, minWidth: 0, pointerEvents: "none",
-			}}>
+
+			<div className="node-subwin-panel-body">
 				{visibleIds.map((id) => (
 					<NodeSubWindowPane key={id} nodeId={id} activeWsId={activeWsId} isActive={id === activeId}
 						liveStream={branchLiveStreams[id]} graphNode={nodesById.get(id) ?? null} opsGraph={opsGraph}
@@ -290,6 +502,6 @@ export function NodeSubSessionWindow() {
 						openNodeWindow={openNodeWindow} setOpsGraph={setOpsGraph} showToast={showToast} />
 				))}
 			</div>
-		</div>
+		</aside>
 	);
 }

@@ -1,25 +1,36 @@
-import { useState, type FormEvent } from "react";
+import { useState, type CSSProperties, type FormEvent } from "react";
+import {
+	Braces,
+	Check,
+	ChevronRight,
+	ChevronUp,
+	PlugZap,
+	Plus,
+	RefreshCw,
+	Server,
+	Sparkles,
+	Trash,
+	Upload,
+	X,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { McpPreset, McpServerState } from "../../types";
 
-function SectionIcon({ path }: { path: string }) {
+function SectionIcon({ icon: Icon }: { icon: LucideIcon }) {
 	return (
 		<span className="settings-section-icon">
-			<svg
-				width="14"
-				height="14"
-				viewBox="0 0 24 24"
-				fill="none"
-				stroke="currentColor"
-				strokeWidth="1.7"
-				strokeLinecap="round"
-				strokeLinejoin="round"
-				dangerouslySetInnerHTML={{ __html: path }}
-			/>
+			<Icon size={14} strokeWidth={1.65} aria-hidden="true" />
 		</span>
 	);
 }
+
+const ICON_BTN_STYLE: CSSProperties = {
+	display: "inline-flex",
+	alignItems: "center",
+	gap: "5px",
+};
 
 export function McpSettingsTab() {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
@@ -154,7 +165,7 @@ export function McpSettingsTab() {
 			<section className="settings-section-card" id="mcpServersCard">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<rect x="2" y="9" width="6" height="6" rx="1"/><rect x="16" y="9" width="6" height="6" rx="1"/><path d="M8 12h8"/>' />
+						<SectionIcon icon={Server} />
 						<span>当前工作区 MCP 服务</span>
 					</div>
 					<div className="settings-section-actions">
@@ -164,12 +175,12 @@ export function McpSettingsTab() {
 					</div>
 				</div>
 				<div className="settings-section-desc">
-					管理当前工作区的 stdio / HTTP MCP 服务。启停即时生效，展开服务后可逐项过滤注入上下文的工具。
+					管理当前工作区的 stdio / HTTP 服务；启停即时生效，展开后可逐项过滤工具。
 				</div>
 
 				{mcpServers.length === 0 ? (
 					<div className="settings-section-desc">
-						当前工作区尚未添加任何 MCP 服务，可使用下方快捷预设或手动新增。
+						当前工作区尚未添加 MCP 服务，可从下方预设安装或手动新增。
 					</div>
 				) : (
 					<div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
@@ -228,6 +239,7 @@ export function McpSettingsTab() {
 													type="button"
 													id={`btnExpandMcpTools-${st.server.id}`}
 													className="btn-xs"
+													style={ICON_BTN_STYLE}
 													aria-expanded={expanded}
 													onClick={() =>
 														setExpandedTools((prev) => ({
@@ -236,6 +248,11 @@ export function McpSettingsTab() {
 														}))
 													}
 												>
+													{expanded ? (
+														<ChevronUp size={12} strokeWidth={1.65} aria-hidden="true" />
+													) : (
+														<ChevronRight size={12} strokeWidth={1.65} aria-hidden="true" />
+													)}
 													{expanded
 														? "收起工具"
 														: `工具 ${enabledToolCount}/${st.tools.length}`}
@@ -245,8 +262,10 @@ export function McpSettingsTab() {
 												type="button"
 												id={`btnReconnectMcp-${st.server.id}`}
 												className="btn-xs"
+												style={ICON_BTN_STYLE}
 												onClick={() => void handleReconnectServer(st)}
 											>
+												<RefreshCw size={12} strokeWidth={1.65} aria-hidden="true" />
 												重连
 											</button>
 											<button
@@ -261,9 +280,10 @@ export function McpSettingsTab() {
 											<button
 												type="button"
 												className="btn-xs"
-												style={{ color: "var(--danger)" }}
+												style={{ ...ICON_BTN_STYLE, color: "var(--danger)" }}
 												onClick={() => void handleDeleteServer(st)}
 											>
+												<Trash size={12} strokeWidth={1.65} aria-hidden="true" />
 												删除
 											</button>
 										</div>
@@ -295,13 +315,16 @@ export function McpSettingsTab() {
 													<button
 														type="button"
 														className="btn-xs"
+														style={ICON_BTN_STYLE}
 														onClick={() => void handleSetDisabledTools(st, [])}
 													>
+														<Check size={11} strokeWidth={1.65} aria-hidden="true" />
 														全开
 													</button>
 													<button
 														type="button"
 														className="btn-xs"
+														style={ICON_BTN_STYLE}
 														onClick={() =>
 															void handleSetDisabledTools(
 																st,
@@ -309,6 +332,7 @@ export function McpSettingsTab() {
 															)
 														}
 													>
+														<X size={11} strokeWidth={1.65} aria-hidden="true" />
 														全关
 													</button>
 												</div>
@@ -342,14 +366,14 @@ export function McpSettingsTab() {
 			<section className="settings-section-card" id="mcpPresetsCard">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/><path d="M4.93 19.07l2.83-2.83"/><path d="M16.24 7.76l2.83-2.83"/>' />
+						<SectionIcon icon={Sparkles} />
 						<span>检测到的本地 MCP 预设</span>
 					</div>
 					<span className="badge">共 {mcpPresets.length} 个</span>
 				</div>
 				{mcpPresets.length === 0 ? (
 					<div className="settings-section-desc">
-						未检测到本地预设，可在下方手动新增或通过 mcpServers JSON 批量导入。
+						未检测到本地预设，可手动新增或粘贴 mcpServers JSON 批量导入。
 					</div>
 				) : (
 					<div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
@@ -361,15 +385,28 @@ export function McpSettingsTab() {
 									type="button"
 									id={`btnInstallMcpPreset-${preset.id}`}
 									className="btn-secondary"
+									style={{
+										...ICON_BTN_STYLE,
+										maxWidth: "100%",
+									}}
 									title={preset.description}
 									disabled={!preset.available || !activeWsId || alreadyAdded}
 									onClick={() => void handleInstallPreset(preset)}
 								>
-									{alreadyAdded
-										? `${preset.name}（已添加）`
-										: preset.available
-											? `+ 一键安装 ${preset.name}`
-											: `${preset.name}（未检测到文件）`}
+									{alreadyAdded ? (
+										<Check size={13} strokeWidth={1.65} aria-hidden="true" />
+									) : preset.available ? (
+										<Plus size={13} strokeWidth={1.65} aria-hidden="true" />
+									) : (
+										<X size={13} strokeWidth={1.65} aria-hidden="true" />
+									)}
+									<span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+										{alreadyAdded
+											? `${preset.name}（已添加）`
+											: preset.available
+												? `一键安装 ${preset.name}`
+												: `${preset.name}（未检测到文件）`}
+									</span>
 								</button>
 							);
 						})}
@@ -380,7 +417,7 @@ export function McpSettingsTab() {
 			<section className="settings-section-card" id="mcpAddSection">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<path d="M12 5v14"/><path d="M5 12h14"/>' />
+						<SectionIcon icon={Plus} />
 						<span>新增 MCP / JSON 导入</span>
 					</div>
 					<div className="settings-section-actions">
@@ -388,18 +425,30 @@ export function McpSettingsTab() {
 							type="button"
 							id="btnToggleMcpForm"
 							className={`btn-xs${formOpen ? " active" : ""}`}
+							style={ICON_BTN_STYLE}
 							aria-expanded={formOpen}
 							onClick={() => setFormOpen((v) => !v)}
 						>
-							{formOpen ? "收起新增" : "+ 新增 MCP"}
+							{formOpen ? (
+								<ChevronUp size={12} strokeWidth={1.65} aria-hidden="true" />
+							) : (
+								<Plus size={12} strokeWidth={1.65} aria-hidden="true" />
+							)}
+							{formOpen ? "收起新增" : "新增 MCP"}
 						</button>
 						<button
 							type="button"
 							id="btnToggleMcpJson"
 							className={`btn-xs${jsonOpen ? " active" : ""}`}
+							style={ICON_BTN_STYLE}
 							aria-expanded={jsonOpen}
 							onClick={() => setJsonOpen((v) => !v)}
 						>
+							{jsonOpen ? (
+								<ChevronUp size={12} strokeWidth={1.65} aria-hidden="true" />
+							) : (
+								<Braces size={12} strokeWidth={1.65} aria-hidden="true" />
+							)}
 							{jsonOpen ? "收起 JSON 导入" : "粘贴 mcpServers JSON"}
 						</button>
 					</div>
@@ -407,7 +456,7 @@ export function McpSettingsTab() {
 
 				{!formOpen && !jsonOpen && (
 					<div className="settings-section-desc">
-						展开后可手动填写 Hanako Stdio / AutoHttp 服务，或批量粘贴标准 mcpServers JSON。
+						展开后可手动填写 stdio / HTTP 服务，或批量粘贴标准 mcpServers JSON。
 					</div>
 				)}
 
@@ -476,8 +525,10 @@ export function McpSettingsTab() {
 								type="submit"
 								id="btnAddMcp"
 								className="btn-primary"
+								style={ICON_BTN_STYLE}
 								disabled={!activeWsId || !mcpName.trim()}
 							>
+								<PlugZap size={13} strokeWidth={1.65} aria-hidden="true" />
 								添加并连接
 							</button>
 						</div>
@@ -496,7 +547,7 @@ export function McpSettingsTab() {
 						}}
 					>
 						<div className="settings-section-desc">
-							批量导入标准 mcpServers JSON，支持 stdio command/args 与 http url/headers。
+							批量导入标准 mcpServers JSON，支持 stdio 与 HTTP 服务配置。
 						</div>
 						<textarea
 							id="mcpJsonInput"
@@ -511,9 +562,11 @@ export function McpSettingsTab() {
 								type="button"
 								id="btnImportMcpJson"
 								className="btn-primary"
+								style={ICON_BTN_STYLE}
 								disabled={!activeWsId || !mcpJsonText.trim()}
 								onClick={() => void handleImportJson()}
 							>
+								<Upload size={13} strokeWidth={1.65} aria-hidden="true" />
 								导入并连接
 							</button>
 						</div>

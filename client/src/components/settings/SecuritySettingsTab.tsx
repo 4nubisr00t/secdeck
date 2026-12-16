@@ -1,3 +1,5 @@
+import { Check, CircleX, Eye, Gauge, Lock, Shield, ShieldCheck, Zap } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import type { ApprovalMode, Workspace } from "../../types";
 
 interface SecuritySettingsTabProps {
@@ -5,29 +7,43 @@ interface SecuritySettingsTabProps {
 	onToggleMode: (mode: ApprovalMode) => void;
 }
 
-const GUARDRAILS: Array<{ title: string; desc: string }> = [
-	{ title: "作用域边界拦截", desc: "scope.json 网段 / 域名严格拦截，越界目标请求直接阻断。" },
-	{ title: "文件写入硬边界", desc: "write / edit 严格限制在工作区与只读源码边界内，绝不修改目标源码。" },
-	{ title: "破坏性命令阻断", desc: "高危破坏性命令与 win32-bash-guard 强制阻断。" },
-	{ title: "工具预算与熔断", desc: "单轮工具预算与连续报错熔断，避免失控循环与资源耗尽。" },
-	{ title: "协议级 XSS 过滤", desc: "Markdown 协议级 XSS 过滤，阻断模型输出中的危险脚本注入。" },
-	{ title: "自动敏感信息脱敏", desc: "log-redactor + pii-guard + secret-fingerprint 自动脱敏凭据与隐私。" },
+const GUARDRAILS: Array<{ title: string; desc: string; icon: LucideIcon }> = [
+	{
+		title: "作用域边界拦截",
+		desc: "scope.json 网段 / 域名严格拦截，越界目标请求直接阻断。",
+		icon: Shield,
+	},
+	{
+		title: "文件写入硬边界",
+		desc: "write / edit 严格限制在工作区与只读源码边界内，绝不修改目标源码。",
+		icon: Lock,
+	},
+	{
+		title: "破坏性命令阻断",
+		desc: "高危破坏性命令与 win32-bash-guard 强制阻断。",
+		icon: CircleX,
+	},
+	{
+		title: "工具预算与熔断",
+		desc: "单轮工具预算与连续报错熔断，避免失控循环与资源耗尽。",
+		icon: Gauge,
+	},
+	{
+		title: "协议级 XSS 过滤",
+		desc: "Markdown 协议级 XSS 过滤，阻断模型输出中的危险脚本注入。",
+		icon: ShieldCheck,
+	},
+	{
+		title: "自动敏感信息脱敏",
+		desc: "log-redactor + pii-guard + secret-fingerprint 自动脱敏凭据与隐私。",
+		icon: Eye,
+	},
 ];
 
-function SectionIcon({ path }: { path: string }) {
+function SectionIcon({ icon: Icon }: { icon: LucideIcon }) {
 	return (
 		<span className="settings-section-icon">
-			<svg
-				width="14"
-				height="14"
-				viewBox="0 0 24 24"
-				fill="none"
-				stroke="currentColor"
-				strokeWidth="1.7"
-				strokeLinecap="round"
-				strokeLinejoin="round"
-				dangerouslySetInnerHTML={{ __html: path }}
-			/>
+			<Icon size={14} strokeWidth={1.65} aria-hidden="true" />
 		</span>
 	);
 }
@@ -43,26 +59,25 @@ export function SecuritySettingsTab({ activeWorkspace, onToggleMode }: SecurityS
 		desc: string;
 		badge: string;
 		points: string[];
-		iconPath: string;
+		icon: LucideIcon;
 	}> = [
 		{
 			id: "supervised",
 			title: "受控审批",
 			subtitle: "supervised · 推荐默认",
-			desc: "高危命令、文件写入与外部请求逐条确认；支持单次允许或本会话放行同类操作。",
+			desc: "高危操作逐条确认，支持单次允许或会话级放行。",
 			badge: "推荐",
 			points: ["单次允许 / 本会话放行同类", "越界与高危请求立即阻断", "所有决策写入审计记录"],
-			iconPath:
-				'<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>',
+			icon: ShieldCheck,
 		},
 		{
 			id: "auto",
 			title: "全自动放行",
 			subtitle: "auto · 作用域内自动执行",
-			desc: "仅在 scope.json 允许范围内自动执行；破坏性命令与只读源码边界仍强制拦截。",
+			desc: "仅限 scope 范围内自动执行；破坏性命令与只读边界仍拦截。",
 			badge: "高效",
 			points: ["作用域内目标自动执行", "破坏性命令强制阻断", "只读源码与工作区边界硬保护"],
-			iconPath: '<path d="M13 2L4 14h7l-1 8 10-13h-7l0-7z"/>',
+			icon: Zap,
 		},
 	];
 
@@ -71,7 +86,7 @@ export function SecuritySettingsTab({ activeWorkspace, onToggleMode }: SecurityS
 			<section className="settings-section-card" id="securityApprovalCard">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>' />
+						<SectionIcon icon={ShieldCheck} />
 						<span>审批策略与执行护栏</span>
 					</div>
 					<div className="settings-section-actions">
@@ -81,18 +96,19 @@ export function SecuritySettingsTab({ activeWorkspace, onToggleMode }: SecurityS
 					</div>
 				</div>
 				<div className="settings-section-desc">
-					选择当前工作区的工具执行审批策略。无论选择哪种模式，安全边界护栏始终强制生效，不会随审批模式关闭。
+					选择当前工作区的审批策略；无论采用哪种模式，安全护栏都会强制生效。
 				</div>
 
 				<div
 					style={{
 						display: "grid",
-						gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
+						gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
 						gap: "12px",
 					}}
 				>
 					{modeOptions.map((opt) => {
 						const active = currentMode === opt.id;
+						const ModeIcon = opt.icon;
 						return (
 							<button
 								key={opt.id}
@@ -125,24 +141,18 @@ export function SecuritySettingsTab({ activeWorkspace, onToggleMode }: SecurityS
 								>
 									<div style={{ display: "flex", alignItems: "center", gap: "8px", minWidth: 0 }}>
 										<span className="settings-section-icon">
-											<svg
-												width="14"
-												height="14"
-												viewBox="0 0 24 24"
-												fill="none"
-												stroke="currentColor"
-												strokeWidth="1.7"
-												strokeLinecap="round"
-												strokeLinejoin="round"
-												dangerouslySetInnerHTML={{ __html: opt.iconPath }}
-											/>
+											<ModeIcon size={14} strokeWidth={1.65} aria-hidden="true" />
 										</span>
 										<div style={{ minWidth: 0 }}>
 											<div className="settings-row-title">{opt.title}</div>
 											<div className="mono-sm">{opt.subtitle}</div>
 										</div>
 									</div>
-									<span className={`badge ${active ? "ok" : ""}`}>
+									<span
+										className={`badge ${active ? "ok" : ""}`}
+										style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}
+									>
+										{active && <Check size={11} strokeWidth={1.65} aria-hidden="true" />}
 										{active ? "当前策略" : opt.badge}
 									</span>
 								</div>
@@ -162,9 +172,20 @@ export function SecuritySettingsTab({ activeWorkspace, onToggleMode }: SecurityS
 										<span
 											key={point}
 											className="mono-sm"
-											style={{ color: "var(--text-secondary)" }}
+											style={{
+												display: "inline-flex",
+												alignItems: "center",
+												gap: "5px",
+												color: "var(--text-secondary)",
+											}}
 										>
-											· {point}
+											<Check
+												size={11}
+												strokeWidth={1.65}
+												aria-hidden="true"
+												style={{ color: "var(--green)", flexShrink: 0 }}
+											/>
+											{point}
 										</span>
 									))}
 								</div>
@@ -175,7 +196,7 @@ export function SecuritySettingsTab({ activeWorkspace, onToggleMode }: SecurityS
 
 				<div className="settings-section-desc">
 					{activeWorkspace
-						? `切换即时作用于当前工作区「${activeWorkspace.name}」；建议仅在受信任且范围明确的授权任务中使用自动放行。`
+						? `即时作用于「${activeWorkspace.name}」；自动放行仅建议用于受信任的授权任务。`
 						: "请先选择工作区，再调整该工作区的审批策略。"}
 				</div>
 			</section>
@@ -183,28 +204,42 @@ export function SecuritySettingsTab({ activeWorkspace, onToggleMode }: SecurityS
 			<section className="settings-section-card" id="securityGuardrailsCard">
 				<div className="settings-section-head">
 					<div className="settings-section-title">
-						<SectionIcon path='<rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>' />
+						<SectionIcon icon={Lock} />
 						<span>安全边界与强制护栏</span>
 					</div>
 					<span className="badge ok">强制启用 · 不可关闭</span>
 				</div>
 				<div className="settings-section-desc">
-					以下护栏在所有审批模式下强制生效，为授权测试提供 scope、文件、命令、上下文与敏感信息多层保护。
+					所有审批模式下强制生效，覆盖作用域、文件、命令、上下文与敏感信息保护。
 				</div>
 
 				<div className="settings-section-body">
-					{GUARDRAILS.map((item) => (
-						<div key={item.title} className="settings-row">
-							<div className="settings-row-main">
-								<span className="settings-row-title">{item.title}</span>
-								<span className="settings-row-desc">{item.desc}</span>
+					{GUARDRAILS.map((item) => {
+						const GuardIcon = item.icon;
+						return (
+							<div key={item.title} className="settings-row">
+								<div className="settings-row-main">
+									<span
+										className="settings-row-title"
+										style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+									>
+										<GuardIcon
+											size={13}
+											strokeWidth={1.65}
+											aria-hidden="true"
+											style={{ color: "var(--accent)", flexShrink: 0 }}
+										/>
+										{item.title}
+									</span>
+									<span className="settings-row-desc">{item.desc}</span>
+								</div>
+								<span className="kb-row-status ok">
+									<span className="status-dot ok" aria-hidden="true" />
+									已启用
+								</span>
 							</div>
-							<span className="kb-row-status ok">
-								<span className="status-dot ok" aria-hidden="true" />
-								已启用
-							</span>
-						</div>
-					))}
+						);
+					})}
 				</div>
 			</section>
 		</>

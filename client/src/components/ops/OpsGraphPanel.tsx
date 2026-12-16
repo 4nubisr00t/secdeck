@@ -10,6 +10,26 @@ import {
 	type Node,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
+import {
+	ArrowLeft,
+	BookBookmark,
+	Check,
+	ChevronsDownUp,
+	CircleX,
+	Ellipsis,
+	FileBraces,
+	FileText,
+	Layers,
+	LayoutGrid,
+	ListTree,
+	Map as MapIcon,
+	Maximize2,
+	Minimize2,
+	PanelRightOpen,
+	Play,
+	Plus,
+	X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import { useWorkbenchStore, type OpsViewMode } from "../../stores/useWorkbenchStore";
@@ -20,10 +40,12 @@ import type {
 	OpsNode,
 	OpsNodeType,
 } from "../../types";
+import { GlowEdge } from "./GlowEdge";
+import { OpsCanvasFocusContext, type OpsCanvasFocusState } from "./OpsCanvasFocusContext";
+import { LedgerFrontierDrawer } from "./LedgerFrontierDrawer";
+import { NodeSubSessionWindow } from "./NodeSubSessionWindow";
 import { OpsNodeCard } from "./OpsNodeCard";
 import { OpsScopeManager } from "./OpsScopeManager";
-import { NodeSubSessionWindow } from "./NodeSubSessionWindow";
-import { LedgerFrontierDrawer } from "./LedgerFrontierDrawer";
 
 interface OpsGraphPanelProps {
 	onStartResize: (e: React.MouseEvent<HTMLDivElement>) => void;
@@ -32,24 +54,44 @@ interface OpsGraphPanelProps {
 function CanvasViewportSync({
 	workspaceMode,
 	nodeCount,
+	openWindowCount,
+	canvasWidth,
 }: {
 	workspaceMode: string;
 	nodeCount: number;
+	openWindowCount: number;
+	canvasWidth: number;
 }) {
 	const { fitView } = useReactFlow();
+	const narrowCanvas = canvasWidth > 0 && canvasWidth < 720;
 	useEffect(() => {
 		if (workspaceMode === "chat" || nodeCount === 0) return;
+		let raf1 = 0;
 		let raf2 = 0;
-		const raf1 = requestAnimationFrame(() => {
+		let timer = 0;
+		let cancelled = false;
+		const runFit = () => {
+			if (cancelled) return;
+			fitView({
+				padding: narrowCanvas ? 0.14 : 0.12,
+				minZoom: narrowCanvas ? 0.38 : 0.44,
+				maxZoom: 1.05,
+				duration: 220,
+			}).catch(() => {});
+		};
+		raf1 = requestAnimationFrame(() => {
 			raf2 = requestAnimationFrame(() => {
-				fitView({ padding: 0.24, maxZoom: 1.05, duration: 200 }).catch(() => {});
+				// Let pushed split panels / workspace transitions finish flex layout before framing nodes.
+				timer = window.setTimeout(runFit, 120);
 			});
 		});
 		return () => {
+			cancelled = true;
 			cancelAnimationFrame(raf1);
 			cancelAnimationFrame(raf2);
+			if (timer) window.clearTimeout(timer);
 		};
-	}, [fitView, workspaceMode, nodeCount]);
+	}, [fitView, workspaceMode, nodeCount, openWindowCount, narrowCanvas]);
 	return null;
 }
 
@@ -57,8 +99,95 @@ const NODE_TYPES = {
 	opsCard: OpsNodeCard,
 };
 
+const EDGE_TYPES = {
+	glow: GlowEdge,
+};
+
 const NODE_WIDTH = 248;
-const NODE_HEIGHT = 86;
+const MIN_NODE_GAP = 14;
+type FlowRankDir = "LR" | "TB";
+
+function readNodeDomainHints(node: OpsNode): {
+	semanticName: string;
+	originalName: string;
+	address: string;
+	symbol: string;
+} {
+	if (!node.domain_payload_json) {
+		return { semanticName: "", originalName: "", address: "", symbol: "" };
+	}
+	try {
+		const parsed: unknown = JSON.parse(node.domain_payload_json);
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			const record = parsed as Record<string, unknown>;
+			const pick = (key: string) =>
+				typeof record[key] === "string" ? (record[key] as string).trim() : "";
+			return {
+				semanticName: pick("semantic_name"),
+				originalName: pick("original_name"),
+				address: pick("address"),
+				symbol: pick("symbol"),
+			};
+		}
+	} catch {
+		/* malformed payload — fall back to defaults */
+	}
+	return { semanticName: "", originalName: "", address: "", symbol: "" };
+}
+
+/**
+ * Content-aware height estimate for dagre layout. Mirrors the real card
+ * variants rendered by OpsNodeCard so nodes never overlap vertically.
+ */
+function estimateNodeHeight(node: OpsNode): number {
+	if (node.node_type === "group") return 158;
+	const hints = readNodeDomainHints(node);
+	const hasDualName = Boolean(hints.semanticName && hints.originalName);
+	const hasVerdict = Boolean(node.human_verdict && node.human_verdict !== "unreviewed");
+	const longSummary = (node.summary?.trim().length ?? 0) > 48;
+	if (hasDualName || hints.address || hasVerdict || longSummary) return 146;
+	return 132;
+}
+
+interface LayoutBox {
+	id: string;
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+/**
+ * Guarantee zero node-box overlap after dagre placement by nudging the
+ * lower/right box away from already placed boxes with a minimum gap.
+ */
+function resolveNodeOverlaps(boxes: LayoutBox[]): void {
+	const ordered = [...boxes].sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id));
+	const placed: LayoutBox[] = [];
+	for (const box of ordered) {
+		let guard = 0;
+		let collided = true;
+		while (collided && guard < 2000) {
+			collided = false;
+			guard += 1;
+			for (const other of placed) {
+				const separated =
+					box.x + box.width + MIN_NODE_GAP <= other.x ||
+					other.x + other.width + MIN_NODE_GAP <= box.x ||
+					box.y + box.height + MIN_NODE_GAP <= other.y ||
+					other.y + other.height + MIN_NODE_GAP <= box.y;
+				if (separated) continue;
+				if (box.y + box.height / 2 >= other.y + other.height / 2) {
+					box.y = other.y + other.height + MIN_NODE_GAP;
+				} else {
+					box.x = other.x + other.width + MIN_NODE_GAP;
+				}
+				collided = true;
+			}
+		}
+		placed.push(box);
+	}
+}
 
 const VIEW_OPTIONS: Array<{ value: OpsViewMode; label: string; title: string }> = [
 	{ value: "all", label: "全链路总览", title: "展示完整作战链路" },
@@ -76,44 +205,22 @@ const VERDICT_TOAST_LABELS: Record<HumanVerdict, string> = {
 	waived: "跳过",
 };
 
-function HudIcon({ kind }: { kind: "layout" | "fold" | "ledger" }) {
-	const common = {
-		width: 13,
-		height: 13,
-		viewBox: "0 0 16 16",
-		fill: "none",
-		stroke: "currentColor",
-		strokeWidth: 1.4,
-		strokeLinecap: "round",
-		strokeLinejoin: "round",
-		"aria-hidden": true,
-	} as const;
-
-	if (kind === "layout") {
-		return (
-			<svg {...common}>
-				<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" />
-				<rect x="9" y="2.5" width="4.5" height="4.5" rx="1" />
-				<rect x="2.5" y="9" width="4.5" height="4.5" rx="1" />
-				<path d="M11.25 9v4.5M9 11.25h4.5" />
-			</svg>
-		);
-	}
-	if (kind === "fold") {
-		return (
-			<svg {...common}>
-				<path d="M3 4.5h4.5L10 8l-2.5 3.5H3" />
-				<path d="M10 4.5h3M10 11.5h3" />
-			</svg>
-		);
-	}
-	return (
-		<svg {...common}>
-			<rect x="2.5" y="2.5" width="11" height="11" rx="2" />
-			<path d="M5.5 6h5M5.5 8.5h5M5.5 11h3" />
-		</svg>
-	);
+interface FlowLayout {
+	positions: Map<string, { x: number; y: number }>;
+	validEdges: OpsEdge[];
 }
+
+interface LineageFocus {
+	active: boolean;
+	nodeIds: Set<string>;
+	edgeIds: Set<string>;
+}
+
+const EMPTY_LINEAGE: LineageFocus = {
+	active: false,
+	nodeIds: new Set<string>(),
+	edgeIds: new Set<string>(),
+};
 
 function collectGroupMemberIds(nodeId: string, nodes: OpsNode[], edges: OpsEdge[]): string[] {
 	const nodeById = new Map(nodes.map((n) => [n.id, n]));
@@ -139,55 +246,195 @@ function extractOpsGraph(payload: Record<string, unknown>): OpsGraphSnapshot | n
 	return candidate as OpsGraphSnapshot;
 }
 
-function layoutFlowElements(
+function computeFlowLayout(
 	rawNodes: OpsNode[],
 	rawEdges: OpsEdge[],
-	selectedId: string | null,
-	onToggleGroupCollapse?: (groupNodeId: string, collapsed: boolean) => void,
-): { nodes: Node[]; edges: Edge[] } {
+	rankdir: FlowRankDir,
+): FlowLayout {
 	const g = new dagre.graphlib.Graph();
 	g.setDefaultEdgeLabel(() => ({}));
-	g.setGraph({ rankdir: "LR", nodesep: 36, ranksep: 84, marginx: 48, marginy: 64 });
+	const isVertical = rankdir === "TB";
+	g.setGraph({
+		rankdir,
+		nodesep: isVertical ? 28 : 52,
+		ranksep: isVertical ? 74 : 120,
+		marginx: isVertical ? 16 : 36,
+		marginy: isVertical ? 16 : 36,
+	});
 
 	const visibleIds = new Set(rawNodes.map((n) => n.id));
+	const heightById = new Map<string, number>();
 	for (const n of rawNodes) {
-		g.setNode(n.id, { width: NODE_WIDTH, height: NODE_HEIGHT });
+		const height = estimateNodeHeight(n);
+		heightById.set(n.id, height);
+		g.setNode(n.id, { width: NODE_WIDTH, height });
 	}
-	const validEdges = rawEdges.filter((e) => visibleIds.has(e.source_id) && visibleIds.has(e.target_id));
+	const validEdges = rawEdges.filter(
+		(e) => visibleIds.has(e.source_id) && visibleIds.has(e.target_id),
+	);
 	for (const e of validEdges) {
 		g.setEdge(e.source_id, e.target_id);
 	}
 
 	dagre.layout(g);
 
-	const nodes: Node[] = rawNodes.map((n) => {
+	const boxes: LayoutBox[] = rawNodes.map((n) => {
+		const height = heightById.get(n.id) ?? 132;
 		const pos = g.node(n.id);
 		return {
 			id: n.id,
+			x: (pos?.x ?? 0) - NODE_WIDTH / 2,
+			y: (pos?.y ?? 0) - height / 2,
+			width: NODE_WIDTH,
+			height,
+		};
+	});
+
+	// In narrow Split TB mode, wrap any wide sibling row (> 2 nodes) into clean 2-column sub-rows
+	// so 10-node graphs fit inside ~520px width at high readable zoom (~0.72–0.85) instead of 0.42!
+	if (rankdir === "TB" && boxes.length > 3) {
+		const sortedByY = [...boxes].sort((a, b) => a.y - b.y || a.x - b.x);
+		const ranks: LayoutBox[][] = [];
+		for (const box of sortedByY) {
+			const last = ranks[ranks.length - 1];
+			if (!last || Math.abs(box.y - last[0].y) > 70) {
+				ranks.push([box]);
+			} else {
+				last.push(box);
+			}
+		}
+		const colGap = 24;
+		const rowGap = 24;
+		const twoColSpan = NODE_WIDTH * 2 + colGap;
+		let cursorY = 56;
+		for (const rank of ranks) {
+			rank.sort((a, b) => a.x - b.x);
+			for (let offset = 0; offset < rank.length; offset += 2) {
+				const slice = rank.slice(offset, offset + 2);
+				const rowWidth = slice.length * NODE_WIDTH + Math.max(0, slice.length - 1) * colGap;
+				const startX = 16 + (twoColSpan - rowWidth) / 2;
+				let maxH = 0;
+				slice.forEach((box, idx) => {
+					box.x = startX + idx * (NODE_WIDTH + colGap);
+					box.y = cursorY;
+					maxH = Math.max(maxH, box.height);
+				});
+				cursorY += maxH + rowGap;
+			}
+		}
+	}
+
+	resolveNodeOverlaps(boxes);
+
+	const positions = new Map<string, { x: number; y: number }>();
+	for (const box of boxes) {
+		positions.set(box.id, { x: box.x, y: box.y });
+	}
+	return { positions, validEdges };
+}
+
+function computeLineageFocus(
+	focusNodeId: string | null,
+	nodes: OpsNode[],
+	edges: OpsEdge[],
+): LineageFocus {
+	if (!focusNodeId) return EMPTY_LINEAGE;
+	const visibleIds = new Set(nodes.map((n) => n.id));
+	if (!visibleIds.has(focusNodeId)) return EMPTY_LINEAGE;
+
+	const incoming = new Map<string, OpsEdge[]>();
+	const outgoing = new Map<string, OpsEdge[]>();
+	for (const edge of edges) {
+		if (!visibleIds.has(edge.source_id) || !visibleIds.has(edge.target_id)) continue;
+		const out = outgoing.get(edge.source_id);
+		if (out) out.push(edge);
+		else outgoing.set(edge.source_id, [edge]);
+		const inc = incoming.get(edge.target_id);
+		if (inc) inc.push(edge);
+		else incoming.set(edge.target_id, [edge]);
+	}
+
+	const nodeIds = new Set<string>([focusNodeId]);
+	const edgeIds = new Set<string>();
+
+	// 上游祖先链（反向 BFS）
+	const upQueue: string[] = [focusNodeId];
+	for (let i = 0; i < upQueue.length; i += 1) {
+		const current = upQueue[i];
+		const parents = incoming.get(current);
+		if (!parents) continue;
+		for (const edge of parents) {
+			edgeIds.add(edge.id);
+			if (!nodeIds.has(edge.source_id)) {
+				nodeIds.add(edge.source_id);
+				upQueue.push(edge.source_id);
+			}
+		}
+	}
+
+	// 下游全部子分支（前向 BFS）
+	const downQueue: string[] = [focusNodeId];
+	const visitedDown = new Set<string>([focusNodeId]);
+	for (let i = 0; i < downQueue.length; i += 1) {
+		const current = downQueue[i];
+		const children = outgoing.get(current);
+		if (!children) continue;
+		for (const edge of children) {
+			edgeIds.add(edge.id);
+			if (!visitedDown.has(edge.target_id)) {
+				visitedDown.add(edge.target_id);
+				nodeIds.add(edge.target_id);
+				downQueue.push(edge.target_id);
+			}
+		}
+	}
+
+	return { active: true, nodeIds, edgeIds };
+}
+
+function isNodeLive(node: OpsNode | undefined, liveNodeIds: Set<string>): boolean {
+	if (!node) return false;
+	if (liveNodeIds.has(node.id)) return true;
+	return node.status === "in_progress" || node.status === "running";
+}
+
+function buildFlowElements(
+	rawNodes: OpsNode[],
+	layout: FlowLayout,
+	onToggleGroupCollapse?: (groupNodeId: string, collapsed: boolean) => void,
+): { nodes: Node[]; edges: Edge[] } {
+	const nodes: Node[] = rawNodes.map((n) => {
+		const pos = layout.positions.get(n.id) ?? { x: 0, y: 0 };
+		return {
+			id: n.id,
 			type: "opsCard",
-			position: {
-				x: (pos?.x ?? 0) - NODE_WIDTH / 2,
-				y: (pos?.y ?? 0) - NODE_HEIGHT / 2,
-			},
+			position: pos,
 			data: {
 				raw: n,
-				isSelected: n.id === selectedId,
+				isSelected: false,
 				...(onToggleGroupCollapse ? { onToggleGroupCollapse } : {}),
 			},
 		};
 	});
 
-	const edges: Edge[] = validEdges.map((e) => ({
-		id: e.id,
-		source: e.source_id,
-		target: e.target_id,
-		label: e.label || undefined,
-		animated: e.relation === "executes",
-		markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: "var(--text-muted)" },
-		style: { stroke: "var(--border-strong)", strokeWidth: 1.4 },
-		labelStyle: { fill: "var(--text-secondary)", fontSize: 10 },
-		labelBgStyle: { fill: "var(--bg-surface)", fillOpacity: 0.9 },
-	}));
+	const edges: Edge[] = layout.validEdges.map((e) => {
+		return {
+			id: e.id,
+			source: e.source_id,
+			target: e.target_id,
+			type: "glow",
+			label: e.label || undefined,
+			data: {
+				relation: e.relation,
+			},
+			markerEnd: {
+				type: MarkerType.ArrowClosed,
+				width: 14,
+				height: 14,
+				color: "var(--text-muted)",
+			},
+		};
+	});
 
 	return { nodes, edges };
 }
@@ -199,6 +446,19 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const opsViewMode = useWorkbenchStore((s) => s.opsViewMode);
 	const selectedOpsNodeId = useWorkbenchStore((s) => s.selectedOpsNodeId);
 	const openNodeWindows = useWorkbenchStore((s) => s.openNodeWindows);
+	const activeNodeWindowId = useWorkbenchStore((s) => s.activeNodeWindowId);
+	// 仅订阅“实时运行节点集合”的稳定指纹，避免流式文本更新时整张画布重算
+	const liveNodeKey = useWorkbenchStore((s) => {
+		let key = "";
+		for (const id of Object.keys(s.branchLiveStreams)) {
+			if (s.branchLiveStreams[id]?.isLive) key += `${id}\u0001`;
+		}
+		return key;
+	});
+	const liveNodeIds = useMemo(
+		() => new Set(liveNodeKey.split("\u0001").filter(Boolean)),
+		[liveNodeKey],
+	);
 	const opsGraph = useWorkbenchStore((s) => s.opsGraph);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
@@ -226,9 +486,13 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const [verdictBusy, setVerdictBusy] = useState(false);
 	const [overflowOpen, setOverflowOpen] = useState(false);
 	const [compactHud, setCompactHud] = useState(false);
+	const [canvasWidth, setCanvasWidth] = useState(0);
+	const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
 
 	const canvasWrapRef = useRef<HTMLDivElement | null>(null);
+	const canvasStageRef = useRef<HTMLDivElement | null>(null);
 	const overflowRef = useRef<HTMLDivElement | null>(null);
+	const hoverTimerRef = useRef<number | null>(null);
 
 	const hasGraph = Boolean(opsGraph && activeWsId);
 
@@ -248,6 +512,48 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		observer.observe(el);
 		return () => observer.disconnect();
 	}, [hasGraph]);
+
+	// Track the real canvas stage width so dagre can switch to a readable TB layout in split panes.
+	useEffect(() => {
+		const el = canvasStageRef.current;
+		if (!el) return;
+		const updateWidth = () => setCanvasWidth(el.clientWidth);
+		updateWidth();
+		if (typeof ResizeObserver === "undefined") {
+			window.addEventListener("resize", updateWidth);
+			return () => window.removeEventListener("resize", updateWidth);
+		}
+		const observer = new ResizeObserver(updateWidth);
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [hasGraph, opsOpen]);
+
+	const clearHoverTimer = useCallback(() => {
+		if (hoverTimerRef.current !== null) {
+			window.clearTimeout(hoverTimerRef.current);
+			hoverTimerRef.current = null;
+		}
+	}, []);
+
+	// 悬停延迟 180ms，避免鼠标扫过画布时整图焦点闪烁
+	const scheduleHover = useCallback((nodeId: string | null, delay = 180) => {
+		if (hoverTimerRef.current !== null) {
+			window.clearTimeout(hoverTimerRef.current);
+		}
+		hoverTimerRef.current = window.setTimeout(() => {
+			hoverTimerRef.current = null;
+			setHoveredNodeId(nodeId);
+		}, delay);
+	}, []);
+
+	const clearHoverNow = useCallback(() => {
+		clearHoverTimer();
+		setHoveredNodeId(null);
+	}, [clearHoverTimer]);
+
+	useEffect(() => {
+		return () => clearHoverTimer();
+	}, [clearHoverTimer]);
 
 	useEffect(() => {
 		if (!overflowOpen) return;
@@ -375,6 +681,47 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		};
 	}, [opsGraph, opsViewMode, showStepNodes]);
 
+	// 切换视图或工作区时清理悬停焦点，避免残留高亮
+	useEffect(() => {
+		clearHoverNow();
+	}, [opsViewMode, activeWsId, clearHoverNow]);
+
+	// 悬停节点被过滤隐藏后及时释放悬停焦点
+	useEffect(() => {
+		if (hoveredNodeId && !filteredRaw.nodes.some((n) => n.id === hoveredNodeId)) {
+			clearHoverNow();
+		}
+	}, [filteredRaw, hoveredNodeId, clearHoverNow]);
+
+	// 选中节点时清理悬停焦点，确保选中血缘只由选中态决定
+	useEffect(() => {
+		if (selectedOpsNodeId) clearHoverNow();
+	}, [selectedOpsNodeId, clearHoverNow]);
+
+	// 选中节点后按 Enter 打开节点研究工作台（输入控件内不拦截）
+	useEffect(() => {
+		if (!selectedOpsNodeId) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== "Enter" || event.defaultPrevented) return;
+			if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+			const target = event.target;
+			if (target instanceof Element) {
+				if (
+					target.closest(
+						"input, textarea, select, button, a, [contenteditable='true'], [role='dialog']",
+					)
+				) {
+					return;
+				}
+			}
+			if (document.querySelector("#settingsModal, .cmdk-backdrop, [aria-modal='true']")) return;
+			event.preventDefault();
+			openNodeWindow(selectedOpsNodeId);
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, [selectedOpsNodeId, openNodeWindow]);
+
 	const handleToggleGroupCollapse = useCallback(
 		async (groupNodeId: string, collapsed: boolean) => {
 			if (!activeWsId) return;
@@ -395,15 +742,48 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		[activeWsId, setOpsGraph, showToast],
 	);
 
+	// 选中节点优先于悬停，防止鼠标扫过画布时抢走血缘焦点
+	const focusNodeId = selectedOpsNodeId || activeNodeWindowId || hoveredNodeId;
+
+	const lineage = useMemo(
+		() => computeLineageFocus(focusNodeId, filteredRaw.nodes, filteredRaw.edges),
+		[focusNodeId, filteredRaw],
+	);
+
+	const narrowCanvas = canvasWidth > 0 && canvasWidth < 720;
+	const flowLayout = useMemo(
+		() => computeFlowLayout(filteredRaw.nodes, filteredRaw.edges, narrowCanvas ? "TB" : "LR"),
+		[filteredRaw, narrowCanvas],
+	);
+
 	const flowElements = useMemo(() => {
 		void layoutSeed;
-		return layoutFlowElements(
+		return buildFlowElements(
 			filteredRaw.nodes,
-			filteredRaw.edges,
-			selectedOpsNodeId,
+			flowLayout,
 			handleToggleGroupCollapse,
 		);
-	}, [filteredRaw, selectedOpsNodeId, layoutSeed, handleToggleGroupCollapse]);
+	}, [
+		filteredRaw,
+		flowLayout,
+		layoutSeed,
+		handleToggleGroupCollapse,
+	]);
+
+	const canvasFocusValue = useMemo<OpsCanvasFocusState>(() => {
+		const activeLiveIds = new Set(liveNodeIds);
+		for (const n of filteredRaw.nodes) {
+			if (isNodeLive(n, liveNodeIds)) activeLiveIds.add(n.id);
+		}
+		return {
+			selectedNodeId: selectedOpsNodeId,
+			lineageActive: lineage.active,
+			lineageNodeIds: lineage.nodeIds,
+			lineageEdgeIds: lineage.edgeIds,
+			liveNodeIds: activeLiveIds,
+			isNarrowCanvas: narrowCanvas,
+		};
+	}, [selectedOpsNodeId, lineage, liveNodeIds, filteredRaw.nodes, narrowCanvas]);
 
 	const selectedNode = useMemo(() => {
 		if (!opsGraph || !selectedOpsNodeId) return null;
@@ -586,454 +966,488 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		: 0;
 	const selectedVerdict = selectedNode?.human_verdict ?? "unreviewed";
 	const groupDisabled = !selectedNode || selectedNode.node_type === "group" || groupBusy;
-	const showSelectionCapsule = Boolean(
-		selectedNode && opsViewMode !== "manage" && openNodeWindows.length === 0,
-	);
+	const showSelectionCapsule = Boolean(selectedNode && opsViewMode !== "manage");
 
 	return (
 		<section
 			className={`ops-panel${opsOpen ? "" : " collapsed"}${opsFullscreen ? " fullscreen" : ""}`}
 			id="opsGraphPanel"
+			data-open-node-windows={openNodeWindows.length}
 		>
 			{!opsFullscreen && <div className="resize-handle resize-handle-left" onMouseDown={onStartResize} />}
 			<div className="ops-panel-inner">
 				{opsOpen && opsGraph && activeWsId ? (
 					<>
-						<div className="ops-body">
-							<div className="ops-canvas-wrap" ref={canvasWrapRef}>
-								<div
-									className="canvas-hud"
-									id="opsCanvasHud"
-									role="toolbar"
-									aria-label="图谱画布控制"
-									style={{ gap: 4 }}
-								>
-									<select
-										id="opsViewSelect"
-										className="canvas-hud-select"
-										aria-label="切换图谱视图"
-										title="切换图谱视图"
-										value={opsViewMode}
-										style={
-											compactHud
-												? { maxWidth: 108, paddingLeft: 4, paddingRight: 4 }
-												: undefined
-										}
-										onChange={(e) => {
-											const next = e.target.value as OpsViewMode;
-											setOpsViewMode(next);
-											setOverflowOpen(false);
-											if (next === "manage") setGroupComposerOpen(false);
-										}}
-									>
-										{VIEW_OPTIONS.map((option) => (
-											<option key={option.value} value={option.value} title={option.title}>
-												{option.label}
-											</option>
-										))}
-									</select>
-
-									<span className="canvas-hud-divider" aria-hidden="true" />
-
-									<span
-										className="canvas-hud-count"
-										title={`资产 ${assetCount} 个 · 发现 ${findingCount} 个 · 活跃能力 ${capabilityCount} 项 · 待测前沿 ${frontierOpenCount} 项`}
-										style={compactHud ? { gap: 2, fontSize: 10 } : undefined}
-									>
-										<span>资产 {assetCount}</span>
-										<span aria-hidden="true">·</span>
-										<span>发现 {findingCount}</span>
-										<span aria-hidden="true">·</span>
-										<span>能力 {capabilityCount}</span>
-									</span>
-
-									<span className="canvas-hud-spacer" />
-
-									<button
-										type="button"
-										id="btnOpsAutoLayout"
-										className="canvas-hud-btn"
-										title="自动排布（Dagre 重新计算节点位置）"
-										aria-label="自动排布"
-										onClick={() => setLayoutSeed((n) => n + 1)}
-									>
-										<HudIcon kind="layout" />
-										{!compactHud && <span>自动排布</span>}
-									</button>
-
-									<button
-										type="button"
-										id="btnOpsColdFold"
-										className="canvas-hud-btn"
-										disabled={coldFoldBusy}
-										title="自动识别并折叠已完结冷分支簇为宏节点"
-										aria-label="冷分支折叠"
-										onClick={() => void handleColdFold()}
-									>
-										<HudIcon kind="fold" />
-										{!compactHud && <span>{coldFoldBusy ? "折叠中..." : "冷分支折叠"}</span>}
-									</button>
-
-									<button
-										type="button"
-										id="btnOpsLedgerToggle"
-										className={`canvas-hud-btn${ledgerDrawerOpen ? " active" : ""}`}
-										aria-pressed={ledgerDrawerOpen}
-										title={`能力账本与覆盖前沿（能力 ${capabilityCount} · 前沿 ${frontierOpenCount}）`}
-										aria-label="账本与前沿"
-										onClick={() => setLedgerDrawerOpen(!ledgerDrawerOpen)}
-									>
-										<HudIcon kind="ledger" />
-										{!compactHud && <span>账本 &amp; 前沿</span>}
-										{!compactHud && (capabilityCount > 0 || frontierOpenCount > 0) && (
-											<span className="canvas-hud-badge">
-												{capabilityCount}/{frontierOpenCount}
-											</span>
-										)}
-									</button>
-
+						<div className="ops-workspace-split">
+							<div className="ops-canvas-stage" ref={canvasStageRef}>
+								<div className="ops-canvas-wrap" ref={canvasWrapRef}>
 									<div
-										ref={overflowRef}
-										style={{ position: "relative", display: "flex", flexShrink: 0 }}
+										className="canvas-hud"
+										id="opsCanvasHud"
+										role="toolbar"
+										aria-label="图谱画布控制"
+										style={{ gap: 4 }}
 									>
-										<button
-											type="button"
-											id="btnOpsOverflow"
-											className={`canvas-hud-btn${overflowOpen ? " active" : ""}`}
-											title="更多画布操作"
-											aria-label="更多画布操作"
-											aria-haspopup="menu"
-											aria-expanded={overflowOpen}
-											onClick={() => setOverflowOpen((v) => !v)}
-										>
-											⋯
-										</button>
-
-										{overflowOpen && (
-											<div
-												className="canvas-overflow-menu"
-												role="menu"
-												aria-label="画布更多操作"
-												style={{
-													maxHeight: "min(62vh, 420px)",
-													overflowY: "auto",
-												}}
-											>
-												<div className="canvas-overflow-label">画布显示</div>
-												<button
-													type="button"
-													id="btnOpsToggleSteps"
-													role="menuitem"
-													className="canvas-overflow-item"
-													aria-pressed={showStepNodes}
-													onClick={() => {
-														setShowStepNodes((v) => !v);
-														setOverflowOpen(false);
-													}}
-												>
-													<span>显示/隐藏步骤节点</span>
-													<span className="canvas-hud-badge" style={{ marginLeft: "auto" }}>
-														{showStepNodes ? "已显示" : "已隐藏"} · {stepsTotal}
-													</span>
-												</button>
-												<button
-													type="button"
-													id="btnOpsToggleMiniMap"
-													role="menuitem"
-													className="canvas-overflow-item"
-													aria-pressed={showMiniMap}
-													onClick={() => {
-														setShowMiniMap((v) => !v);
-														setOverflowOpen(false);
-													}}
-												>
-													<span>显示/隐藏小地图 MiniMap</span>
-													<span className="canvas-hud-badge" style={{ marginLeft: "auto" }}>
-														{showMiniMap ? "已开启" : "已关闭"}
-													</span>
-												</button>
-
-												<div className="canvas-overflow-sep" />
-												<div className="canvas-overflow-label">节点编组</div>
-												<button
-													type="button"
-													id="btnOpsGroupSelected"
-													role="menuitem"
-													className="canvas-overflow-item"
-													disabled={groupDisabled}
-													title={
-														selectedNode
-															? "一键将选中节点及其直接子节点归组为宏节点"
-															: "请先在画布中选中一个节点"
-													}
-													onClick={() => {
-														setOverflowOpen(false);
-														void handleCreateGroup();
-													}}
-												>
-													{groupBusy ? "归组中..." : "将选中节点归组"}
-												</button>
-												<button
-													type="button"
-													id="btnOpsNewGroup"
-													role="menuitem"
-													className="canvas-overflow-item"
-													disabled={!selectedNode || selectedNode.node_type === "group" || groupBusy}
-													title="自定义宏组名称并归组选中节点及其子节点"
-													onClick={() => {
-														setOverflowOpen(false);
-														handleToggleGroupComposer();
-													}}
-												>
-													{groupComposerOpen ? "收起新建宏组" : "新建宏组"}
-												</button>
-
-												<div className="canvas-overflow-sep" />
-												<div className="canvas-overflow-label">布局与流程</div>
-												<button
-													type="button"
-													id="btnOpsFullscreen"
-													role="menuitem"
-													className="canvas-overflow-item"
-													onClick={() => {
-														setWorkspaceMode(workspaceMode === "canvas" ? "split" : "canvas");
-														setOverflowOpen(false);
-													}}
-												>
-													<span>切换分屏 / 全屏画布</span>
-													<span className="canvas-hud-badge" style={{ marginLeft: "auto" }}>
-														{workspaceMode === "canvas" ? "全屏" : "分屏"}
-													</span>
-												</button>
-												<button
-													type="button"
-													id="btnLaunchPentestCampaign"
-													role="menuitem"
-													className="canvas-overflow-item"
-													disabled={!activeWsId || campaignBusy}
-													title="启动标准五阶段 DAG 渗透协同流程（侦察/白盒并行 -> 定向验证 -> 独立复核 -> 图谱报告落盘）"
-													onClick={() => {
-														setOverflowOpen(false);
-														void handleLaunchCampaign();
-													}}
-												>
-													{campaignBusy ? "启动中..." : "启动多阶段编排流程"}
-												</button>
-
-												<div className="canvas-overflow-sep" />
-												<div className="canvas-overflow-label">交付与面板</div>
-												<button
-													type="button"
-													id="btnExportMd"
-													role="menuitem"
-													className="canvas-overflow-item"
-													onClick={() => {
-														setOverflowOpen(false);
-														void handleExport("markdown");
-													}}
-												>
-													导出 Markdown 报告
-												</button>
-												<button
-													type="button"
-													id="btnExportSarif"
-													role="menuitem"
-													className="canvas-overflow-item"
-													onClick={() => {
-														setOverflowOpen(false);
-														void handleExport("sarif");
-													}}
-												>
-													导出 SARIF
-												</button>
-												<div className="canvas-overflow-sep" />
-												<button
-													type="button"
-													id="btnCloseOps"
-													role="menuitem"
-													className="canvas-overflow-item danger"
-													onClick={() => {
-														setOverflowOpen(false);
-														closeOps();
-													}}
-												>
-													关闭作战图谱
-												</button>
-											</div>
-										)}
-									</div>
-								</div>
-
-								{opsViewMode === "manage" ? (
-									<div
-										className="ops-manage-scroll"
-										style={{
-											position: "absolute",
-											inset: 0,
-											display: "flex",
-											flexDirection: "column",
-											padding: "72px 24px 32px",
-											overflowY: "auto",
-										}}
-									>
-										<div
-											style={{
-												width: "100%",
-												maxWidth: 980,
-												margin: "0 auto",
-												paddingBottom: 24,
+										<select
+											id="opsViewSelect"
+											className="canvas-hud-select"
+											aria-label="切换图谱视图"
+											title="切换图谱视图"
+											value={opsViewMode}
+											style={
+												compactHud
+													? { maxWidth: 108, paddingLeft: 4, paddingRight: 4 }
+													: undefined
+											}
+											onChange={(e) => {
+												const next = e.target.value as OpsViewMode;
+												setOpsViewMode(next);
+												setOverflowOpen(false);
+												if (next === "manage") setGroupComposerOpen(false);
 											}}
 										>
+											{VIEW_OPTIONS.map((option) => (
+												<option key={option.value} value={option.value} title={option.title}>
+													{option.label}
+												</option>
+											))}
+										</select>
+
+										<span className="canvas-hud-divider" aria-hidden="true" />
+
+										<span
+											className="canvas-hud-count"
+											title={`资产 ${assetCount} 个 · 发现 ${findingCount} 个 · 活跃能力 ${capabilityCount} 项 · 待测前沿 ${frontierOpenCount} 项`}
+											style={compactHud ? { gap: 2, fontSize: 10 } : undefined}
+										>
+											<span>资产 {assetCount}</span>
+											<span aria-hidden="true">·</span>
+											<span>发现 {findingCount}</span>
+											<span aria-hidden="true">·</span>
+											<span>能力 {capabilityCount}</span>
+										</span>
+
+										<span className="canvas-hud-spacer" />
+
+										<button
+											type="button"
+											id="btnOpsAutoLayout"
+											className="canvas-hud-btn"
+											title="自动排布（Dagre 重新计算节点位置）"
+											aria-label="自动排布"
+											onClick={() => setLayoutSeed((n) => n + 1)}
+										>
+											<LayoutGrid size={13} strokeWidth={1.7} aria-hidden="true" />
+											{!compactHud && <span>自动排布</span>}
+										</button>
+
+										<button
+											type="button"
+											id="btnOpsColdFold"
+											className="canvas-hud-btn"
+											disabled={coldFoldBusy}
+											title="自动识别并折叠已完结冷分支簇为宏节点"
+											aria-label="冷分支折叠"
+											onClick={() => void handleColdFold()}
+										>
+											<ChevronsDownUp size={13} strokeWidth={1.7} aria-hidden="true" />
+											{!compactHud && <span>{coldFoldBusy ? "折叠中..." : "冷分支折叠"}</span>}
+										</button>
+
+										<button
+											type="button"
+											id="btnOpsLedgerToggle"
+											className={`canvas-hud-btn${ledgerDrawerOpen ? " active" : ""}`}
+											aria-pressed={ledgerDrawerOpen}
+											title={`能力账本与覆盖前沿（能力 ${capabilityCount} · 前沿 ${frontierOpenCount}）`}
+											aria-label="账本与前沿"
+											onClick={() => setLedgerDrawerOpen(!ledgerDrawerOpen)}
+										>
+											<BookBookmark size={13} strokeWidth={1.7} aria-hidden="true" />
+											{!compactHud && <span>账本 &amp; 前沿</span>}
+											{!compactHud && (capabilityCount > 0 || frontierOpenCount > 0) && (
+												<span className="canvas-hud-badge">
+													{capabilityCount}/{frontierOpenCount}
+												</span>
+											)}
+										</button>
+
+										<div
+											ref={overflowRef}
+											style={{ position: "relative", display: "flex", flexShrink: 0 }}
+										>
+											<button
+												type="button"
+												id="btnOpsOverflow"
+												className={`canvas-hud-btn${overflowOpen ? " active" : ""}`}
+												title="更多画布操作"
+												aria-label="更多画布操作"
+												aria-haspopup="menu"
+												aria-expanded={overflowOpen}
+												onClick={() => setOverflowOpen((v) => !v)}
+											>
+												<Ellipsis size={15} strokeWidth={1.8} aria-hidden="true" />
+											</button>
+
+											{overflowOpen && (
+												<div
+													className="canvas-overflow-menu"
+													role="menu"
+													aria-label="画布更多操作"
+													style={{
+														maxHeight: "min(62vh, 420px)",
+														overflowY: "auto",
+													}}
+												>
+													<div className="canvas-overflow-label">画布显示</div>
+													<button
+														type="button"
+														id="btnOpsToggleSteps"
+														role="menuitem"
+														className="canvas-overflow-item"
+														aria-pressed={showStepNodes}
+														onClick={() => {
+															setShowStepNodes((v) => !v);
+															setOverflowOpen(false);
+														}}
+													>
+														<ListTree size={13} strokeWidth={1.7} aria-hidden="true" />
+														<span>显示/隐藏步骤节点</span>
+														<span className="canvas-hud-badge" style={{ marginLeft: "auto" }}>
+															{showStepNodes ? "已显示" : "已隐藏"} · {stepsTotal}
+														</span>
+													</button>
+													<button
+														type="button"
+														id="btnOpsToggleMiniMap"
+														role="menuitem"
+														className="canvas-overflow-item"
+														aria-pressed={showMiniMap}
+														onClick={() => {
+															setShowMiniMap((v) => !v);
+															setOverflowOpen(false);
+														}}
+													>
+														<MapIcon size={13} strokeWidth={1.7} aria-hidden="true" />
+														<span>显示/隐藏小地图 MiniMap</span>
+														<span className="canvas-hud-badge" style={{ marginLeft: "auto" }}>
+															{showMiniMap ? "已开启" : "已关闭"}
+														</span>
+													</button>
+
+													<div className="canvas-overflow-sep" />
+													<div className="canvas-overflow-label">节点编组</div>
+													<button
+														type="button"
+														id="btnOpsGroupSelected"
+														role="menuitem"
+														className="canvas-overflow-item"
+														disabled={groupDisabled}
+														title={
+															selectedNode
+																? "一键将选中节点及其直接子节点归组为宏节点"
+																: "请先在画布中选中一个节点"
+														}
+														onClick={() => {
+															setOverflowOpen(false);
+															void handleCreateGroup();
+														}}
+													>
+														<Layers size={13} strokeWidth={1.7} aria-hidden="true" />
+														<span>{groupBusy ? "归组中..." : "将选中节点归组"}</span>
+													</button>
+													<button
+														type="button"
+														id="btnOpsNewGroup"
+														role="menuitem"
+														className="canvas-overflow-item"
+														disabled={!selectedNode || selectedNode.node_type === "group" || groupBusy}
+														title="自定义宏组名称并归组选中节点及其子节点"
+														onClick={() => {
+															setOverflowOpen(false);
+															handleToggleGroupComposer();
+														}}
+													>
+														<Plus size={13} strokeWidth={1.7} aria-hidden="true" />
+														<span>{groupComposerOpen ? "收起新建宏组" : "新建宏组"}</span>
+													</button>
+
+													<div className="canvas-overflow-sep" />
+													<div className="canvas-overflow-label">布局与流程</div>
+													<button
+														type="button"
+														id="btnOpsFullscreen"
+														role="menuitem"
+														className="canvas-overflow-item"
+														onClick={() => {
+															setWorkspaceMode(workspaceMode === "canvas" ? "split" : "canvas");
+															setOverflowOpen(false);
+														}}
+													>
+														{workspaceMode === "canvas" ? (
+															<Minimize2 size={13} strokeWidth={1.7} aria-hidden="true" />
+														) : (
+															<Maximize2 size={13} strokeWidth={1.7} aria-hidden="true" />
+														)}
+														<span>切换分屏 / 全屏画布</span>
+														<span className="canvas-hud-badge" style={{ marginLeft: "auto" }}>
+															{workspaceMode === "canvas" ? "全屏" : "分屏"}
+														</span>
+													</button>
+													<button
+														type="button"
+														id="btnLaunchPentestCampaign"
+														role="menuitem"
+														className="canvas-overflow-item"
+														disabled={!activeWsId || campaignBusy}
+														title="启动标准五阶段 DAG 渗透协同流程（侦察/白盒并行 -> 定向验证 -> 独立复核 -> 图谱报告落盘）"
+														onClick={() => {
+															setOverflowOpen(false);
+															void handleLaunchCampaign();
+														}}
+													>
+														<Play size={13} strokeWidth={1.7} aria-hidden="true" />
+														<span>{campaignBusy ? "启动中..." : "启动多阶段编排流程"}</span>
+													</button>
+
+													<div className="canvas-overflow-sep" />
+													<div className="canvas-overflow-label">交付与面板</div>
+													<button
+														type="button"
+														id="btnExportMd"
+														role="menuitem"
+														className="canvas-overflow-item"
+														onClick={() => {
+															setOverflowOpen(false);
+															void handleExport("markdown");
+														}}
+													>
+														<FileText size={13} strokeWidth={1.7} aria-hidden="true" />
+														<span>导出 Markdown 报告</span>
+													</button>
+													<button
+														type="button"
+														id="btnExportSarif"
+														role="menuitem"
+														className="canvas-overflow-item"
+														onClick={() => {
+															setOverflowOpen(false);
+															void handleExport("sarif");
+														}}
+													>
+														<FileBraces size={13} strokeWidth={1.7} aria-hidden="true" />
+														<span>导出 SARIF</span>
+													</button>
+													<div className="canvas-overflow-sep" />
+													<button
+														type="button"
+														id="btnCloseOps"
+														role="menuitem"
+														className="canvas-overflow-item danger"
+														onClick={() => {
+															setOverflowOpen(false);
+															closeOps();
+														}}
+													>
+														<X size={13} strokeWidth={1.7} aria-hidden="true" />
+														<span>关闭作战图谱</span>
+													</button>
+												</div>
+											)}
+										</div>
+									</div>
+
+									{opsViewMode === "manage" ? (
+										<div
+											className="ops-manage-scroll"
+											style={{
+												position: "absolute",
+												inset: 0,
+												display: "flex",
+												flexDirection: "column",
+												padding: "72px 24px 32px",
+												overflowY: "auto",
+											}}
+										>
+											<div
+												style={{
+													width: "100%",
+													maxWidth: 980,
+													margin: "0 auto",
+													paddingBottom: 24,
+												}}
+											>
+												<div
+													style={{
+														display: "flex",
+														justifyContent: "flex-end",
+														marginBottom: 12,
+													}}
+												>
+													<button
+														type="button"
+														id="btnOpsBackToCanvas"
+														className="btn-secondary"
+														onClick={() => setOpsViewMode("all")}
+													>
+														<ArrowLeft size={14} strokeWidth={1.8} aria-hidden="true" />
+														<span>返回画布</span>
+													</button>
+												</div>
+												<OpsScopeManager
+													workspaceId={activeWsId}
+													graph={opsGraph}
+													onSelectNode={(id) => setSelectedOpsNodeId(id)}
+												/>
+											</div>
+										</div>
+									) : (
+										<OpsCanvasFocusContext.Provider value={canvasFocusValue}>
+											<ReactFlow
+												key={`${activeWsId}-${opsViewMode}-${layoutSeed}`}
+												nodes={flowElements.nodes}
+												edges={flowElements.edges}
+												nodeTypes={NODE_TYPES}
+												edgeTypes={EDGE_TYPES}
+												fitView
+												fitViewOptions={{ padding: 0.12, maxZoom: 1.05 }}
+												minZoom={0.35}
+												maxZoom={1.6}
+												zoomOnDoubleClick={false}
+												proOptions={{ hideAttribution: true }}
+												onNodeClick={(_ev, node) => setSelectedOpsNodeId(node.id)}
+												onNodeDoubleClick={(_e, node) => openNodeWindow(node.id)}
+												onNodeMouseEnter={(_ev, node) => {
+													if (selectedOpsNodeId || activeNodeWindowId) return;
+													scheduleHover(node.id, 180);
+												}}
+												onNodeMouseLeave={() => {
+													if (selectedOpsNodeId || activeNodeWindowId) return;
+													scheduleHover(null, 120);
+												}}
+												onPaneClick={() => {
+													clearHoverNow();
+													setSelectedOpsNodeId(null);
+												}}
+											>
+												<CanvasViewportSync
+													workspaceMode={workspaceMode}
+													nodeCount={flowElements.nodes.length}
+													openWindowCount={openNodeWindows.length}
+													canvasWidth={canvasWidth}
+												/>
+												<Background gap={22} size={1} color="var(--canvas-dot-grid, var(--border))" />
+												<Controls
+													showInteractive={false}
+													style={showSelectionCapsule ? { bottom: 70 } : undefined}
+												/>
+												{showMiniMap && (
+													<MiniMap
+														pannable
+														zoomable
+														maskColor="var(--overlay-2)"
+														nodeColor={(n) => {
+															const t = (n.data as { raw?: OpsNode } | undefined)?.raw?.node_type;
+															if (t === "finding") return "var(--danger)";
+															if (t === "report") return "var(--green)";
+															if (t === "asset") return "var(--cyan)";
+															if (t === "intent") return "var(--amber)";
+															if (t === "group") return "var(--accent)";
+															if (t === "analysis") return "var(--violet)";
+															return "var(--text-muted)";
+														}}
+													/>
+												)}
+											</ReactFlow>
+										</OpsCanvasFocusContext.Provider>
+									)}
+
+									{groupComposerOpen && (
+										<div
+											className="inspector-card"
+											role="dialog"
+											aria-label="新建宏组"
+											style={{
+												position: "absolute",
+												left: "50%",
+												bottom: 72,
+												transform: "translateX(-50%)",
+												zIndex: "calc(var(--z-hud) + 2)",
+												width: "min(420px, calc(100% - 24px))",
+												padding: 10,
+												gap: 8,
+												background: "var(--bg-elevated)",
+												boxShadow: "var(--shadow-md)",
+											}}
+										>
+											<div
+												className="section-header"
+												style={{ textTransform: "none", letterSpacing: 0 }}
+											>
+												<span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+													<Layers size={13} strokeWidth={1.7} aria-hidden="true" />
+													<span>新建宏组</span>
+												</span>
+												<button
+													type="button"
+													className="btn-xs"
+													disabled={groupBusy}
+													onClick={() => {
+														setGroupComposerOpen(false);
+														setGroupLabel("");
+													}}
+												>
+													取消
+												</button>
+											</div>
+											<input
+												type="text"
+												id="opsGroupLabelInput"
+												className="input-control"
+												aria-label="宏组名称"
+												value={groupLabel}
+												disabled={groupBusy || !selectedNode}
+												placeholder={selectedNode ? `${selectedNode.label} · 宏组` : "宏组名称"}
+												onChange={(e) => setGroupLabel(e.target.value)}
+												onKeyDown={(e) => {
+													if (e.key === "Enter") {
+														e.preventDefault();
+														void handleCreateGroup(groupLabel);
+													} else if (e.key === "Escape") {
+														setGroupComposerOpen(false);
+														setGroupLabel("");
+													}
+												}}
+											/>
 											<div
 												style={{
 													display: "flex",
-													justifyContent: "flex-end",
-													marginBottom: 12,
+													alignItems: "center",
+													justifyContent: "space-between",
+													gap: 8,
+													flexWrap: "wrap",
 												}}
 											>
+												<span className="mono-sm">
+													{selectedNode
+														? `包含选中节点及其直接子节点，共 ${groupPreviewCount} 个`
+														: "请先在画布中选中一个节点"}
+												</span>
 												<button
 													type="button"
-													id="btnOpsBackToCanvas"
-													className="btn-secondary"
-													onClick={() => setOpsViewMode("all")}
+													id="btnOpsConfirmGroup"
+													className="btn-primary"
+													disabled={groupBusy || !selectedNode || selectedNode.node_type === "group"}
+													style={{ height: 28 }}
+													onClick={() => void handleCreateGroup(groupLabel)}
 												>
-													← 返回画布
+													{groupBusy ? "归组中..." : "确认归组"}
 												</button>
 											</div>
-											<OpsScopeManager
-												workspaceId={activeWsId}
-												graph={opsGraph}
-												onSelectNode={(id) => setSelectedOpsNodeId(id)}
-											/>
 										</div>
-									</div>
-								) : (
-									<ReactFlow
-										key={`${activeWsId}-${opsViewMode}-${layoutSeed}`}
-										nodes={flowElements.nodes}
-										edges={flowElements.edges}
-										nodeTypes={NODE_TYPES}
-										fitView
-										fitViewOptions={{ padding: 0.24, maxZoom: 1.05 }}
-										minZoom={0.25}
-										maxZoom={1.6}
-										proOptions={{ hideAttribution: true }}
-										onNodeClick={(_ev, node) => setSelectedOpsNodeId(node.id)}
-										onNodeDoubleClick={(_e, node) => openNodeWindow(node.id)}
-										onPaneClick={() => setSelectedOpsNodeId(null)}
-									>
-										<CanvasViewportSync
-											workspaceMode={workspaceMode}
-											nodeCount={flowElements.nodes.length}
-										/>
-										<Background gap={22} size={1} color="var(--border)" />
-										<Controls
-											showInteractive={false}
-											style={showSelectionCapsule ? { bottom: 70 } : undefined}
-										/>
-										{showMiniMap && (
-											<MiniMap
-												pannable
-												zoomable
-												maskColor="var(--overlay-2)"
-												nodeColor={(n) => {
-													const t = (n.data as { raw?: OpsNode } | undefined)?.raw?.node_type;
-													if (t === "finding") return "var(--danger)";
-													if (t === "report") return "var(--green)";
-													if (t === "asset") return "var(--cyan)";
-													if (t === "intent") return "var(--amber)";
-													if (t === "group") return "var(--accent)";
-													if (t === "analysis") return "var(--violet)";
-													return "var(--text-muted)";
-												}}
-											/>
-										)}
-									</ReactFlow>
-								)}
+									)}
 
-								{groupComposerOpen && (
-									<div
-										className="inspector-card"
-										role="dialog"
-										aria-label="新建宏组"
-										style={{
-											position: "absolute",
-											left: "50%",
-											bottom: 72,
-											transform: "translateX(-50%)",
-											zIndex: "calc(var(--z-hud) + 2)",
-											width: "min(420px, calc(100% - 24px))",
-											padding: 10,
-											gap: 8,
-											background: "var(--bg-elevated)",
-											boxShadow: "var(--shadow-md)",
-										}}
-									>
-										<div
-											className="section-header"
-											style={{ textTransform: "none", letterSpacing: 0 }}
-										>
-											<span>新建宏组</span>
-											<button
-												type="button"
-												className="btn-xs"
-												disabled={groupBusy}
-												onClick={() => {
-													setGroupComposerOpen(false);
-													setGroupLabel("");
-												}}
-											>
-												取消
-											</button>
-										</div>
-										<input
-											type="text"
-											id="opsGroupLabelInput"
-											className="input-control"
-											aria-label="宏组名称"
-											value={groupLabel}
-											disabled={groupBusy || !selectedNode}
-											placeholder={selectedNode ? `${selectedNode.label} · 宏组` : "宏组名称"}
-											onChange={(e) => setGroupLabel(e.target.value)}
-											onKeyDown={(e) => {
-												if (e.key === "Enter") {
-													e.preventDefault();
-													void handleCreateGroup(groupLabel);
-												} else if (e.key === "Escape") {
-													setGroupComposerOpen(false);
-													setGroupLabel("");
-												}
-											}}
-										/>
-										<div
-											style={{
-												display: "flex",
-												alignItems: "center",
-												justifyContent: "space-between",
-												gap: 8,
-												flexWrap: "wrap",
-											}}
-										>
-											<span className="mono-sm">
-												{selectedNode
-													? `包含选中节点及其直接子节点，共 ${groupPreviewCount} 个`
-													: "请先在画布中选中一个节点"}
-											</span>
-											<button
-												type="button"
-												id="btnOpsConfirmGroup"
-												className="btn-primary"
-												disabled={groupBusy || !selectedNode || selectedNode.node_type === "group"}
-												style={{ height: 28 }}
-												onClick={() => void handleCreateGroup(groupLabel)}
-											>
-												{groupBusy ? "归组中..." : "确认归组"}
-											</button>
-										</div>
-									</div>
-								)}
-
-								{showSelectionCapsule && selectedNode && (
+									{showSelectionCapsule && selectedNode && (
 										<div
 											className="canvas-hud"
 											id="opsSelectionCapsule"
@@ -1069,7 +1483,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 												title="打开节点的深度子会话窗口"
 												onClick={() => openNodeWindow(selectedNode.id)}
 											>
-												打开深度子会话
+												<PanelRightOpen size={13} strokeWidth={1.7} aria-hidden="true" />
+												{!compactHud && <span>打开深度子会话</span>}
 											</button>
 											<button
 												type="button"
@@ -1089,7 +1504,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 												}
 												onClick={() => void handleSetVerdict(selectedNode.id, "confirmed")}
 											>
-												✓ 确认
+												<Check size={13} strokeWidth={1.9} aria-hidden="true" />
+												<span>确认</span>
 											</button>
 											<button
 												type="button"
@@ -1109,7 +1525,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 												}
 												onClick={() => void handleSetVerdict(selectedNode.id, "refuted")}
 											>
-												✕ 证伪
+												<CircleX size={13} strokeWidth={1.8} aria-hidden="true" />
+												<span>证伪</span>
 											</button>
 											<button
 												type="button"
@@ -1119,7 +1536,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 												disabled={groupDisabled}
 												onClick={() => void handleCreateGroup()}
 											>
-												{groupBusy ? "归组中..." : "归组"}
+												<Layers size={13} strokeWidth={1.7} aria-hidden="true" />
+												<span>{groupBusy ? "归组中..." : "归组"}</span>
 											</button>
 											<button
 												type="button"
@@ -1128,15 +1546,16 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 												aria-label="取消选择"
 												onClick={() => setSelectedOpsNodeId(null)}
 											>
-												×
+												<X size={14} strokeWidth={1.8} aria-hidden="true" />
 											</button>
 										</div>
 									)}
+								</div>
 							</div>
 
 							<NodeSubSessionWindow />
-							<LedgerFrontierDrawer />
 						</div>
+						<LedgerFrontierDrawer />
 					</>
 				) : (
 					<div className="ops-body">

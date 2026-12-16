@@ -112,6 +112,16 @@ export interface ProviderModelView {
 	source: "enabled" | "discovered" | "default" | "registry";
 }
 
+export interface ProviderProbeStatus {
+	ok: boolean;
+	status?: number;
+	latencyMs?: number;
+	error?: string;
+	diagnosisCode?: string;
+	actionableHint?: string;
+	testedAt: number;
+}
+
 export interface ProviderSummaryView {
 	id: string;
 	displayName: string;
@@ -126,6 +136,7 @@ export interface ProviderSummaryView {
 	isCustom: boolean;
 	hint?: string;
 	discoveredAt: number | null;
+	probeStatus: ProviderProbeStatus | null;
 	models: ProviderModelView[];
 }
 
@@ -231,6 +242,32 @@ interface ModelsCacheEntry {
 }
 
 const MODELS_CACHE_FILE = path.join(DATA_DIR, "models-cache.json");
+const PROVIDER_PROBE_STATUS_KEY = "provider_probe_status";
+
+function readProbeStatusMap(): Record<string, ProviderProbeStatus> {
+	try {
+		const raw = getAppSetting<Record<string, ProviderProbeStatus>>(PROVIDER_PROBE_STATUS_KEY);
+		return raw && typeof raw === "object" ? raw : {};
+	} catch {
+		return {};
+	}
+}
+
+function writeProbeStatus(providerId: string, status: ProviderProbeStatus | null): void {
+	const id = providerId.trim();
+	if (!id) return;
+	try {
+		const map = { ...readProbeStatusMap() };
+		if (!status) {
+			delete map[id];
+		} else {
+			map[id] = status;
+		}
+		setAppSetting(PROVIDER_PROBE_STATUS_KEY, map);
+	} catch {
+		/* best-effort persistence */
+	}
+}
 
 function readPiModelsJson(): Record<string, PiModelsJsonProvider> {
 	const filePath = path.join(PI_AGENT_DIR, "models.json");
@@ -349,10 +386,16 @@ export class ProviderManager {
 			}
 		}
 
-		const headers = {
+		const headers: Record<string, string> = {
 			...normalizeCustomHeaders(piCfg?.headers),
 			...parseHeadersJson(dbCfg?.headers_json),
 		};
+		if (
+			(id === "opencode-go" || id === "opencode" || baseUrl.toLowerCase().includes("opencode.ai")) &&
+			!Object.keys(headers).some((k) => k.toLowerCase() === "x-opencode-session")
+		) {
+			headers["x-opencode-session"] = "secdeck-opencode-session";
+		}
 
 		return {
 			apiKey,
@@ -393,10 +436,16 @@ export class ProviderManager {
 				authStorage.setRuntimeApiKey(cfg.id, effectiveKey);
 			}
 
-			const headers = {
+			const headers: Record<string, string> = {
 				...normalizeCustomHeaders(piCfg?.headers),
 				...parseHeadersJson(cfg.headers_json),
 			};
+			if (
+				(cfg.id === "opencode-go" || cfg.id === "opencode" || effectiveBaseUrl.toLowerCase().includes("opencode.ai")) &&
+				!Object.keys(headers).some((k) => k.toLowerCase() === "x-opencode-session")
+			) {
+				headers["x-opencode-session"] = "secdeck-opencode-session";
+			}
 			const existingForProvider = modelRegistry.getAll().filter((m) => m.provider === cfg.id);
 			const customForProvider = dbModels.filter((m) => m.provider === cfg.id);
 			const piModelsMap = new Map((piCfg?.models || []).map((m) => [m.id, m]));
@@ -608,6 +657,7 @@ export class ProviderManager {
 			const effectiveApi = dbCfg?.api || piCfg?.api || preset?.api || regModels[0]?.api || "openai-completions";
 			const effectiveBaseUrl = dbCfg?.base_url || piCfg?.baseUrl || preset?.baseUrl || regModels[0]?.baseUrl || "";
 
+			const probeStatusMap = readProbeStatusMap();
 			return {
 				id,
 				displayName: dbCfg?.display_name || preset?.displayName || id,
@@ -622,6 +672,7 @@ export class ProviderManager {
 				isCustom: Boolean(dbCfg?.is_custom ?? (!preset && Boolean(dbCfg || piCfg))),
 				hint: preset?.hint,
 				discoveredAt: cacheEntry?.fetchedAt ?? null,
+				probeStatus: probeStatusMap[id] ?? null,
 				models: Array.from(modelMap.values()),
 			};
 		});
@@ -723,12 +774,23 @@ export class ProviderManager {
 			}
 		}
 
+		const keyOrEndpointChanged =
+			Boolean(input.clearApiKey) ||
+			nextApiKey !== undefined ||
+			!existing ||
+			existing.base_url !== normalizedBaseUrl ||
+			existing.api !== api;
+		if (keyOrEndpointChanged) {
+			writeProbeStatus(id, null);
+		}
+
 		this.applyToRegistry(authStorage, modelRegistry);
 		return row;
 	}
 
 	deleteProvider(authStorage: AuthStorage, modelRegistry: ModelRegistry, id: string): boolean {
 		const ok = deleteProviderConfig(id);
+		writeProbeStatus(id, null);
 		modelRegistry.unregisterProvider(id);
 		this.applyToRegistry(authStorage, modelRegistry);
 		return ok;
@@ -879,7 +941,7 @@ export class ProviderManager {
 			modelId = enabled?.model_id || def?.id;
 		}
 
-		return probeProvider({
+		const result = await probeProvider({
 			provider: input.id,
 			baseUrl,
 			api,
@@ -887,6 +949,18 @@ export class ProviderManager {
 			modelId,
 			headers,
 		});
+		if (input.id?.trim()) {
+			writeProbeStatus(input.id.trim(), {
+				ok: result.ok,
+				status: result.status,
+				latencyMs: result.latencyMs,
+				error: result.error,
+				diagnosisCode: result.diagnosisCode,
+				actionableHint: result.actionableHint,
+				testedAt: Date.now(),
+			});
+		}
+		return result;
 	}
 
 	async fetchRemoteModels(

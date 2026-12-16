@@ -18,7 +18,7 @@ import type { PromptImageAttachment, ThinkingLevel } from "./types";
 
 const WS_INITIAL_RECONNECT_MS = 1000;
 const WS_MAX_RECONNECT_MS = 15000;
-const SPLIT_SIDEBAR_COLLAPSE_BELOW = 1360;
+const SPLIT_SIDEBAR_COLLAPSE_BELOW = 1400;
 
 export function App() {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
@@ -74,6 +74,7 @@ export function App() {
 			const st = useWorkbenchStore.getState();
 			if (key === "k") {
 				e.preventDefault();
+				if (st.guideOpen) return;
 				st.toggleCommandPalette();
 				return;
 			}

@@ -1,14 +1,80 @@
+import type { CSSProperties } from "react";
+import {
+	CircleQuestionMark,
+	Columns2,
+	Command,
+	FolderKanban,
+	MessageSquare,
+	Network,
+	PanelRight,
+	Search,
+	Settings,
+} from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { WorkspaceMode } from "../../types";
 
-const MODE_OPTIONS: Array<{ mode: WorkspaceMode; label: string; title: string }> = [
-	{ mode: "chat", label: "对话", title: "对话模式 · 专注主对话 (Ctrl+1)" },
-	{ mode: "split", label: "分屏", title: "分屏模式 · 对话与画布并排 (Ctrl+2)" },
-	{ mode: "canvas", label: "画布", title: "画布模式 · 作战图谱全屏展开 (Ctrl+3)" },
+const ICON_STROKE = 1.65;
+
+const MODE_OPTIONS: Array<{ mode: WorkspaceMode; label: string; title: string; Icon: LucideIcon }> = [
+	{ mode: "chat", label: "对话", title: "对话模式 · 专注主对话 (Ctrl+1)", Icon: MessageSquare },
+	{ mode: "split", label: "分屏", title: "分屏模式 · 对话与画布并排 (Ctrl+2)", Icon: Columns2 },
+	{ mode: "canvas", label: "画布", title: "画布模式 · 作战图谱全屏展开 (Ctrl+3)", Icon: Network },
 ];
 
+function detectMacPlatform(): boolean {
+	if (typeof navigator === "undefined") return false;
+	const platform = navigator.platform || "";
+	const userAgent = navigator.userAgent || "";
+	return /Mac|iPhone|iPad|iPod/i.test(`${platform} ${userAgent}`);
+}
+
+const BRAND_MARK_STYLE: CSSProperties = {
+	display: "inline-flex",
+	alignItems: "center",
+	justifyContent: "center",
+	width: 20,
+	height: 20,
+	borderRadius: 6,
+	flexShrink: 0,
+	background: "linear-gradient(135deg, var(--accent), var(--violet))",
+	boxShadow: "var(--shadow-sm)",
+};
+
+const BRAND_MARK_CORE_STYLE: CSSProperties = {
+	width: 7,
+	height: 7,
+	borderRadius: 1.5,
+	background: "var(--bg)",
+	transform: "rotate(45deg)",
+};
+
+const ACTIVITY_CAPSULE_STYLE: CSSProperties = {
+	display: "inline-flex",
+	alignItems: "center",
+	gap: 6,
+	height: 22,
+	padding: "0 8px 0 7px",
+	borderRadius: "var(--radius-pill)",
+	border: "1px solid var(--border-strong)",
+	background: "var(--overlay-1)",
+	color: "var(--text-secondary)",
+	fontSize: 10.5,
+	fontWeight: 600,
+	lineHeight: 1,
+	whiteSpace: "nowrap",
+	flexShrink: 0,
+};
+
+const BREADCRUMB_SEP_STYLE: CSSProperties = {
+	color: "var(--text-muted)",
+	fontSize: 11,
+	lineHeight: 1,
+	opacity: 0.7,
+	flexShrink: 0,
+};
+
 export function AppTitlebar() {
-	const sidebarOpen = useWorkbenchStore((s) => s.sidebarOpen);
 	const previewOpen = useWorkbenchStore((s) => s.previewOpen);
 	const jianOpen = useWorkbenchStore((s) => s.jianOpen);
 	const workspaceMode = useWorkbenchStore((s) => s.workspaceMode);
@@ -21,8 +87,8 @@ export function AppTitlebar() {
 	const workflows = useWorkbenchStore((s) => s.workflows);
 	const subagents = useWorkbenchStore((s) => s.subagents);
 
-	const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
+	const openGuide = useWorkbenchStore((s) => s.openGuide);
 	const setWorkspaceMode = useWorkbenchStore((s) => s.setWorkspaceMode);
 	const setCommandPaletteOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
 
@@ -41,6 +107,11 @@ export function AppTitlebar() {
 		]
 			.filter(Boolean)
 			.join(" · ") || "无待处理事项";
+	const activityLabel =
+		pendingApprovals.length > 0 ? `待审批 ${pendingApprovals.length}` : `运行 ${runningBackgroundCount}`;
+
+	const isMacPlatform = detectMacPlatform();
+	const paletteShortcutLabel = isMacPlatform ? "⌘K" : "Ctrl K";
 
 	const secondaryDrawerOpen = previewOpen || jianOpen;
 	const toggleSecondaryDrawer = () => {
@@ -55,22 +126,15 @@ export function AppTitlebar() {
 	return (
 		<header className="titlebar">
 			<div className="tb-left-group">
-				<button
-					type="button"
-					className={`tb-toggle${sidebarOpen ? " active" : ""}`}
-					id="tbToggleLeft"
-					title={sidebarOpen ? "收起侧边栏 (Ctrl+B)" : "展开侧边栏 (Ctrl+B)"}
-					aria-pressed={sidebarOpen}
-					onClick={toggleSidebar}
-				>
-					<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-						<rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-						<line x1="9" y1="3" x2="9" y2="21" />
-					</svg>
-				</button>
+				<span className="tb-brand-mark" style={BRAND_MARK_STYLE} aria-hidden="true">
+					<span style={BRAND_MARK_CORE_STYLE} />
+				</span>
 				<span className="tb-brand">SecDeck</span>
 				{activeWorkspace && (
 					<>
+						<span className="tb-breadcrumb-sep" style={BREADCRUMB_SEP_STYLE} aria-hidden="true">
+							/
+						</span>
 						<button
 							type="button"
 							id="tbWorkspaceChip"
@@ -78,9 +142,10 @@ export function AppTitlebar() {
 							title={`当前工作区：${activeWorkspace.name}（点击进入工作区设置）`}
 							onClick={() => openSettings("workspace")}
 						>
-							{activeWorkspace.name}
+							<FolderKanban size={12} strokeWidth={ICON_STROKE} aria-hidden="true" style={{ flexShrink: 0, opacity: 0.8 }} />
+							<span className="truncate">{activeWorkspace.name}</span>
 						</button>
-						<span className="tb-breadcrumb-sep" aria-hidden="true" style={{ color: "var(--text-muted)", fontSize: 11 }}>
+						<span className="tb-breadcrumb-sep" style={BREADCRUMB_SEP_STYLE} aria-hidden="true">
 							/
 						</span>
 					</>
@@ -94,6 +159,7 @@ export function AppTitlebar() {
 				<div className="mode-segmented" role="tablist" aria-label="工作台三态布局">
 					{MODE_OPTIONS.map((opt) => {
 						const active = workspaceMode === opt.mode;
+						const ModeIcon = opt.Icon;
 						return (
 							<button
 								key={opt.mode}
@@ -105,26 +171,7 @@ export function AppTitlebar() {
 								title={opt.title}
 								onClick={() => setWorkspaceMode(opt.mode)}
 							>
-								{opt.mode === "chat" && (
-									<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-										<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-									</svg>
-								)}
-								{opt.mode === "split" && (
-									<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-										<rect x="3" y="4" width="18" height="16" rx="2" />
-										<line x1="12" y1="4" x2="12" y2="20" />
-									</svg>
-								)}
-								{opt.mode === "canvas" && (
-									<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-										<circle cx="6" cy="12" r="2.5" />
-										<circle cx="18" cy="6" r="2.5" />
-										<circle cx="18" cy="18" r="2.5" />
-										<line x1="8.3" y1="10.9" x2="15.7" y2="7.1" />
-										<line x1="8.3" y1="13.1" x2="15.7" y2="16.9" />
-									</svg>
-								)}
+								<ModeIcon size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
 								<span>{opt.label}</span>
 							</button>
 						);
@@ -132,11 +179,15 @@ export function AppTitlebar() {
 				</div>
 				{hasActivity && (
 					<span
-						className="status-dot warn"
+						className="tb-activity-capsule"
+						style={ACTIVITY_CAPSULE_STYLE}
 						title={activityTitle}
 						aria-label={activityTitle}
 						role="status"
-					/>
+					>
+						<span className="session-status-dot is-running" aria-hidden="true" style={{ width: 6, height: 6 }} />
+						<span>{activityLabel}</span>
+					</span>
 				)}
 			</div>
 
@@ -145,41 +196,51 @@ export function AppTitlebar() {
 					type="button"
 					className="tb-pill"
 					id="tbCommandPalette"
-					title="打开命令面板 (Ctrl/Cmd+K)"
+					title={`打开命令面板 (${paletteShortcutLabel})`}
+					aria-label="打开命令面板"
+					aria-keyshortcuts="Control+K Meta+K"
 					onClick={() => setCommandPaletteOpen(true)}
 				>
-					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-						<rect x="2" y="4" width="20" height="16" rx="2" />
-						<path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M6 12h.01M18 12h.01M10 12h4" />
-					</svg>
-					<span>⌘K</span>
+					{detectMacPlatform() ? (
+						<Command size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+					) : (
+						<Search size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+					)}
+					<span>{paletteShortcutLabel}</span>
 				</button>
 
 				<button
 					type="button"
 					className={`tb-toggle${secondaryDrawerOpen ? " active" : ""}`}
 					id="tbToggleDrawer"
-					title="终端 / 文件 / 浏览器辅助抽屉"
+					title="终端 / 文件 / 浏览器实用抽屉"
+					aria-label="切换实用抽屉"
 					aria-pressed={secondaryDrawerOpen}
 					onClick={toggleSecondaryDrawer}
 				>
-					<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-						<rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
-						<line x1="15" y1="3" x2="15" y2="21" />
-					</svg>
+					<PanelRight size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+				</button>
+
+				<button
+					type="button"
+					className="tb-toggle"
+					id="tbOpenGuide"
+					title="上手指南"
+					aria-label="打开上手指南"
+					onClick={openGuide}
+				>
+					<CircleQuestionMark size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
 				</button>
 
 				<button
 					type="button"
 					className="tb-toggle"
 					id="tbOpenSettings"
-					title="系统设置"
+					title="设置"
+					aria-label="设置"
 					onClick={() => openSettings("providers")}
 				>
-					<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-						<circle cx="12" cy="12" r="3" />
-						<path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-					</svg>
+					<Settings size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
 				</button>
 			</div>
 		</header>
