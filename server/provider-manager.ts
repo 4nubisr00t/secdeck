@@ -6,10 +6,12 @@ import { DATA_DIR, PI_AGENT_DIR } from "./config.js";
 import {
 	deleteEnabledModelRow,
 	deleteProviderConfig,
+	getAppSetting,
 	getEnabledModelRow,
 	getProviderConfigById,
 	listEnabledModelRows,
 	listProviderConfigs,
+	setAppSetting,
 	setModelEnabledRow,
 	upsertEnabledModel,
 	upsertProviderConfig,
@@ -37,6 +39,65 @@ import {
 import type { ModelSummary } from "./session-runtime.js";
 
 export type { ProviderAuthType, ProviderGroup, ProbeProviderResult };
+export type { ProbeDiagnosisCode } from "./provider-catalog.js";
+
+export type UserTheme = "dark" | "light";
+export type UserLayoutMode = "chat" | "split" | "canvas";
+
+export interface UserPreferences {
+	theme: UserTheme;
+	defaultLayoutMode: UserLayoutMode;
+	defaultModel: string;
+	pinnedModels: string[];
+	compactThresholdPct: number;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+	theme: "dark",
+	defaultLayoutMode: "chat",
+	defaultModel: "",
+	pinnedModels: [],
+	compactThresholdPct: 82,
+};
+
+const USER_PREFERENCES_SETTING_KEY = "user_preferences";
+
+function normalizeUserPreferences(raw: unknown): UserPreferences {
+	const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const theme: UserTheme = rec.theme === "light" ? "light" : "dark";
+	const layout = rec.defaultLayoutMode;
+	const defaultLayoutMode: UserLayoutMode =
+		layout === "split" || layout === "canvas" || layout === "chat" ? layout : "chat";
+	const defaultModel = typeof rec.defaultModel === "string" ? rec.defaultModel.trim() : "";
+	const pinnedModels = Array.isArray(rec.pinnedModels)
+		? [...new Set(rec.pinnedModels.map((v) => String(v ?? "").trim()).filter(Boolean))]
+		: [];
+	const rawThreshold = typeof rec.compactThresholdPct === "number" ? rec.compactThresholdPct : Number(rec.compactThresholdPct);
+	const compactThresholdPct = Number.isFinite(rawThreshold) && rawThreshold > 0
+		? Math.min(99, Math.max(1, Math.round(rawThreshold)))
+		: DEFAULT_USER_PREFERENCES.compactThresholdPct;
+	return { theme, defaultLayoutMode, defaultModel, pinnedModels, compactThresholdPct };
+}
+
+export function getUserPreferences(): UserPreferences {
+	let stored: unknown;
+	try {
+		stored = getAppSetting<Partial<UserPreferences>>(USER_PREFERENCES_SETTING_KEY);
+	} catch {
+		stored = undefined;
+	}
+	return normalizeUserPreferences(stored);
+}
+
+export function updateUserPreferences(patch: Partial<UserPreferences>): UserPreferences {
+	const current = getUserPreferences();
+	const merged = normalizeUserPreferences({
+		...current,
+		...(patch && typeof patch === "object" ? patch : {}),
+	});
+	setAppSetting(USER_PREFERENCES_SETTING_KEY, merged);
+	return merged;
+}
 
 export interface ProviderModelView {
 	provider: string;
@@ -121,15 +182,47 @@ function inferVisionSupport(modelId: string, provider: string): ("text" | "image
 	return ["text"];
 }
 
-function inferMaxTokens(modelId: string, reasoning: boolean): number {
-	const id = modelId.toLowerCase();
-	if (id.includes("deepseek-reasoner") || id.includes("r1") || id.includes("o3") || id.includes("o4")) {
-		return 32768;
+/**
+ * Infer a generous max output token budget instead of hard-capping everything at 8192.
+ * Reasoning-class models get 65536; general modern models get 32768.
+ */
+export function inferMaxTokens(modelId: string, reasoning = false): number {
+	const id = String(modelId || "").toLowerCase();
+	const isReasoningFamily =
+		Boolean(reasoning) ||
+		id.includes("deepseek-reasoner") ||
+		/(?:^|[/_:.-])r1(?:$|[/_:.-])/.test(id) ||
+		/\bo[34](?:$|[-_.:/])/.test(id) ||
+		id.includes("claude-4") ||
+		/claude-(?:opus|sonnet|haiku)-?4/.test(id) ||
+		id.includes("gemini-2.5") ||
+		id.includes("gemini-3");
+	return isReasoningFamily ? 65_536 : 32_768;
+}
+
+/**
+ * Resolve effective maxTokens with support for `0` (= follow provider default / auto infer).
+ * Returns the first positive configured number, otherwise auto-infers by model family.
+ */
+function resolveModelMaxTokens(
+	modelId: string,
+	reasoning: boolean,
+	...candidates: Array<number | null | undefined>
+): number {
+	for (const candidate of candidates) {
+		if (candidate === 0) return inferMaxTokens(modelId, reasoning);
+		if (typeof candidate === "number" && Number.isFinite(candidate) && candidate > 0) return candidate;
 	}
-	if (reasoning || id.includes("claude-3-7") || id.includes("claude-4") || id.includes("gemini-2.5") || id.includes("gemini-3")) {
-		return 16384;
-	}
-	return 8192;
+	return inferMaxTokens(modelId, reasoning);
+}
+
+export interface QuickSetupProviderInput {
+	displayName?: string;
+	baseUrl?: string;
+	api?: string;
+	apiKey?: string;
+	headers?: Record<string, string>;
+	autoEnableCount?: number;
 }
 
 interface ModelsCacheEntry {
@@ -194,7 +287,7 @@ export class ProviderManager {
 					reasoning: Boolean(m.reasoning),
 					vision: Array.isArray(m.input) ? m.input.includes("image") : false,
 					context_window: m.contextWindow ?? 128_000,
-					max_tokens: m.maxTokens ?? 8192,
+					max_tokens: m.maxTokens ?? inferMaxTokens(m.id, Boolean(m.reasoning)),
 					enabled: true,
 				});
 			}
@@ -211,7 +304,7 @@ export class ProviderManager {
 					reasoning: Boolean(m.reasoning),
 					vision: Array.isArray(m.input) ? m.input.includes("image") : false,
 					context_window: m.contextWindow ?? 128_000,
-					max_tokens: m.maxTokens ?? 8192,
+					max_tokens: m.maxTokens ?? inferMaxTokens(m.id, Boolean(m.reasoning)),
 					enabled: true,
 				});
 			}
@@ -329,7 +422,7 @@ export class ProviderManager {
 							: inferVisionSupport(em.id, cfg.id),
 					cost: em.cost || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 					contextWindow: em.contextWindow ?? 128_000,
-					maxTokens: em.maxTokens ?? inferMaxTokens(em.id, Boolean(em.reasoning)),
+					maxTokens: resolveModelMaxTokens(em.id, Boolean(em.reasoning), em.maxTokens),
 				});
 			}
 
@@ -356,7 +449,14 @@ export class ProviderManager {
 					input,
 					cost: prev?.cost ?? piModel?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 					contextWindow: cm.context_window || prev?.contextWindow || piModel?.contextWindow || def?.contextWindow || 128_000,
-					maxTokens: cm.max_tokens || prev?.maxTokens || piModel?.maxTokens || def?.maxTokens || inferMaxTokens(cm.model_id, reasoning),
+					maxTokens: resolveModelMaxTokens(
+						cm.model_id,
+						reasoning,
+						cm.max_tokens,
+						prev?.maxTokens,
+						piModel?.maxTokens,
+						def?.maxTokens,
+					),
 				});
 			}
 
@@ -415,18 +515,19 @@ export class ProviderManager {
 			for (const rm of regModels) {
 				const dbRow = enabledMap.get(`${id}::${rm.id}`);
 				const def = defaultDefs.find((d) => d.id === rm.id);
+				const reasoning = dbRow ? Boolean(dbRow.reasoning) : Boolean(rm.reasoning || def?.reasoning);
 				modelMap.set(rm.id, {
 					provider: id,
 					id: rm.id,
 					name: dbRow?.display_name || rm.name || def?.name || rm.id,
-					reasoning: dbRow ? Boolean(dbRow.reasoning) : Boolean(rm.reasoning || def?.reasoning),
+					reasoning,
 					vision: dbRow
 						? Boolean(dbRow.vision)
 						: Array.isArray(rm.input)
 							? rm.input.includes("image")
 							: Boolean(def?.vision),
 					contextWindow: dbRow?.context_window ?? rm.contextWindow ?? def?.contextWindow ?? 128_000,
-					maxTokens: dbRow?.max_tokens ?? rm.maxTokens ?? def?.maxTokens ?? 8192,
+					maxTokens: resolveModelMaxTokens(rm.id, reasoning, dbRow?.max_tokens, rm.maxTokens, def?.maxTokens),
 					enabled: dbRow ? Boolean(dbRow.enabled) : false,
 					inCatalog: true,
 					source: dbRow ? "enabled" : "registry",
@@ -441,14 +542,15 @@ export class ProviderManager {
 					if (!existing.inCatalog) existing.inCatalog = true;
 					continue;
 				}
+				const reasoning = dbRow ? Boolean(dbRow.reasoning) : Boolean(dm.reasoning);
 				modelMap.set(dm.id, {
 					provider: id,
 					id: dm.id,
 					name: dbRow?.display_name || dm.name || dm.id,
-					reasoning: dbRow ? Boolean(dbRow.reasoning) : Boolean(dm.reasoning),
+					reasoning,
 					vision: dbRow ? Boolean(dbRow.vision) : Boolean(dm.vision),
 					contextWindow: dbRow?.context_window ?? dm.contextWindow ?? 128_000,
-					maxTokens: dbRow?.max_tokens ?? dm.maxTokens ?? 8192,
+					maxTokens: resolveModelMaxTokens(dm.id, reasoning, dbRow?.max_tokens, dm.maxTokens),
 					enabled: dbRow ? Boolean(dbRow.enabled) : false,
 					inCatalog: true,
 					source: dbRow ? "enabled" : "discovered",
@@ -459,14 +561,15 @@ export class ProviderManager {
 			for (const def of defaultDefs) {
 				if (modelMap.has(def.id)) continue;
 				const dbRow = enabledMap.get(`${id}::${def.id}`);
+				const reasoning = dbRow ? Boolean(dbRow.reasoning) : Boolean(def.reasoning);
 				modelMap.set(def.id, {
 					provider: id,
 					id: def.id,
 					name: dbRow?.display_name || def.name || def.id,
-					reasoning: dbRow ? Boolean(dbRow.reasoning) : Boolean(def.reasoning),
+					reasoning,
 					vision: dbRow ? Boolean(dbRow.vision) : Boolean(def.vision),
 					contextWindow: dbRow?.context_window ?? def.contextWindow ?? 128_000,
-					maxTokens: dbRow?.max_tokens ?? def.maxTokens ?? 8192,
+					maxTokens: resolveModelMaxTokens(def.id, reasoning, dbRow?.max_tokens, def.maxTokens),
 					enabled: dbRow ? Boolean(dbRow.enabled) : false,
 					inCatalog: true,
 					source: dbRow ? "enabled" : "default",
@@ -476,14 +579,15 @@ export class ProviderManager {
 			// 4. Explicit custom models stored in enabled_models
 			for (const row of enabledMap.values()) {
 				if (row.provider !== id || modelMap.has(row.model_id)) continue;
+				const reasoning = Boolean(row.reasoning);
 				modelMap.set(row.model_id, {
 					provider: id,
 					id: row.model_id,
 					name: row.display_name || row.model_id,
-					reasoning: Boolean(row.reasoning),
+					reasoning,
 					vision: Boolean(row.vision),
 					contextWindow: row.context_window || 128_000,
-					maxTokens: row.max_tokens || 8192,
+					maxTokens: resolveModelMaxTokens(row.model_id, reasoning, row.max_tokens),
 					enabled: Boolean(row.enabled),
 					inCatalog: false,
 					source: "enabled",
@@ -613,7 +717,7 @@ export class ProviderManager {
 					reasoning: Boolean(def.reasoning),
 					vision: Boolean(def.vision),
 					context_window: def.contextWindow ?? 128_000,
-					max_tokens: def.maxTokens ?? 8192,
+					max_tokens: def.maxTokens ?? inferMaxTokens(def.id, Boolean(def.reasoning)),
 					enabled: true,
 				});
 			}
@@ -649,16 +753,20 @@ export class ProviderManager {
 		const def = this.resolveCatalogDefault(provider, modelId);
 		const reg = modelRegistry.find(provider, modelId);
 
+		const reasoning = input.reasoning ?? (reg ? Boolean(reg.reasoning) : Boolean(def?.reasoning));
 		const row = upsertEnabledModel({
 			provider,
 			model_id: modelId,
 			display_name: (input.displayName || reg?.name || def?.name || modelId).trim(),
-			reasoning: input.reasoning ?? (reg ? Boolean(reg.reasoning) : Boolean(def?.reasoning)),
+			reasoning,
 			vision:
 				input.vision ??
 				(reg && Array.isArray(reg.input) ? reg.input.includes("image") : Boolean(def?.vision)),
 			context_window: input.contextWindow || reg?.contextWindow || def?.contextWindow || 128_000,
-			max_tokens: input.maxTokens || reg?.maxTokens || def?.maxTokens || 8192,
+			max_tokens:
+				input.maxTokens !== undefined
+					? input.maxTokens
+					: resolveModelMaxTokens(modelId, reasoning, reg?.maxTokens, def?.maxTokens),
 			enabled: input.enabled !== false,
 		});
 		this.applyToRegistry(authStorage, modelRegistry);
@@ -683,14 +791,20 @@ export class ProviderManager {
 		const def = this.resolveCatalogDefault(input.provider, input.modelId);
 		const reg = modelRegistry.find(input.provider, input.modelId);
 
+		const reasoning = input.reasoning ?? (existing ? Boolean(existing.reasoning) : Boolean(reg?.reasoning || def?.reasoning));
 		const row = upsertEnabledModel({
 			provider: input.provider,
 			model_id: input.modelId,
 			display_name: input.displayName?.trim() || existing?.display_name || reg?.name || def?.name || input.modelId,
-			reasoning: input.reasoning ?? (existing ? Boolean(existing.reasoning) : Boolean(reg?.reasoning || def?.reasoning)),
+			reasoning,
 			vision: input.vision ?? (existing ? Boolean(existing.vision) : Boolean(def?.vision)),
 			context_window: input.contextWindow || existing?.context_window || reg?.contextWindow || def?.contextWindow || 128_000,
-			max_tokens: input.maxTokens || existing?.max_tokens || reg?.maxTokens || def?.maxTokens || 8192,
+			max_tokens:
+				input.maxTokens !== undefined
+					? input.maxTokens
+					: existing?.max_tokens !== undefined
+						? existing.max_tokens
+						: resolveModelMaxTokens(input.modelId, reasoning, reg?.maxTokens, def?.maxTokens),
 			enabled: input.enabled ?? (existing ? Boolean(existing.enabled) : false),
 		});
 		this.applyToRegistry(authStorage, modelRegistry);
@@ -709,14 +823,15 @@ export class ProviderManager {
 			const reg = modelRegistry.find(provider, modelId);
 			const cached = readModelsCache()[provider]?.models.find((m) => m.id === modelId);
 			const def = this.resolveCatalogDefault(provider, modelId);
+			const reasoning = Boolean(reg?.reasoning ?? cached?.reasoning ?? def?.reasoning);
 			upsertEnabledModel({
 				provider,
 				model_id: modelId,
 				display_name: reg?.name || cached?.name || def?.name || modelId,
-				reasoning: Boolean(reg?.reasoning ?? cached?.reasoning ?? def?.reasoning),
+				reasoning,
 				vision: Boolean((reg && Array.isArray(reg.input) && reg.input.includes("image")) || cached?.vision || def?.vision),
 				context_window: reg?.contextWindow ?? cached?.contextWindow ?? def?.contextWindow ?? 128_000,
-				max_tokens: reg?.maxTokens ?? cached?.maxTokens ?? def?.maxTokens ?? 8192,
+				max_tokens: resolveModelMaxTokens(modelId, reasoning, reg?.maxTokens, cached?.maxTokens, def?.maxTokens),
 				enabled,
 			});
 		}
@@ -843,12 +958,16 @@ export class ProviderManager {
 				id: rm.id,
 				name: rm.name || rm.id,
 				contextWindow: rm.contextWindow ?? 128_000,
-				maxTokens: rm.maxTokens ?? 8192,
+				maxTokens: resolveModelMaxTokens(rm.id, Boolean(rm.reasoning), rm.maxTokens),
 				reasoning: Boolean(rm.reasoning),
 				vision: Array.isArray(rm.input) ? rm.input.includes("image") : false,
 			});
 		}
-		for (const def of DEFAULT_PROVIDER_MODELS[id] || []) {
+		const catalogFallback =
+			DEFAULT_PROVIDER_MODELS[id] ||
+			(id === "google" ? DEFAULT_PROVIDER_MODELS.gemini : []) ||
+			[];
+		for (const def of catalogFallback) {
 			if (!fallbackMap.has(def.id)) fallbackMap.set(def.id, { ...def });
 		}
 		const fallbackModels = Array.from(fallbackMap.values());
@@ -868,6 +987,106 @@ export class ProviderManager {
 			source: "error",
 			error: "未能从远程获取模型且无内置目录，请手动添加模型 ID",
 			models: [],
+		};
+	}
+
+	/**
+	 * One-step provider onboarding: save config -> probe connectivity -> fetch models
+	 * (with curated catalog fallback) -> auto-enable recommended models -> refresh registry.
+	 */
+	async quickSetupProvider(
+		id: string,
+		input: QuickSetupProviderInput,
+		authStorage: AuthStorage,
+		modelRegistry: ModelRegistry,
+	): Promise<{
+		ok: boolean;
+		probe: ProbeProviderResult;
+		fetchResult: FetchModelsResult;
+		autoEnabledIds: string[];
+		provider: ProviderSummaryView | null;
+		models: ModelSummary[];
+	}> {
+		const cleanId = String(id || "").trim();
+		if (!cleanId) throw new Error("Provider id is required");
+		const existing = getProviderConfigById(cleanId);
+		const preset = findPreset(cleanId);
+		const baseUrl = (input.baseUrl ?? existing?.base_url ?? preset?.baseUrl ?? "").trim();
+		const api = (input.api ?? existing?.api ?? preset?.api ?? "openai-completions").trim();
+
+		this.upsertProvider(authStorage, modelRegistry, {
+			id: cleanId,
+			displayName: input.displayName ?? existing?.display_name ?? preset?.displayName,
+			baseUrl,
+			api,
+			apiKey: input.apiKey,
+			headers: input.headers,
+			seedDefaultModels: false,
+		});
+
+		const probe = await this.testProviderConnection(authStorage, modelRegistry, { id: cleanId });
+		let fetchResult = await this.fetchRemoteModels(authStorage, modelRegistry, { id: cleanId });
+		const catalogModels =
+			DEFAULT_PROVIDER_MODELS[cleanId] ||
+			(cleanId === "google" ? DEFAULT_PROVIDER_MODELS.gemini : []) ||
+			[];
+
+		if ((!fetchResult.ok || fetchResult.models.length === 0) && catalogModels.length > 0) {
+			const fallbackModels = catalogModels.map((m) => ({ ...m }));
+			const fetchedAt = writeModelsCacheEntry(cleanId, fallbackModels);
+			fetchResult = {
+				ok: true,
+				source: "catalog",
+				fetchedAt,
+				note: probe.ok
+					? "远程模型列表不可用，已优雅回退至预设模型目录"
+					: "已回退至预设模型目录（连通性探测未通过，请先修复上方提示中的配置）",
+				models: fallbackModels,
+			};
+		}
+
+		const autoEnabledIds: string[] = [];
+		const enabledForProvider = listEnabledModelRows(true).filter((m) => m.provider === cleanId);
+		if (enabledForProvider.length === 0) {
+			const rawCount = input.autoEnableCount;
+			const autoCount =
+				typeof rawCount === "number" && Number.isFinite(rawCount) && rawCount > 0
+					? Math.floor(rawCount)
+					: 4;
+			const sourceModels = fetchResult.models.length > 0 ? fetchResult.models : catalogModels;
+			for (const def of sourceModels.slice(0, autoCount)) {
+				const reasoning = Boolean(def.reasoning);
+				upsertEnabledModel({
+					provider: cleanId,
+					model_id: def.id,
+					display_name: def.name || def.id,
+					reasoning,
+					vision: Boolean(def.vision),
+					context_window: def.contextWindow ?? 128_000,
+					max_tokens: def.maxTokens ?? inferMaxTokens(def.id, reasoning),
+					enabled: true,
+				});
+				autoEnabledIds.push(def.id);
+			}
+		}
+
+		try {
+			authStorage.reload();
+		} catch {
+			/* ignore credential reload errors; runtime keys are re-applied below */
+		}
+		this.applyToRegistry(authStorage, modelRegistry);
+		modelRegistry.refresh();
+
+		const provider = this.getProvidersSummary(modelRegistry).find((p) => p.id === cleanId) ?? null;
+		const models = this.listChatModels(modelRegistry);
+		return {
+			ok: probe.ok,
+			probe,
+			fetchResult,
+			autoEnabledIds,
+			provider,
+			models,
 		};
 	}
 }

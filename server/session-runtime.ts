@@ -7,7 +7,12 @@ import {
 	ModelRegistry,
 	SessionManager,
 	type ToolDefinition,
+	estimateTokens,
 } from "@mariozechner/pi-coding-agent";
+import {
+	STREAM_RETRY_DELAYS_MS,
+	isTransientStreamError,
+} from "../hanako/lib/pi-sdk/stream-guard.js";
 import { AgentSessionFactory } from "./agent-factory.js";
 import { ApprovalGateway } from "./approval-gateway.js";
 import { BrowserManager } from "./browser-manager.js";
@@ -20,6 +25,7 @@ import {
 	getWorkspaceById,
 	insertSession,
 	listDeferredTasksBySession,
+	listSessionsByWorkspace,
 	listSubagentRunsBySession,
 	touchSession,
 	updateSession,
@@ -60,6 +66,27 @@ export interface SkillSummary {
 	filePath: string;
 }
 
+export interface ContextUsageEstimate {
+	/** Backward-compatible Pi fields. */
+	tokens: number | null;
+	contextWindow: number;
+	percent: number | null;
+	/** Harness-friendly estimate fields. */
+	estimatedTokens: number;
+	ratio: number;
+}
+
+export interface WorkspaceSessionSearchResult {
+	id: string;
+	sessionId: string;
+	workspaceId: string;
+	title: string;
+	archived: boolean;
+	updatedAt: number;
+	matchedIn: "title" | "content" | "title+content";
+	snippet: string;
+}
+
 interface ActiveSessionEntry {
 	sessionId: string;
 	workspaceId: string;
@@ -87,6 +114,7 @@ export class SessionRuntimeManager {
 
 	private active = new Map<string, ActiveSessionEntry>();
 	private loading = new Map<string, Promise<ActiveSessionEntry>>();
+	private retryAbortControllers = new Map<string, AbortController>();
 
 	constructor() {
 		fs.mkdirSync(PI_AGENT_DIR, { recursive: true });
@@ -327,12 +355,20 @@ export class SessionRuntimeManager {
 				}
 				emit({
 					type: "usage_updated",
-					contextUsage: agentSession.getContextUsage() ?? null,
+					contextUsage: buildContextUsage(agentSession),
 					stats: agentSession.getSessionStats(),
 				});
 			}
 			emit(event);
 		});
+
+		// Disable Pi's built-in silent auto-retry in memory only (never persisted to settings.json).
+		// The harness owns retries so frontend clients receive cancellable `stream_retry` events.
+		try {
+			agentSession.settingsManager.applyOverrides({ retry: { enabled: false } });
+		} catch {
+			/* best-effort: keep Pi defaults if override API is unavailable */
+		}
 
 		const entry: ActiveSessionEntry = {
 			sessionId: row.id,
@@ -375,7 +411,7 @@ export class SessionRuntimeManager {
 				? { provider: s.model.provider, id: s.model.id, name: s.model.name, reasoning: s.model.reasoning }
 				: null,
 			messages: s.messages,
-			contextUsage: s.getContextUsage() ?? null,
+			contextUsage: buildContextUsage(s),
 			stats: s.getSessionStats(),
 			todos: extractLatestTodosFromMessages(s.messages),
 		};
@@ -399,21 +435,143 @@ export class SessionRuntimeManager {
 			updateSession(sessionId, { title: autoTitle });
 		}
 		touchSession(sessionId);
+		// A fresh prompt supersedes any pending retry backoff for this session.
+		this.cancelPendingRetry(sessionId);
 		const opts: {
 			streamingBehavior?: "steer" | "followUp";
 			images?: Array<{ type: "image"; data: string; mimeType: string }>;
 		} = {};
 		if (streamingBehavior) opts.streamingBehavior = streamingBehavior;
 		if (images && images.length > 0) opts.images = images;
-		await entry.agentSession.prompt(
-			text,
-			Object.keys(opts).length > 0 ? opts : undefined,
-		);
+		const promptOptions = Object.keys(opts).length > 0 ? opts : undefined;
+		await this.executePromptWithRetries(entry, sessionId, text, promptOptions);
+	}
+
+	private async executePromptWithRetries(
+		entry: ActiveSessionEntry,
+		sessionId: string,
+		text: string,
+		opts: { streamingBehavior?: "steer" | "followUp"; images?: Array<{ type: "image"; data: string; mimeType: string }> } | undefined,
+	): Promise<void> {
+		const MAX_RETRIES = 2;
+		let attempt = 0;
+		let lastThrown: unknown = null;
+		let failure: string | null = null;
+		let promptApplied = false;
+
+		try {
+			await entry.agentSession.prompt(text, opts);
+			promptApplied = true;
+		} catch (err) {
+			lastThrown = err;
+			failure = err instanceof Error ? err.message : String(err);
+		}
+		if (!failure) failure = extractAgentErrorMessage(entry.agentSession);
+
+		while (
+			failure &&
+			attempt < MAX_RETRIES &&
+			isTransientStreamError(failure) &&
+			!this.isRetryCancelled(sessionId)
+		) {
+			attempt += 1;
+			const delayMs =
+				STREAM_RETRY_DELAYS_MS[Math.min(attempt - 1, STREAM_RETRY_DELAYS_MS.length - 1)] ?? 4000;
+			this.emitSessionEvent(entry, {
+				type: "stream_retry",
+				sessionId,
+				attempt,
+				maxAttempts: MAX_RETRIES,
+				reason: failure,
+				delayMs,
+			});
+			const proceeded = await this.waitForRetryBackoff(sessionId, delayMs);
+			if (!proceeded) {
+				// User aborted during backoff: stop immediately and never retry.
+				return;
+			}
+			lastThrown = null;
+			try {
+				if (!promptApplied) {
+					// Preflight throw before any user message entered the agent transcript.
+					await entry.agentSession.prompt(text, opts);
+					promptApplied = true;
+				} else {
+					// Retry the same turn without duplicating the user message.
+					stripTrailingErrorAssistant(entry.agentSession);
+					await entry.agentSession.agent.continue();
+					await new Promise((resolve) => setTimeout(resolve, 0));
+				}
+			} catch (err) {
+				lastThrown = err;
+				failure = err instanceof Error ? err.message : String(err);
+				continue;
+			}
+			failure = extractAgentErrorMessage(entry.agentSession);
+		}
+
+		if (failure && lastThrown && !isTransientStreamError(failure)) {
+			throw lastThrown;
+		}
+		if (failure && lastThrown && attempt >= MAX_RETRIES) {
+			throw lastThrown;
+		}
+	}
+
+	private isRetryCancelled(sessionId: string): boolean {
+		const controller = this.retryAbortControllers.get(sessionId);
+		return Boolean(controller?.signal.aborted);
+	}
+
+	private cancelPendingRetry(sessionId: string): void {
+		const controller = this.retryAbortControllers.get(sessionId);
+		if (controller) {
+			controller.abort();
+			this.retryAbortControllers.delete(sessionId);
+		}
+	}
+
+	private waitForRetryBackoff(sessionId: string, delayMs: number): Promise<boolean> {
+		return new Promise((resolve) => {
+			const controller = new AbortController();
+			this.retryAbortControllers.set(sessionId, controller);
+			let settled = false;
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			const finish = (proceeded: boolean) => {
+				if (settled) return;
+				settled = true;
+				if (timer) clearTimeout(timer);
+				controller.signal.removeEventListener("abort", onAbort);
+				if (this.retryAbortControllers.get(sessionId) === controller) {
+					this.retryAbortControllers.delete(sessionId);
+				}
+				resolve(proceeded);
+			};
+			const onAbort = () => finish(false);
+			if (controller.signal.aborted) {
+				finish(false);
+				return;
+			}
+			controller.signal.addEventListener("abort", onAbort, { once: true });
+			timer = setTimeout(() => finish(true), Math.max(0, delayMs));
+		});
+	}
+
+	private emitSessionEvent(entry: ActiveSessionEntry, event: unknown): void {
+		this.streamStore.recordEvent(entry.sessionId, event);
+		for (const cb of entry.subscribers) {
+			try {
+				cb(event);
+			} catch {
+				/* ignore listener error */
+			}
+		}
 	}
 
 	async abort(sessionId: string): Promise<void> {
 		const entry = this.active.get(sessionId);
 		this.approvalGateway.denyAllForSession(sessionId);
+		this.cancelPendingRetry(sessionId);
 		if (entry) {
 			await entry.agentSession.abort();
 		}
@@ -424,7 +582,7 @@ export class SessionRuntimeManager {
 		try {
 			const entry = await this.getOrLoadSession(sessionId);
 			await entry.agentSession.compact();
-			const contextUsage = entry.agentSession.getContextUsage() ?? null;
+			const contextUsage = buildContextUsage(entry.agentSession);
 			const stats = entry.agentSession.getSessionStats();
 			for (const sub of entry.subscribers) {
 				try {
@@ -503,8 +661,79 @@ export class SessionRuntimeManager {
 		};
 	}
 
+	/**
+	 * Export persisted JSONL session messages into a clean, structured Markdown document.
+	 */
+	exportSessionMarkdown(sessionId: string): string {
+		const row = getSessionById(sessionId);
+		if (!row) throw new Error(`Session not found: ${sessionId}`);
+		const ws = getWorkspaceById(row.workspace_id);
+		const messages = readPersistedSessionMessages(row.session_file);
+		const lines: string[] = [];
+		lines.push(`# ${escapeMarkdownInline(row.title || "未命名会话")}`);
+		lines.push("");
+		lines.push(`- **Session ID / 会话 ID**: \`${row.id}\``);
+		if (ws) lines.push(`- **Workspace / 工作区**: ${escapeMarkdownInline(ws.name)} (\`${ws.id}\`)`);
+		if (row.provider || row.model) {
+			lines.push(`- **Model / 模型**: \`${row.provider || "-"}/${row.model || "-"}\``);
+		}
+		lines.push(`- **Created / 创建时间**: ${formatIsoTimestamp(row.created_at)}`);
+		lines.push(`- **Updated / 更新时间**: ${formatIsoTimestamp(row.updated_at)}`);
+		if (row.archived) lines.push("- **Archived / 已归档**: yes / 是");
+		lines.push("", "---", "");
+
+		if (messages.length === 0) {
+			lines.push("> 此会话暂无持久化消息。 / _No messages recorded yet._", "");
+		} else {
+			for (const message of messages) {
+				const rendered = renderMarkdownMessage(message);
+				if (rendered.trim()) {
+					lines.push(rendered.trim(), "");
+				}
+			}
+		}
+		return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+	}
+
+	/**
+	 * Cross-session search across a workspace: matches session titles and persisted
+	 * message content, returning a short context snippet around the first hit.
+	 */
+	searchWorkspaceSessions(workspaceId: string, query: string): WorkspaceSessionSearchResult[] {
+		const needle = String(query || "").trim().toLowerCase();
+		if (!needle) return [];
+		const sessions = listSessionsByWorkspace(workspaceId, true);
+		const results: WorkspaceSessionSearchResult[] = [];
+		for (const session of sessions) {
+			const title = session.title || "";
+			const titleHit = title.toLowerCase().includes(needle);
+			const messages = readPersistedSessionMessages(session.session_file);
+			const fullText = buildSearchableSessionText(messages).replace(/\s+/g, " ").trim();
+			const contentIndex = fullText.toLowerCase().indexOf(needle);
+			const contentHit = contentIndex >= 0;
+			if (!titleHit && !contentHit) continue;
+			const snippet = contentHit
+				? buildSearchSnippet(fullText, contentIndex, needle.length)
+				: buildSearchSnippet(title, 0, needle.length);
+			results.push({
+				id: session.id,
+				sessionId: session.id,
+				workspaceId: session.workspace_id,
+				title,
+				archived: Boolean(session.archived),
+				updatedAt: session.updated_at,
+				matchedIn: titleHit && contentHit ? "title+content" : titleHit ? "title" : "content",
+				snippet,
+			});
+			if (results.length >= 50) break;
+		}
+		results.sort((a, b) => b.updatedAt - a.updatedAt);
+		return results;
+	}
+
 	disposeSession(sessionId: string): void {
 		this.approvalGateway.denyAllForSession(sessionId);
+		this.cancelPendingRetry(sessionId);
 		this.streamStore.clear(sessionId);
 		const entry = this.active.get(sessionId);
 		if (!entry) return;
@@ -533,4 +762,303 @@ export class SessionRuntimeManager {
 			release();
 		}
 	}
+}
+
+function buildContextUsage(agentSession: AgentSession): ContextUsageEstimate | null {
+	let usage: { tokens: number | null; contextWindow: number; percent: number | null } | null | undefined;
+	try {
+		usage = agentSession.getContextUsage() ?? null;
+	} catch {
+		return null;
+	}
+	if (!usage) return null;
+	let estimatedTokens = usage.tokens;
+	if (estimatedTokens === null || estimatedTokens === undefined) {
+		try {
+			let sum = 0;
+			for (const message of agentSession.messages) {
+				sum += estimateTokens(message as Parameters<typeof estimateTokens>[0]);
+			}
+			estimatedTokens = sum;
+		} catch {
+			estimatedTokens = 0;
+		}
+	}
+	const contextWindow = usage.contextWindow || 0;
+	const estimated = Math.max(0, Math.round(Number(estimatedTokens) || 0));
+	const ratio = contextWindow > 0 ? estimated / contextWindow : 0;
+	const percent = usage.percent ?? (contextWindow > 0 ? ratio * 100 : null);
+	return {
+		tokens: usage.tokens,
+		contextWindow,
+		percent,
+		estimatedTokens: estimated,
+		ratio,
+	};
+}
+
+function extractAgentErrorMessage(agentSession: AgentSession): string | null {
+	const messages = agentSession.messages || [];
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i] as { role?: string; stopReason?: string; errorMessage?: string };
+		if (!msg || msg.role !== "assistant") continue;
+		if (msg.stopReason === "error" && typeof msg.errorMessage === "string" && msg.errorMessage.trim()) {
+			return msg.errorMessage.trim();
+		}
+		return null;
+	}
+	return null;
+}
+
+function stripTrailingErrorAssistant(agentSession: AgentSession): void {
+	const state = agentSession.agent.state;
+	const messages = state.messages;
+	if (!Array.isArray(messages) || messages.length === 0) return;
+	const last = messages[messages.length - 1] as { role?: string; stopReason?: string };
+	if (last?.role === "assistant" && last.stopReason === "error") {
+		state.messages = messages.slice(0, -1);
+	}
+}
+
+interface PersistedSessionMessage {
+	role?: string;
+	content?: unknown;
+	summary?: string;
+	command?: string;
+	output?: string;
+	toolName?: string;
+	tool_name?: string;
+	isError?: boolean;
+	is_error?: boolean;
+	errorMessage?: string;
+	customType?: string;
+	[key: string]: unknown;
+}
+
+interface ContentBlockLike {
+	type?: string;
+	text?: string;
+	thinking?: string;
+	name?: string;
+	id?: string;
+	arguments?: unknown;
+	mimeType?: string;
+}
+
+function readPersistedSessionMessages(sessionFile: string): PersistedSessionMessage[] {
+	if (!sessionFile || !fs.existsSync(sessionFile)) return [];
+	let raw: string;
+	try {
+		raw = fs.readFileSync(sessionFile, "utf8");
+	} catch {
+		return [];
+	}
+	const messages: PersistedSessionMessage[] = [];
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(trimmed);
+		} catch {
+			continue;
+		}
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+		const rec = parsed as Record<string, unknown>;
+		if (rec.type === "message" && rec.message && typeof rec.message === "object") {
+			messages.push(rec.message as PersistedSessionMessage);
+		} else if (rec.type === "compaction" && typeof rec.summary === "string") {
+			messages.push({ role: "compactionSummary", summary: rec.summary });
+		} else if (typeof rec.role === "string") {
+			messages.push(rec as PersistedSessionMessage);
+		}
+	}
+	return messages;
+}
+
+function escapeMarkdownInline(text: string): string {
+	return String(text ?? "")
+		.replace(/\r?\n+/g, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+function formatIsoTimestamp(ms: number): string {
+	const d = new Date(Number.isFinite(ms) ? ms : Date.now());
+	return Number.isNaN(d.getTime()) ? "-" : d.toISOString();
+}
+
+function wrapCodeBlock(content: string, lang = ""): string {
+	const text = String(content ?? "");
+	const longestRun = (text.match(/`+/g) || []).reduce((max, run) => Math.max(max, run.length), 0);
+	const fence = "`".repeat(Math.max(3, longestRun + 1));
+	return `${fence}${lang}\n${text}\n${fence}`;
+}
+
+function renderTextContent(content: unknown): string {
+	if (typeof content === "string") return content.trim();
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const raw of content) {
+		if (typeof raw === "string") {
+			if (raw.trim()) parts.push(raw.trim());
+			continue;
+		}
+		if (!raw || typeof raw !== "object") continue;
+		const block = raw as ContentBlockLike;
+		if (block.type === "text" && typeof block.text === "string") {
+			if (block.text.trim()) parts.push(block.text.trim());
+		} else if (block.type === "image") {
+			parts.push(`[Image / 图片: ${block.mimeType || "image"}]`);
+		}
+	}
+	return parts.join("\n\n");
+}
+
+function renderAssistantContent(content: unknown): string[] {
+	const sections: string[] = [];
+	if (typeof content === "string") {
+		if (content.trim()) sections.push(content.trim());
+		return sections;
+	}
+	if (!Array.isArray(content)) return sections;
+	for (const raw of content) {
+		if (typeof raw === "string") {
+			if (raw.trim()) sections.push(raw.trim());
+			continue;
+		}
+		if (!raw || typeof raw !== "object") continue;
+		const block = raw as ContentBlockLike;
+		if (block.type === "text" && typeof block.text === "string") {
+			if (block.text.trim()) sections.push(block.text.trim());
+		} else if (block.type === "thinking") {
+			const thinking = typeof block.thinking === "string" ? block.thinking : typeof block.text === "string" ? block.text : "";
+			if (thinking.trim()) {
+				sections.push(
+					`<details>\n<summary>Thinking / 思考过程</summary>\n\n${thinking.trim()}\n\n</details>`,
+				);
+			}
+		} else if (block.type === "toolCall") {
+			const name = block.name || "tool";
+			let argsText = "";
+			try {
+				argsText = JSON.stringify(block.arguments ?? {}, null, 2);
+			} catch {
+				argsText = String(block.arguments ?? "");
+			}
+			sections.push(
+				`**Tool Call / 工具调用:** \`${name}\`\n\n${wrapCodeBlock(argsText, "json")}`,
+			);
+		} else if (block.type === "image") {
+			sections.push(`[Image / 图片: ${block.mimeType || "image"}]`);
+		} else if (typeof block.text === "string" && block.text.trim()) {
+			sections.push(block.text.trim());
+		}
+	}
+	return sections;
+}
+
+function renderMarkdownMessage(message: PersistedSessionMessage): string {
+	const role = String(message.role || "unknown");
+	if (role === "user") {
+		const body = renderTextContent(message.content);
+		return `## User / 用户\n\n${body || "_（空消息 / empty message）_"}`;
+	}
+	if (role === "assistant") {
+		const sections = renderAssistantContent(message.content);
+		const errorMessage = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
+		if (errorMessage) sections.push(`> **Error / 错误**: ${errorMessage}`);
+		return `## Assistant / 助手\n\n${sections.join("\n\n") || "_（空消息 / empty message）_"}`;
+	}
+	if (role === "toolResult" || role === "tool_result") {
+		const toolName = String(message.toolName || message.tool_name || "tool");
+		const isError = Boolean(message.isError || message.is_error);
+		const body = renderTextContent(message.content) || "_（空工具结果 / empty tool result）_";
+		return `## Tool Result / 工具结果: ${toolName}${isError ? " (Error / 错误)" : ""}\n\n${wrapCodeBlock(body)}`;
+	}
+	if (role === "bashExecution") {
+		const command = String(message.command || "").trim();
+		const output = String(message.output || "").trim();
+		const exitCode = message.exitCode !== undefined ? `\n\n_Exit code: ${String(message.exitCode)}_` : "";
+		return `### Bash / 终端命令\n\n${wrapCodeBlock(`$ ${command}\n${output}`, "sh")}${exitCode}`;
+	}
+	if (role === "compactionSummary" || role === "branchSummary") {
+		const label = role === "compactionSummary" ? "Compaction Summary / 压缩摘要" : "Branch Summary / 分支摘要";
+		const summary = String(message.summary || "").trim();
+		return `## ${label}\n\n${summary || "_（空摘要 / empty summary）_"}`;
+	}
+	if (role === "custom") {
+		const customType = message.customType ? ` (${message.customType})` : "";
+		const body = renderTextContent(message.content);
+		return `## Custom / 自定义${customType}\n\n${body || "_（空消息 / empty message）_"}`;
+	}
+	const fallback = renderTextContent(message.content);
+	return `## ${role}\n\n${fallback || "_（空消息 / empty message）_"}`;
+}
+
+function extractMessageSearchText(message: PersistedSessionMessage): string {
+	const role = String(message.role || "");
+	if (role === "assistant") {
+		const parts: string[] = [];
+		const content = message.content;
+		if (typeof content === "string") {
+			if (content.trim()) parts.push(content.trim());
+		} else if (Array.isArray(content)) {
+			for (const raw of content) {
+				if (typeof raw === "string") {
+					if (raw.trim()) parts.push(raw.trim());
+					continue;
+				}
+				if (!raw || typeof raw !== "object") continue;
+				const block = raw as ContentBlockLike;
+				if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
+					parts.push(block.text.trim());
+				} else if (block.type === "thinking" && typeof block.thinking === "string" && block.thinking.trim()) {
+					parts.push(block.thinking.trim());
+				} else if (block.type === "toolCall") {
+					parts.push(`${block.name || "tool"} ${safeJsonStringify(block.arguments)}`);
+				}
+			}
+		}
+		if (typeof message.errorMessage === "string" && message.errorMessage.trim()) {
+			parts.push(message.errorMessage.trim());
+		}
+		return parts.join("\n");
+	}
+	if (role === "toolResult" || role === "tool_result" || role === "user" || role === "custom") {
+		return renderTextContent(message.content);
+	}
+	if (role === "bashExecution") {
+		return `${message.command || ""}\n${message.output || ""}`;
+	}
+	if (role === "compactionSummary" || role === "branchSummary") {
+		return String(message.summary || "");
+	}
+	return renderTextContent(message.content);
+}
+
+function safeJsonStringify(value: unknown): string {
+	try {
+		return JSON.stringify(value ?? {});
+	} catch {
+		return String(value ?? "");
+	}
+}
+
+function buildSearchableSessionText(messages: PersistedSessionMessage[]): string {
+	return messages
+		.map((m) => extractMessageSearchText(m).trim())
+		.filter(Boolean)
+		.join("\n\n");
+}
+
+function buildSearchSnippet(text: string, index: number, matchLength: number): string {
+	if (!text) return "";
+	const radius = 60;
+	const start = Math.max(0, index - radius);
+	const end = Math.min(text.length, index + matchLength + 120);
+	let snippet = text.slice(start, end).trim();
+	if (start > 0) snippet = `...${snippet}`;
+	if (end < text.length) snippet = `${snippet}...`;
+	return snippet;
 }

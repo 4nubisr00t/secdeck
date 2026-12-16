@@ -31,6 +31,21 @@ export interface CatalogModelDef {
 	vision?: boolean;
 }
 
+export type ProbeDiagnosisCode =
+	| "ok"
+	| "auth_invalid"
+	| "endpoint_not_found"
+	| "rate_limited"
+	| "network_unreachable"
+	| "invalid_url"
+	| "server_error"
+	| "unknown";
+
+export interface ProbeErrorClassification {
+	diagnosisCode: ProbeDiagnosisCode;
+	actionableHint: string;
+}
+
 export interface ProbeProviderResult {
 	ok: boolean;
 	status: number;
@@ -38,6 +53,116 @@ export interface ProbeProviderResult {
 	skipped?: string;
 	error?: string;
 	effectiveBaseUrl: string;
+	diagnosisCode?: ProbeDiagnosisCode;
+	actionableHint?: string;
+}
+
+/**
+ * Pure, testable classifier that turns HTTP status / transport errors into a
+ * stable diagnosis code plus an actionable Chinese remediation hint.
+ */
+export function classifyProbeError(status: number, rawError?: string): ProbeErrorClassification {
+	const safeStatus = Number.isFinite(status) ? Math.trunc(status) : 0;
+	const err = String(rawError || "").trim();
+	const msg = err.toLowerCase();
+
+	if (safeStatus >= 200 && safeStatus < 300) {
+		return { diagnosisCode: "ok", actionableHint: "连接正常，供应商端点可达。" };
+	}
+
+	if (
+		safeStatus === 401 ||
+		safeStatus === 403 ||
+		/invalid[_\s-]?api[_\s-]?key|unauthorized|authentication|forbidden|no api key|permission denied|incorrect api key/i.test(msg)
+	) {
+		const statusLabel = safeStatus ? `HTTP ${safeStatus}` : "认证失败";
+		return {
+			diagnosisCode: "auth_invalid",
+			actionableHint:
+				safeStatus === 403
+					? `认证被拒绝 (${statusLabel})：请检查 API Key 权限、账号套餐或组织权限，并确认自定义请求头无误。`
+					: `API Key 无效或缺失 (${statusLabel})：请检查 Key 是否复制完整、是否带有所属平台要求的 sk- 等前缀，以及是否与当前供应商匹配。`,
+		};
+	}
+
+	if (safeStatus === 404 || /\b404\b|not found|no route|unknown endpoint/i.test(msg)) {
+		return {
+			diagnosisCode: "endpoint_not_found",
+			actionableHint:
+				"接口不存在 (HTTP 404)：请检查 Base URL 是否包含正确的版本路径（如 /v1、/api/v3、/anthropic），以及协议 http/https 是否与服务商文档一致。",
+		};
+	}
+
+	if (safeStatus === 429 || /rate.?limit|too many requests|quota|exceeded.*limit|\b429\b/i.test(msg)) {
+		return {
+			diagnosisCode: "rate_limited",
+			actionableHint:
+				"请求过于频繁或配额不足 (HTTP 429)：请稍后重试，检查账号余额与调用配额，或降低并发与请求频率。",
+		};
+	}
+
+	if (safeStatus >= 500 || /overloaded|service.?unavailable|bad gateway|gateway time.?out|\b50[0234]\b/i.test(msg)) {
+		return {
+			diagnosisCode: "server_error",
+			actionableHint: `服务商服务端异常 (HTTP ${safeStatus || "5xx"})：请稍后重试，或查看服务商状态页；若持续出现可切换备用节点或模型。`,
+		};
+	}
+
+	if (
+		/econnrefused|econnreset|etimedout|enotfound|eai_again|ehostunreach|enetunreach|socket hang up|fetch failed|network|timed? ?out|timeout|und_err_connect_timeout|proxy/i.test(
+			msg,
+		)
+	) {
+		if (/econnrefused/i.test(msg)) {
+			return {
+				diagnosisCode: "network_unreachable",
+				actionableHint:
+					"无法连接到目标地址 (ECONNREFUSED)：请确认本地代理或 Ollama 等服务已启动、端口正确且未被防火墙拦截。",
+			};
+		}
+		if (/enotfound|eai_again/i.test(msg)) {
+			return {
+				diagnosisCode: "network_unreachable",
+				actionableHint:
+					"域名解析失败 (ENOTFOUND)：请检查 Base URL 域名拼写、DNS 解析以及系统/终端代理设置是否可访问外部网络。",
+			};
+		}
+		if (/timed? ?out|timeout/i.test(msg)) {
+			return {
+				diagnosisCode: "network_unreachable",
+				actionableHint:
+					"连接超时：请检查网络连通性、代理配置与 Base URL 是否可达，确认服务端未被防火墙阻断后重试。",
+			};
+		}
+		return {
+			diagnosisCode: "network_unreachable",
+			actionableHint:
+				"网络不可达：请检查本机网络、代理（HTTP_PROXY/HTTPS_PROXY）设置与目标端点连通性；本地模型请确认服务已启动。",
+		};
+	}
+
+	if (/invalid url|err_invalid_url|failed to parse url|unsupported protocol/i.test(msg)) {
+		return {
+			diagnosisCode: "invalid_url",
+			actionableHint:
+				"Base URL 格式无效：请使用完整的 http:// 或 https:// 地址（本地服务可用 http://localhost:端口/v1），不要包含多余空格或缺失协议头。",
+		};
+	}
+
+	if (safeStatus === 400) {
+		return {
+			diagnosisCode: "unknown",
+			actionableHint:
+				"请求被拒绝 (HTTP 400)：请检查模型 ID 是否存在，以及协议类型（OpenAI/Anthropic/Gemini）与 Base URL 路径是否匹配。",
+		};
+	}
+
+	return {
+		diagnosisCode: "unknown",
+		actionableHint: err
+			? `连接失败（${err.slice(0, 160)}）：请检查 Base URL、API Key、协议类型与网络/代理配置后重试。`
+			: "连接失败：请检查 Base URL、API Key、协议类型与网络/代理配置后重试。",
+	};
 }
 
 const DEFAULT_ANTHROPIC_PROBE_MODEL = "claude-haiku-4-5-20251001";
@@ -342,7 +467,7 @@ export const DEFAULT_PROVIDER_MODELS: Record<string, CatalogModelDef[]> = {
 	gemini: GEMINI_DEFAULT_MODELS,
 	google: GEMINI_DEFAULT_MODELS,
 	deepseek: [
-		{ id: "deepseek-chat", name: "DeepSeek Chat", contextWindow: 128_000, maxTokens: 8192, reasoning: false, vision: false },
+		{ id: "deepseek-chat", name: "DeepSeek Chat", contextWindow: 128_000, maxTokens: 32_768, reasoning: false, vision: false },
 		{ id: "deepseek-reasoner", name: "DeepSeek Reasoner", contextWindow: 128_000, maxTokens: 65_536, reasoning: true, vision: false },
 		{ id: "deepseek-v4-pro", name: "DeepSeek V4 Pro", contextWindow: 128_000, maxTokens: 65_536, reasoning: true, vision: false },
 		{ id: "deepseek-v4-flash", name: "DeepSeek V4 Flash", contextWindow: 128_000, maxTokens: 16_384, reasoning: false, vision: false },
@@ -437,7 +562,7 @@ export const DEFAULT_PROVIDER_MODELS: Record<string, CatalogModelDef[]> = {
 		{ id: "deepseek/deepseek-v4-pro", name: "DeepSeek V4 Pro", contextWindow: 128_000, maxTokens: 65_536, reasoning: true, vision: false },
 	],
 	groq: [
-		{ id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B Versatile", contextWindow: 128_000, maxTokens: 8192, reasoning: false, vision: false },
+		{ id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B Versatile", contextWindow: 128_000, maxTokens: 32_768, reasoning: false, vision: false },
 		{ id: "qwen/qwen3-32b", name: "Qwen3 32B", contextWindow: 128_000, maxTokens: 16_384, reasoning: true, vision: false },
 	],
 	mistral: [
@@ -453,11 +578,11 @@ export const DEFAULT_PROVIDER_MODELS: Record<string, CatalogModelDef[]> = {
 		{ id: "hunyuan-t1-latest", name: "Hunyuan T1", contextWindow: 128_000, maxTokens: 16_384, reasoning: true, vision: false },
 	],
 	stepfun: [
-		{ id: "step-2-16k", name: "Step-2 16K", contextWindow: 16_384, maxTokens: 8192, reasoning: false, vision: false },
-		{ id: "step-r1-v-mini", name: "Step R1-V Mini", contextWindow: 64_000, maxTokens: 8192, reasoning: true, vision: true },
+		{ id: "step-2-16k", name: "Step-2 16K", contextWindow: 16_384, maxTokens: 16_384, reasoning: false, vision: false },
+		{ id: "step-r1-v-mini", name: "Step R1-V Mini", contextWindow: 64_000, maxTokens: 16_384, reasoning: true, vision: true },
 	],
 	baichuan: [
-		{ id: "Baichuan4-Turbo", name: "Baichuan4 Turbo", contextWindow: 128_000, maxTokens: 8192, reasoning: false, vision: false },
+		{ id: "Baichuan4-Turbo", name: "Baichuan4 Turbo", contextWindow: 128_000, maxTokens: 16_384, reasoning: false, vision: false },
 	],
 	"baidu-cloud": [
 		{ id: "ernie-4.5-turbo-128k", name: "ERNIE 4.5 Turbo 128K", contextWindow: 128_000, maxTokens: 16_384, reasoning: false, vision: false },
@@ -476,8 +601,8 @@ export const DEFAULT_PROVIDER_MODELS: Record<string, CatalogModelDef[]> = {
 		{ id: "accounts/fireworks/models/qwen3-235b-a22b", name: "Qwen3 235B A22B", contextWindow: 128_000, maxTokens: 16_384, reasoning: true, vision: false },
 	],
 	perplexity: [
-		{ id: "sonar-pro", name: "Sonar Pro", contextWindow: 200_000, maxTokens: 8192, reasoning: false, vision: false },
-		{ id: "sonar-reasoning-pro", name: "Sonar Reasoning Pro", contextWindow: 128_000, maxTokens: 8192, reasoning: true, vision: false },
+		{ id: "sonar-pro", name: "Sonar Pro", contextWindow: 200_000, maxTokens: 16_384, reasoning: false, vision: false },
+		{ id: "sonar-reasoning-pro", name: "Sonar Reasoning Pro", contextWindow: 128_000, maxTokens: 16_384, reasoning: true, vision: false },
 	],
 	"opencode-go": [
 		{ id: "glm-5", name: "GLM-5", contextWindow: 200_000, maxTokens: 16_384, reasoning: true, vision: false },
@@ -487,7 +612,7 @@ export const DEFAULT_PROVIDER_MODELS: Record<string, CatalogModelDef[]> = {
 	ollama: [
 		{ id: "qwen3:14b", name: "Qwen3 14B", contextWindow: 128_000, maxTokens: 16_384, reasoning: true, vision: false },
 		{ id: "deepseek-r1:14b", name: "DeepSeek R1 14B", contextWindow: 128_000, maxTokens: 16_384, reasoning: true, vision: false },
-		{ id: "qwen2.5-coder:14b", name: "Qwen2.5 Coder 14B", contextWindow: 128_000, maxTokens: 8192, reasoning: false, vision: false },
+		{ id: "qwen2.5-coder:14b", name: "Qwen2.5 Coder 14B", contextWindow: 128_000, maxTokens: 16_384, reasoning: false, vision: false },
 	],
 };
 
@@ -708,7 +833,41 @@ export async function probeProvider(params: {
 		api: params.api,
 	});
 	if (!effectiveBaseUrl) {
-		return { ok: false, status: 0, latencyMs: 0, error: "Base URL 不能为空", effectiveBaseUrl };
+		const classified = classifyProbeError(0, "invalid url: base url is empty");
+		return {
+			ok: false,
+			status: 0,
+			latencyMs: 0,
+			error: "Base URL 不能为空",
+			effectiveBaseUrl,
+			...classified,
+		};
+	}
+
+	try {
+		const parsedUrl = new URL(effectiveBaseUrl);
+		if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+			const classified = classifyProbeError(0, "invalid url protocol");
+			return {
+				ok: false,
+				status: 0,
+				latencyMs: 0,
+				error: `不支持的协议: ${parsedUrl.protocol}`,
+				effectiveBaseUrl,
+				...classified,
+			};
+		}
+	} catch (err) {
+		const raw = err instanceof Error ? err.message : String(err);
+		const classified = classifyProbeError(0, `invalid url: ${raw}`);
+		return {
+			ok: false,
+			status: 0,
+			latencyMs: 0,
+			error: raw,
+			effectiveBaseUrl,
+			...classified,
+		};
 	}
 
 	const probe = buildProbeUrl(effectiveBaseUrl, params.api);
@@ -741,22 +900,35 @@ export async function probeProvider(params: {
 
 		const latencyMs = Date.now() - started;
 		if (res.ok) {
-			return { ok: true, status: res.status, latencyMs, effectiveBaseUrl };
+			const classified = classifyProbeError(res.status);
+			return {
+				ok: true,
+				status: res.status,
+				latencyMs,
+				effectiveBaseUrl,
+				...classified,
+			};
 		}
+		const rawError = await parseErrorResponse(res);
+		const classified = classifyProbeError(res.status, rawError);
 		return {
 			ok: false,
 			status: res.status,
 			latencyMs,
-			error: await parseErrorResponse(res),
+			error: rawError,
 			effectiveBaseUrl,
+			...classified,
 		};
 	} catch (err) {
+		const rawError = err instanceof Error ? err.message : String(err);
+		const classified = classifyProbeError(0, rawError);
 		return {
 			ok: false,
 			status: 0,
 			latencyMs: Date.now() - started,
-			error: err instanceof Error ? err.message : String(err),
+			error: rawError,
 			effectiveBaseUrl,
+			...classified,
 		};
 	}
 }
@@ -856,7 +1028,7 @@ export function normalizeRemoteModels(provider: string, payload: unknown, api: s
 			id: item.id,
 			name: item.name && item.name !== item.id ? item.name : (known?.name || item.id),
 			contextWindow: item.contextWindow || known?.contextWindow || 128_000,
-			maxTokens: item.maxTokens || known?.maxTokens || 8192,
+			maxTokens: item.maxTokens || known?.maxTokens || (item.reasoning || known?.reasoning ? 65_536 : 32_768),
 			reasoning: item.reasoning ?? known?.reasoning ?? false,
 			vision: item.vision ?? known?.vision ?? false,
 		});

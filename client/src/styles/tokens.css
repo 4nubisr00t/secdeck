@@ -1,0 +1,297 @@
+/* ==========================================================================
+   SecDeck Design Tokens
+   Dark-first design system (Linear / Zed / Cursor inspired).
+   - Default dark: :root, [data-theme="dark"], [data-theme="midnight"]
+   - Light theme:  [data-theme="light"]
+   - 4px spacing ladder, unified radii, shadows, typography and z-index scale
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* ── Spacing ladder (4px base) ─────────────────────────────────────────── */
+  --space-0: 0;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --panel-edge-gap: 8px;
+
+  /* ── Radii ─────────────────────────────────────────────────────────────── */
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-pill: 999px;
+  /* Legacy aliases (kept for existing components / inline styles) */
+  --radius-input: var(--radius-sm);
+  --radius-card: var(--radius-md);
+  --radius-chat-surface: var(--radius-lg);
+
+  /* ── Motion ────────────────────────────────────────────────────────────── */
+  --duration-instant: 0.08s;
+  --duration-fast: 0.14s;
+  --duration-slow: 0.24s;
+  --duration-slower: 0.36s;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* ── Typography ────────────────────────────────────────────────────────── */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  --font-ui: var(--font-sans);
+
+  --fs-2xs: 10px;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-md: 13px;
+  --fs-lg: 15px;
+  --fs-xl: 18px;
+  --fs-2xl: 22px;
+  --fs-3xl: 28px;
+  /* Legacy aliases (referenced by existing components) */
+  --fs-title: 15px;
+  --fs-body: 13.5px;
+  --fs-ui: 13px;
+  --fs-caption: 12px;
+  --fs-hint: 11px;
+  --fs-micro: 10px;
+
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.68;
+  --tracking-tight: -0.015em;
+  --tracking-wide: 0.06em;
+
+  /* ── Layout dimensions ─────────────────────────────────────────────────── */
+  --titlebar-h: 44px;
+  --sidebar-width: 240px;
+  --sidebar-width-hover: 248px;
+  --preview-panel-width: 480px;
+  --ops-panel-width: 620px;
+  --jian-sidebar-width: 288px;
+  --chat-column-width: 820px;
+  --chat-column-max: 820px;
+  --chat-input-column-width: 820px;
+  --utility-drawer-width: 360px;
+
+  /* ── Z-index scale ─────────────────────────────────────────────────────── */
+  --z-base: 1;
+  --z-sticky: 8;
+  --z-sidebar: 10;
+  --z-titlebar: 30;
+  --z-hud: 30;
+  --z-drawer: 40;
+  --z-popover: 60;
+  --z-toast: 80;
+  --z-modal: 90;
+  --z-cmdk: 100;
+
+  /* ── Blur / Glass ──────────────────────────────────────────────────────── */
+  --blur-sm: 8px;
+  --blur-md: 16px;
+  --blur-lg: 24px;
+}
+
+/* ==========================================================================
+   Dark Theme (default) — calm, deep, low-noise surfaces
+   ========================================================================== */
+:root,
+[data-theme="dark"],
+[data-theme="midnight"] {
+  color-scheme: dark;
+
+  /* Surfaces */
+  --bg-canvas: #090b10;
+  --bg: #0c0e14;
+  --bg-surface: #11141c;
+  --bg-elevated: #171b26;
+  --bg-hover: rgba(255, 255, 255, 0.045);
+  --bg-active: rgba(255, 255, 255, 0.075);
+  --bg-inset: #0a0c11;
+
+  /* Borders */
+  --border: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-focus: rgba(99, 102, 241, 0.55);
+
+  /* Text */
+  --text: #eef1f7;
+  --text-secondary: #a2acc0;
+  --text-muted: #6c768b;
+  --text-inverse: #ffffff;
+
+  /* Accent & semantic */
+  --accent: #6366f1;
+  --accent-hover: #7c80f8;
+  --accent-rgb: 99, 102, 241;
+  --accent-light: rgba(99, 102, 241, 0.14);
+  --accent-soft: rgba(99, 102, 241, 0.08);
+  --cyan: #38bdf8;
+  --cyan-rgb: 56, 189, 248;
+  --green: #10b981;
+  --green-rgb: 16, 185, 129;
+  --amber: #f59e0b;
+  --amber-rgb: 245, 158, 11;
+  --danger: #f43f5e;
+  --danger-rgb: 244, 63, 94;
+  --violet: #a78bfa;
+  --violet-rgb: 167, 139, 250;
+
+  /* Overlay ladder */
+  --overlay-1: rgba(255, 255, 255, 0.025);
+  --overlay-2: rgba(255, 255, 255, 0.05);
+  --overlay-3: rgba(255, 255, 255, 0.085);
+  --overlay-subtle: var(--overlay-1);
+  --overlay-light: var(--overlay-2);
+  --overlay-medium: var(--overlay-3);
+  --overlay-strong: rgba(255, 255, 255, 0.16);
+
+  /* Selection & input affordances */
+  --selection-bg: rgba(99, 102, 241, 0.32);
+  --user-bg: rgba(99, 102, 241, 0.10);
+  --tool-bg: var(--overlay-1);
+  --code-bg: #0a0d14;
+  --code-inline-bg: rgba(255, 255, 255, 0.065);
+
+  /* Shadows (color + elevation tokens) */
+  --shadow: rgba(0, 0, 0, 0.5);
+  --shadow-color: rgba(0, 0, 0, 0.45);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 1px rgba(0, 0, 0, 0.22);
+  --shadow-md: 0 6px 20px rgba(0, 0, 0, 0.42), 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.32);
+  --shadow-popover: 0 24px 64px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.06);
+
+  /* Glass surfaces */
+  --glass-bg: rgba(17, 20, 28, 0.82);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+
+  /* Backdrop scrim */
+  --backdrop: rgba(3, 5, 10, 0.64);
+  --scrim-45: var(--backdrop);
+
+  /* Scrollbar */
+  --scrollbar-thumb: rgba(255, 255, 255, 0.11);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.22);
+  --scrollbar-track: transparent;
+
+  /* Focus ring */
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px rgba(var(--accent-rgb), 0.55);
+
+  /* Compatibility aliases (legacy component contract) */
+  --bg-card: var(--bg-surface);
+  --sidebar-bg: #0a0c11;
+  --text-light: var(--text);
+  --warn: var(--amber);
+  --success: var(--green);
+  --panel-card-bg: var(--bg-surface);
+  --panel-card-border: 1px solid var(--border);
+  --panel-card-shadow: var(--shadow-sm);
+  --panel-card-radius: var(--radius-lg);
+}
+
+/* ==========================================================================
+   Light Theme — crisp paper surfaces, restrained indigo accent
+   ========================================================================== */
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg-canvas: #f3f5f9;
+  --bg: #f8f9fb;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(15, 23, 42, 0.045);
+  --bg-active: rgba(15, 23, 42, 0.075);
+  --bg-inset: #f1f4f9;
+
+  /* Borders */
+  --border: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --border-focus: rgba(99, 102, 241, 0.5);
+
+  /* Text */
+  --text: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #8792a6;
+  --text-inverse: #ffffff;
+
+  /* Accent & semantic */
+  --accent: #6366f1;
+  --accent-hover: #4f46e5;
+  --accent-rgb: 99, 102, 241;
+  --accent-light: rgba(99, 102, 241, 0.10);
+  --accent-soft: rgba(99, 102, 241, 0.06);
+  --cyan: #0284c7;
+  --cyan-rgb: 2, 132, 199;
+  --green: #059669;
+  --green-rgb: 5, 150, 105;
+  --amber: #d97706;
+  --amber-rgb: 217, 119, 6;
+  --danger: #e11d48;
+  --danger-rgb: 225, 29, 72;
+  --violet: #7c3aed;
+  --violet-rgb: 124, 58, 237;
+
+  /* Overlay ladder */
+  --overlay-1: rgba(15, 23, 42, 0.025);
+  --overlay-2: rgba(15, 23, 42, 0.05);
+  --overlay-3: rgba(15, 23, 42, 0.085);
+  --overlay-subtle: var(--overlay-1);
+  --overlay-light: var(--overlay-2);
+  --overlay-medium: var(--overlay-3);
+  --overlay-strong: rgba(15, 23, 42, 0.16);
+
+  /* Selection & input affordances */
+  --selection-bg: rgba(99, 102, 241, 0.2);
+  --user-bg: rgba(99, 102, 241, 0.07);
+  --tool-bg: var(--overlay-1);
+  --code-bg: #f1f4f9;
+  --code-inline-bg: rgba(15, 23, 42, 0.055);
+
+  /* Shadows */
+  --shadow: rgba(15, 23, 42, 0.18);
+  --shadow-color: rgba(15, 23, 42, 0.16);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 1px rgba(15, 23, 42, 0.04);
+  --shadow-md: 0 6px 18px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 18px 44px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.06);
+  --shadow-popover: 0 24px 64px rgba(15, 23, 42, 0.18), 0 0 0 1px rgba(15, 23, 42, 0.06);
+
+  /* Glass surfaces */
+  --glass-bg: rgba(255, 255, 255, 0.84);
+  --glass-border: rgba(15, 23, 42, 0.12);
+  --glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+
+  /* Backdrop scrim */
+  --backdrop: rgba(15, 23, 42, 0.32);
+  --scrim-45: var(--backdrop);
+
+  /* Scrollbar */
+  --scrollbar-thumb: rgba(15, 23, 42, 0.16);
+  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.3);
+  --scrollbar-track: transparent;
+
+  /* Focus ring */
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px rgba(var(--accent-rgb), 0.45);
+
+  /* Compatibility aliases */
+  --bg-card: var(--bg-surface);
+  --sidebar-bg: #f1f4f9;
+  --text-light: var(--text);
+  --warn: var(--amber);
+  --success: var(--green);
+  --panel-card-bg: var(--bg-surface);
+  --panel-card-border: 1px solid var(--border);
+  --panel-card-shadow: var(--shadow-sm);
+  --panel-card-radius: var(--radius-lg);
+}

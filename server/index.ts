@@ -53,6 +53,11 @@ import {
 } from "./db.js";
 import { buildBranchProjection, computeHotColdSets } from "./graph-projection.js";
 import { type OpsNodeType, isPentestPhase } from "./ops-graph.js";
+import {
+	type UserPreferences,
+	getUserPreferences,
+	updateUserPreferences,
+} from "./provider-manager.js";
 import { type ExecBackendConfig, validateExecBackendUpdate } from "./execution-backend.js";
 import {
 	type RoleSkillMode,
@@ -116,6 +121,24 @@ app.get("/api/providers", (c) => {
 	return c.json({ providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry) });
 });
 
+app.get("/api/preferences", (c) => {
+	return c.json({ preferences: getUserPreferences() });
+});
+
+app.put("/api/preferences", async (c) => {
+	const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+	const raw =
+		body && typeof body.preferences === "object" && body.preferences !== null && !Array.isArray(body.preferences)
+			? (body.preferences as Partial<UserPreferences>)
+			: (body as Partial<UserPreferences>);
+	try {
+		const preferences = updateUserPreferences(raw);
+		return c.json({ preferences });
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+	}
+});
+
 app.get("/api/providers/:id/api-key", async (c) => {
 	const apiKey = await runtime.providerManager.getRawApiKey(
 		c.req.param("id"),
@@ -168,6 +191,36 @@ app.post("/api/providers/fetch-models", async (c) => {
 		...result,
 		providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
 	});
+});
+
+app.post("/api/providers/:id/quick-setup", async (c) => {
+	const id = c.req.param("id");
+	const body = (await c.req.json().catch(() => ({}))) as {
+		displayName?: string;
+		baseUrl?: string;
+		api?: string;
+		apiKey?: string;
+		headers?: Record<string, string>;
+		autoEnableCount?: number;
+	};
+	try {
+		const result = await runtime.providerManager.quickSetupProvider(
+			id,
+			{
+				displayName: body.displayName,
+				baseUrl: body.baseUrl,
+				api: body.api,
+				apiKey: body.apiKey,
+				headers: body.headers,
+				autoEnableCount: body.autoEnableCount,
+			},
+			runtime.authStorage,
+			runtime.modelRegistry,
+		);
+		return c.json(result);
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+	}
 });
 
 app.put("/api/providers/:id", async (c) => {
@@ -1952,6 +2005,14 @@ app.post("/api/workspaces/:id/browser/close", async (c) => {
 
 // ── Sessions ──
 
+app.get("/api/workspaces/:id/sessions/search", (c) => {
+	const ws = getWorkspaceById(c.req.param("id"));
+	if (!ws) return c.json({ error: "Workspace not found" }, 404);
+	const q = c.req.query("q") || "";
+	const results = runtime.searchWorkspaceSessions(ws.id, q);
+	return c.json({ query: q, results });
+});
+
 app.get("/api/workspaces/:id/sessions", (c) => {
 	const ws = getWorkspaceById(c.req.param("id"));
 	if (!ws) return c.json({ error: "Workspace not found" }, 404);
@@ -1991,10 +2052,45 @@ app.post("/api/sessions/:id/fork", async (c) => {
 
 app.patch("/api/sessions/:id", async (c) => {
 	const id = c.req.param("id");
-	const body = (await c.req.json().catch(() => ({}))) as { title?: string; archived?: number };
-	const updated = updateSession(id, body);
+	const body = (await c.req.json().catch(() => ({}))) as {
+		title?: string;
+		archived?: boolean | number;
+	};
+	const patch: { title?: string; archived?: number } = {};
+	if (body.title !== undefined) {
+		if (typeof body.title !== "string") return c.json({ error: "title must be a string" }, 400);
+		const trimmed = body.title.trim();
+		if (!trimmed) return c.json({ error: "title cannot be empty" }, 400);
+		patch.title = trimmed.slice(0, 200);
+	}
+	if (body.archived !== undefined) {
+		patch.archived = body.archived ? 1 : 0;
+	}
+	const updated = updateSession(id, patch);
 	if (!updated) return c.json({ error: "Session not found" }, 404);
 	return c.json({ session: updated });
+});
+
+app.get("/api/sessions/:id/export", (c) => {
+	const id = c.req.param("id");
+	const row = getSessionById(id);
+	if (!row) return c.json({ error: "Session not found" }, 404);
+	const format = (c.req.query("format") || "markdown").toLowerCase();
+	if (format !== "markdown" && format !== "md") {
+		return c.json({ error: "Unsupported export format. Allowed: markdown" }, 400);
+	}
+	try {
+		const content = runtime.exportSessionMarkdown(id);
+		const baseName =
+			String(row.title || "session")
+				.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+				.replace(/\s+/g, " ")
+				.trim()
+				.slice(0, 80) || `session-${row.id}`;
+		return c.json({ filename: `${baseName}.md`, content });
+	} catch (err) {
+		return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+	}
 });
 
 app.delete("/api/sessions/:id", (c) => {

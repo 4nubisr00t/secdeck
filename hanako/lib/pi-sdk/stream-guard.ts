@@ -4,6 +4,58 @@ import { isToolProtocolFragment } from "../tool-protocol-sanitizer.js";
 
 const STREAM_GUARD_FLAG = Symbol.for("hana.piSdk.streamGuardInstalled");
 
+/**
+ * Backoff schedule used by session-runtime when automatically retrying transient
+ * stream failures. At most the first two entries are used for 2 retry attempts.
+ */
+export const STREAM_RETRY_DELAYS_MS = [1500, 4000, 8000] as const;
+
+/**
+ * Idle chunk watchdog default: 120s without ANY stream event. The timer resets on
+ * every chunk/event (including thinking deltas), so long reasoning streams that keep
+ * producing tokens are never killed; only silently stalled sockets trip it.
+ */
+export const STREAM_IDLE_TIMEOUT_MS = 120_000;
+export const STREAM_IDLE_STALL_PREFIX = "idle stream stall";
+
+const PERMANENT_STREAM_ERROR_PATTERNS = [
+  /\babort(?:ed|ing|error)?\b/i,
+  /\bcancel(?:led|ed|ing)?\b/i,
+  /(?:^|[\s(:])(?:http\s*)?(?:400|401|403)(?:$|[\s),:])/i,
+  /invalid[_\s-]?api[_\s-]?key/i,
+  /(?:invalid|expired|missing|no)\s+api[_\s-]?key/i,
+  /authentication|unauthorized|forbidden|permission\s+denied/i,
+  /context\s+(?:length|window)|maximum\s+context|too\s+many\s+tokens/i,
+];
+
+const TRANSIENT_STREAM_ERROR_PATTERNS = [
+  /timeout|timed\s*out|time\s*out|etimedout/i,
+  /econnreset|econnrefused|epipe|enotfound|eai_again|ehostunreach|enetunreach/i,
+  /socket\s+hang\s+up|connection\s+(?:reset|lost|error|refused|closed)|network\s+(?:error|unreachable|timeout)|fetch\s+failed/i,
+  /terminated|premature\s+close|incomplete\s+chunked|chunked\s+encoding|stream\s+(?:closed|ended|interrupted|disconnected|stalled)/i,
+  /idle\s+stream\s+stall|stream\s+stall|no\s+(?:new\s+)?chunks?|ended\s+without/i,
+  /(?:^|[\s(:])(?:http\s*|status\s*)?(?:429|500|502|503|504|529)(?:$|[\s),:])/i,
+  /rate[_\s-]?limit|too\s+many\s+requests|overloaded|service[_\s-]?unavailable|bad\s+gateway|gateway\s+time[_\s-]?out|server[_\s-]?error|internal\s+server\s+error/i,
+  /reset\s+before\s+headers|http2\s+request\s+did\s+not\s+get\s+a\s+response|other\s+side\s+closed|websocket[_\s-]?(?:closed|error)|upstream[_\s-]?connect/i,
+];
+
+/**
+ * Classify whether a stream error message is a transient network/provider hiccup
+ * worth retrying. Permanent failures (400/401/403, invalid key, auth, abort, context
+ * overflow) are explicitly excluded so we never retry non-recoverable requests.
+ */
+export function isTransientStreamError(errMessage: string): boolean {
+  const msg = String(errMessage ?? "").trim();
+  if (!msg) return false;
+  for (const pattern of PERMANENT_STREAM_ERROR_PATTERNS) {
+    if (pattern.test(msg)) return false;
+  }
+  for (const pattern of TRANSIENT_STREAM_ERROR_PATTERNS) {
+    if (pattern.test(msg)) return true;
+  }
+  return false;
+}
+
 export function installAssistantStreamGuard(session) {
   const agent = session?.agent;
   if (!agent || typeof agent.streamFn !== "function" || agent[STREAM_GUARD_FLAG]) return;
@@ -15,25 +67,84 @@ export function installAssistantStreamGuard(session) {
   agent[STREAM_GUARD_FLAG] = true;
 }
 
-export function guardAssistantMessageStream(inner) {
+export function guardAssistantMessageStream(inner, options: { idleTimeoutMs?: number } = {}) {
   const outer: AssistantMessageEventStream = createAssistantMessageEventStream();
   const state = createGuardState();
+  const idleTimeoutMs =
+    typeof options?.idleTimeoutMs === "number" && options.idleTimeoutMs > 0
+      ? options.idleTimeoutMs
+      : STREAM_IDLE_TIMEOUT_MS;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearIdleTimer = () => {
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  const armIdleTimer = () => {
+    clearIdleTimer();
+    if (!idleTimeoutMs || state.finished) return;
+    idleTimer = setTimeout(() => {
+      if (state.finished) return;
+      state.finished = true;
+      clearIdleTimer();
+      try {
+        outer.push({
+          type: "error",
+          reason: "error",
+          error: createErrorMessage(
+            new Error(
+              `${STREAM_IDLE_STALL_PREFIX}: no stream chunks received for ${Math.round(idleTimeoutMs / 1000)}s`,
+            ),
+          ),
+        });
+      } catch {
+        /* ignore listener errors */
+      }
+      try {
+        outer.end();
+      } catch {
+        /* ignore duplicate end */
+      }
+    }, idleTimeoutMs);
+    idleTimer.unref?.();
+  };
+
+  armIdleTimer();
 
   void (async () => {
     try {
       for await (const event of inner) {
+        if (state.finished) break;
+        // Every event (text/thinking delta, tool call chunk, usage update) renews the idle lease.
+        armIdleTimer();
         for (const guarded of guardStreamEvent(event, state)) {
+          if (state.finished) break;
           outer.push(guarded);
         }
       }
     } catch (error) {
-      outer.push({
-        type: "error",
-        reason: "error",
-        error: createErrorMessage(error),
-      });
+      if (!state.finished) {
+        state.finished = true;
+        outer.push({
+          type: "error",
+          reason: "error",
+          error: createErrorMessage(error),
+        });
+      }
+    } finally {
+      clearIdleTimer();
+      if (!state.finished) {
+        state.finished = true;
+      }
+      try {
+        outer.end();
+      } catch {
+        /* ignore duplicate end */
+      }
     }
-    outer.end();
   })();
 
   return outer;
@@ -42,6 +153,7 @@ export function guardAssistantMessageStream(inner) {
 function createGuardState() {
   return {
     invalidToolCalls: new Map(),
+    finished: false,
   };
 }
 
