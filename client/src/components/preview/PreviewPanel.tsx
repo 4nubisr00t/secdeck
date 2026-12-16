@@ -68,51 +68,72 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 	}
 
 	const showTerminal = previewOpen && previewTab === "terminal";
+	const quickFiles = (() => {
+		const metaPrefix = files.some((item) => item.name === ".secdeck" && item.kind === "dir") ? ".secdeck/" : "";
+		return [
+			{ label: "scope.json", path: `${metaPrefix}scope.json` },
+			{ label: "AGENTS.md", path: `${metaPrefix}AGENTS.md` },
+			{ label: "assets.json", path: `${metaPrefix}state/assets.json` },
+			{ label: "findings.md", path: `${metaPrefix}state/findings.md` },
+		];
+	})();
 
 	return (
-		<section className={`preview-panel${previewOpen ? "" : " collapsed"}`} id="previewPanel">
+		<section
+			className={`utility-drawer preview-panel${previewOpen ? " open" : " collapsed"}`}
+			id="previewPanel"
+			data-open={previewOpen ? "true" : "false"}
+			aria-hidden={!previewOpen}
+		>
 			<div className="resize-handle resize-handle-left" onMouseDown={onStartResize} />
 			<div className="preview-panel-inner">
-				<div className="preview-header">
-					<div className="preview-mode-tabs">
+				<header className="utility-drawer-header preview-header">
+					<div className="utility-drawer-tabs preview-mode-tabs" role="tablist" aria-label="实用工具">
 						<button
 							type="button"
-							id="previewTabBrowser"
-							className={`preview-mode-btn${previewTab === "browser" ? " active" : ""}`}
-							onClick={() => openPreview("browser")}
+							id="previewTabEditor"
+							role="tab"
+							aria-selected={previewTab === "editor"}
+							className={`utility-drawer-tab preview-mode-btn${previewTab === "editor" ? " active" : ""}`}
+							onClick={() => openPreview("editor")}
 						>
-							浏览器
+							预览 Preview{isDirty ? " *" : ""}
 						</button>
 						<button
 							type="button"
 							id="previewTabTerminal"
-							className={`preview-mode-btn${previewTab === "terminal" ? " active" : ""}`}
+							role="tab"
+							aria-selected={previewTab === "terminal"}
+							className={`utility-drawer-tab preview-mode-btn${previewTab === "terminal" ? " active" : ""}`}
 							onClick={() => openPreview("terminal")}
 						>
-							终端
+							终端 Terminal
 						</button>
 						<button
 							type="button"
-							id="previewTabEditor"
-							className={`preview-mode-btn${previewTab === "editor" ? " active" : ""}`}
-							onClick={() => openPreview("editor")}
+							id="previewTabBrowser"
+							role="tab"
+							aria-selected={previewTab === "browser"}
+							className={`utility-drawer-tab preview-mode-btn${previewTab === "browser" ? " active" : ""}`}
+							onClick={() => openPreview("browser")}
 						>
-							文件编辑{isDirty ? " *" : ""}
+							浏览器 Browser
 						</button>
 					</div>
 
 					<button
 						type="button"
 						id="btnClosePreview"
-						className="btn-xs"
-						title="关闭预览面板"
+						className="utility-drawer-close"
+						title="关闭实用抽屉"
+						aria-label="关闭实用抽屉"
 						onClick={closePreview}
 					>
-						关闭
+						×
 					</button>
-				</div>
+				</header>
 
-				<div className="preview-body">
+				<div className="utility-drawer-body preview-body">
 					{previewOpen && previewTab === "browser" && (
 						<BrowserPanel
 							workspace={activeWorkspace}
@@ -127,9 +148,19 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 					)}
 
 					{previewOpen && previewTab === "editor" && (
-						<div className="inspector-card" style={{ flex: 1 }}>
+						<div
+							className="inspector-card"
+							style={{
+								flex: 1,
+								minHeight: 0,
+								background: "var(--bg-surface)",
+								border: "1px solid var(--border)",
+							}}
+						>
 							<div className="section-header">
-								<span>{selectedFileReadOnly ? "目标源码只读预览" : "工作区文件编辑器"}</span>
+								<span style={{ color: "var(--text)" }}>
+									{selectedFileReadOnly ? "目标源码只读预览" : "工作区文件编辑器"}
+								</span>
 								<div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
 									{isDirty && <span className="badge warn">未保存</span>}
 									{selectedFileReadOnly && <span className="badge ok">只读源码</span>}
@@ -138,25 +169,16 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 							</div>
 
 							<div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-								{(() => {
-									const metaPrefix = files.some((item) => item.name === ".secdeck" && item.kind === "dir") ? ".secdeck/" : "";
-									return [
-										{ label: "scope.json", path: `${metaPrefix}scope.json` },
-										{ label: "AGENTS.md", path: `${metaPrefix}AGENTS.md` },
-										{ label: "assets.json", path: `${metaPrefix}state/assets.json` },
-										{ label: "findings.md", path: `${metaPrefix}state/findings.md` },
-									].map((f) => (
-										<button
-											key={f.path}
-											type="button"
-											className="btn-xs"
-											style={!selectedFileReadOnly && selectedFilePath === f.path ? { borderColor: "var(--accent)", color: "var(--accent)" } : undefined}
-											onClick={() => handleSelectQuickFile(f.path)}
-										>
-											{f.label}
-										</button>
-									));
-								})()}
+								{quickFiles.map((f) => (
+									<button
+										key={f.path}
+										type="button"
+										className={`btn-xs${!selectedFileReadOnly && selectedFilePath === f.path ? " active" : ""}`}
+										onClick={() => handleSelectQuickFile(f.path)}
+									>
+										{f.label}
+									</button>
+								))}
 							</div>
 
 							<textarea
@@ -169,8 +191,14 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 								spellCheck={false}
 							/>
 
-							<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-								<span className="mono-sm">{selectedFilePath}</span>
+							<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+								<span
+									className="mono-sm truncate"
+									style={{ flex: 1, minWidth: 0, color: "var(--text-muted)" }}
+									title={selectedFilePath}
+								>
+									{selectedFilePath}
+								</span>
 								<button
 									type="button"
 									id="btnSaveWorkspaceFile"

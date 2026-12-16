@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useMemo, useState, type ChangeEvent, type CSSProperties, type FormEvent } from "react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 
@@ -10,6 +10,58 @@ const PANEL_TITLES = {
 	mcp: "MCP 服务（运行时）",
 	kb: "工作区知识库",
 } as const;
+
+const PANEL_TABS = [
+	["toolpacks", "能力包"],
+	["workflows", "工作流/子代理"],
+	["activity", "审计活动"],
+	["skills", "技能包"],
+	["mcp", "MCP"],
+	["kb", "知识库"],
+] as const;
+
+const sectionItemStyle: CSSProperties = {
+	display: "flex",
+	flexDirection: "column",
+	gap: "8px",
+	paddingBottom: "10px",
+	borderBottom: "1px solid var(--border)",
+};
+
+const codePreviewStyle: CSSProperties = {
+	margin: 0,
+	maxHeight: "96px",
+	overflow: "auto",
+	padding: "8px 10px",
+	borderRadius: "var(--radius-sm)",
+	border: "1px solid var(--border)",
+	background: "var(--code-bg)",
+	color: "var(--text-secondary)",
+	fontFamily: "var(--font-mono)",
+	fontSize: "11px",
+	lineHeight: 1.5,
+	whiteSpace: "pre-wrap",
+	wordBreak: "break-word",
+};
+
+const compactDangerStyle: CSSProperties = {
+	height: "24px",
+	padding: "0 8px",
+	fontSize: "11px",
+};
+
+function itemStyle(isLast: boolean): CSSProperties {
+	return isLast
+		? { ...sectionItemStyle, borderBottom: "none", paddingBottom: 0 }
+		: sectionItemStyle;
+}
+
+function runStatusPill(status: string): string {
+	if (status === "completed" || status === "resolved") return "is-ok";
+	if (status === "running") return "is-warn";
+	if (status === "pending") return "";
+	return "is-danger";
+}
 
 export function FloatingPanelHost() {
 	const activePanel = useWorkbenchStore((s) => s.activePanel);
@@ -118,6 +170,7 @@ export function FloatingPanelHost() {
 
 	const enabledSkillsCount = skills.filter((s) => s.enabled !== false).length;
 	const enabledKbCount = kbSources.filter((k) => k.enabled === 1).length;
+	const connectedMcpCount = mcpServers.filter((s) => s.connected).length;
 
 	async function handleImportPath(e: FormEvent) {
 		e.preventDefault();
@@ -193,7 +246,7 @@ export function FloatingPanelHost() {
 			<div className="floating-panel-card" role="region" aria-label={PANEL_TITLES[activePanel]}>
 				<div className="floating-panel-header">
 					<h3 className="floating-panel-title">{PANEL_TITLES[activePanel]}</h3>
-					<div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+					<div className="settings-section-actions">
 						{activePanel === "activity" && activeWsId && (
 							<button
 								type="button"
@@ -254,7 +307,10 @@ export function FloatingPanelHost() {
 						<button
 							type="button"
 							id="btnCloseFloatingPanel"
-							className="btn-xs"
+							className="btn-ghost"
+							style={{ height: "24px", padding: "0 8px", fontSize: "11px" }}
+							title="关闭 (Esc)"
+							aria-label="关闭面板"
 							onClick={closePanel}
 						>
 							关闭
@@ -262,21 +318,14 @@ export function FloatingPanelHost() {
 					</div>
 				</div>
 
-				<div style={{ display: "flex", gap: "4px", padding: "6px 12px", borderBottom: "1px solid var(--border)", flexWrap: "wrap" }}>
-					{(
-						[
-							["toolpacks", "能力包"],
-							["workflows", "工作流/子代理"],
-							["activity", "审计活动"],
-							["skills", "技能包"],
-							["mcp", "MCP"],
-							["kb", "知识库"],
-						] as const
-					).map(([id, label]) => (
+				<div className="utility-drawer-tabs" role="tablist" aria-label="工具面板">
+					{PANEL_TABS.map(([id, label]) => (
 						<button
 							key={id}
 							type="button"
-							className={`btn-xs${activePanel === id ? " active" : ""}`}
+							role="tab"
+							aria-selected={activePanel === id}
+							className={`utility-drawer-tab${activePanel === id ? " active" : ""}`}
 							onClick={() => {
 								if (activePanel !== id) togglePanel(id);
 							}}
@@ -288,432 +337,508 @@ export function FloatingPanelHost() {
 
 				<div className="floating-panel-body">
 					{activePanel === "activity" && (
-						auditLogs.length === 0 ? (
-							<span className="mono-sm">当前工作区暂无工具执行或安全审计记录。</span>
-						) : (
-							auditLogs.slice(0, 80).map((log) => (
-								<div key={log.id} className="inspector-card">
-									<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-										<strong style={{ fontSize: "12px" }}>{log.tool_name}</strong>
-										<span className={`badge ${log.decision === "blocked" || log.decision === "denied" ? "danger" : "ok"}`}>
-											{log.decision === "blocked" ? "已拦截" : log.decision === "denied" ? "已拒绝" : "已放行"}
-										</span>
-									</div>
-									<div className="mono-sm">
-										{new Date(log.created_at).toLocaleTimeString()}
-										{log.duration_ms != null ? ` | ${log.duration_ms}ms` : ""}
-										{log.subagent_run_id ? ` | ${log.subagent_run_id}` : ""}
-									</div>
-									<pre className="box-body" style={{ maxHeight: "90px", margin: 0 }}>{log.args_preview}</pre>
-									{log.reason && <div className="mono-sm">{log.reason}</div>}
+						<div className="settings-section-card">
+							<div className="settings-section-head">
+								<span className="settings-section-title">执行与安全审计</span>
+								<span className="ui-pill is-accent">{auditLogs.length} 条</span>
+							</div>
+							{auditLogs.length === 0 ? (
+								<div className="settings-section-desc">当前工作区暂无工具执行或安全审计记录。</div>
+							) : (
+								<div className="settings-section-body">
+									{auditLogs.slice(0, 80).map((log, idx, list) => (
+										<div key={log.id} style={itemStyle(idx === list.length - 1)}>
+											<div className="settings-section-head">
+												<span className="settings-row-title">{log.tool_name}</span>
+												<span className={`ui-pill ${log.decision === "blocked" || log.decision === "denied" ? "is-danger" : "is-ok"}`}>
+													{log.decision === "blocked" ? "已拦截" : log.decision === "denied" ? "已拒绝" : "已放行"}
+												</span>
+											</div>
+											<div className="mono-sm">
+												{new Date(log.created_at).toLocaleTimeString()}
+												{log.duration_ms != null ? ` | ${log.duration_ms}ms` : ""}
+												{log.subagent_run_id ? ` | ${log.subagent_run_id}` : ""}
+											</div>
+											<pre className="mono-sm" style={codePreviewStyle}>{log.args_preview}</pre>
+											{log.reason && <div className="settings-row-desc">{log.reason}</div>}
+										</div>
+									))}
 								</div>
-							))
-						)
+							)}
+						</div>
 					)}
 
 					{activePanel === "workflows" && (
 						<>
-							<div className="section-header">
-								<span>DAG 工作流运行</span>
-								<span>{workflows.length}</span>
-							</div>
-							{workflows.length === 0 ? (
-								<div className="inspector-card">
-									<span className="mono-sm">暂无工作流记录。智能体通过 run_workflow 发起的 DAG 多步编排会显示在此处。</span>
+							<div className="settings-section-card">
+								<div className="settings-section-head">
+									<span className="settings-section-title">DAG 工作流运行</span>
+									<span className="ui-pill is-accent">{workflows.length}</span>
 								</div>
-							) : (
-								workflows.map((wf) => {
-									let parsedSteps: Array<{
-										id: string;
-										role: string;
-										status: string;
-										dependsOn?: string[];
-										replayed?: boolean;
-										attempts?: number;
-										durationMs?: number;
-										error?: string;
-									}> = [];
-									try {
-										const raw = JSON.parse(wf.steps_json);
-										if (Array.isArray(raw)) parsedSteps = raw;
-									} catch {
-										/* ignore malformed steps_json */
-									}
-									return (
-										<div key={wf.id} className="inspector-card" style={{ gap: "6px" }}>
-											<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-												<strong>{wf.name}</strong>
-												<span className={`badge ${wf.status === "completed" ? "ok" : wf.status === "running" ? "warn" : "danger"}`}>
-													{wf.status}
-												</span>
-											</div>
-											<div className="mono-sm">
-												进度：{wf.current_step} / {parsedSteps.length || "?"} 步
-											</div>
-											{parsedSteps.length > 0 && (
-												<div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-													{parsedSteps.map((st) => (
-														<div
-															key={st.id}
-															className="mono-sm"
-															style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}
-														>
-															<span>
-																<strong>{st.id}</strong> ({st.role})
-																{st.dependsOn && st.dependsOn.length > 0 ? ` <- [${st.dependsOn.join(", ")}]` : ""}
-																{st.replayed ? " [缓存回放]" : ""}
-															</span>
-															<span className={`badge ${st.status === "completed" ? "ok" : st.status === "running" ? "warn" : st.status === "pending" ? "" : "danger"}`}>
-																{st.status}
-																{st.durationMs != null ? ` ${(st.durationMs / 1000).toFixed(1)}s` : ""}
-															</span>
+								{workflows.length === 0 ? (
+									<div className="settings-section-desc">暂无工作流记录。智能体通过 run_workflow 发起的 DAG 多步编排会显示在此处。</div>
+								) : (
+									<div className="settings-section-body">
+										{workflows.map((wf, idx, list) => {
+											let parsedSteps: Array<{
+												id: string;
+												role: string;
+												status: string;
+												dependsOn?: string[];
+												replayed?: boolean;
+												attempts?: number;
+												durationMs?: number;
+												error?: string;
+											}> = [];
+											try {
+												const raw = JSON.parse(wf.steps_json);
+												if (Array.isArray(raw)) parsedSteps = raw;
+											} catch {
+												/* ignore malformed steps_json */
+											}
+											return (
+												<div key={wf.id} style={itemStyle(idx === list.length - 1)}>
+													<div className="settings-section-head">
+														<span className="settings-row-title">{wf.name}</span>
+														<div className="settings-section-actions">
+															<span className={`ui-pill ${runStatusPill(wf.status)}`}>{wf.status}</span>
+															{wf.status === "running" && (
+																<button
+																	type="button"
+																	className="btn-danger"
+																	style={compactDangerStyle}
+																	onClick={async () => {
+																		try {
+																			await api.abortWorkflow(wf.id);
+																			if (activeWsId) {
+																				const r = await api.listWorkflows(activeWsId);
+																				setWorkflows(() => r.runs);
+																			}
+																			showToast(`已中止工作流：${wf.name}`);
+																		} catch (err) {
+																			showToast(`中止失败：${err instanceof Error ? err.message : String(err)}`);
+																		}
+																	}}
+																>
+																	中止工作流
+																</button>
+															)}
+															{(wf.status === "failed" || wf.status === "aborted") && (
+																<button
+																	type="button"
+																	className="btn-xs"
+																	onClick={async () => {
+																		try {
+																			await api.resumeWorkflow(wf.id);
+																			if (activeWsId) {
+																				const r = await api.listWorkflows(activeWsId);
+																				setWorkflows(() => r.runs);
+																			}
+																			showToast(`已从断点续跑：${wf.name}`);
+																		} catch (err) {
+																			showToast(`续跑失败：${err instanceof Error ? err.message : String(err)}`);
+																		}
+																	}}
+																>
+																	断点续跑
+																</button>
+															)}
 														</div>
-													))}
+													</div>
+													<div className="settings-row-desc">
+														进度：{wf.current_step} / {parsedSteps.length || "?"} 步
+													</div>
+													{parsedSteps.length > 0 && (
+														<div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+															{parsedSteps.map((st) => (
+																<div
+																	key={st.id}
+																	className="mono-sm"
+																	style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}
+																>
+																	<span>
+																		<strong>{st.id}</strong> ({st.role})
+																		{st.dependsOn && st.dependsOn.length > 0 ? ` <- [${st.dependsOn.join(", ")}]` : ""}
+																		{st.replayed ? " [缓存回放]" : ""}
+																	</span>
+																	<span className={`ui-pill ${runStatusPill(st.status)}`}>
+																		{st.status}
+																		{st.durationMs != null ? ` ${(st.durationMs / 1000).toFixed(1)}s` : ""}
+																	</span>
+																</div>
+															))}
+														</div>
+													)}
+													{wf.error && (
+														<div className="settings-row-desc" style={{ color: "var(--danger)" }}>{wf.error}</div>
+													)}
 												</div>
-											)}
-											{wf.error && <div className="mono-sm" style={{ color: "var(--danger)" }}>{wf.error}</div>}
-											<div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
-												{wf.status === "running" && (
-													<button
-														type="button"
-														className="btn-danger"
-														onClick={async () => {
-															try {
-																await api.abortWorkflow(wf.id);
-																if (activeWsId) {
-																	const r = await api.listWorkflows(activeWsId);
-																	setWorkflows(() => r.runs);
-																}
-																showToast(`已中止工作流：${wf.name}`);
-															} catch (err) {
-																showToast(`中止失败：${err instanceof Error ? err.message : String(err)}`);
-															}
-														}}
-													>
-														中止工作流
-													</button>
-												)}
-												{(wf.status === "failed" || wf.status === "aborted") && (
-													<button
-														type="button"
-														className="btn-xs"
-														onClick={async () => {
-															try {
-																await api.resumeWorkflow(wf.id);
-																if (activeWsId) {
-																	const r = await api.listWorkflows(activeWsId);
-																	setWorkflows(() => r.runs);
-																}
-																showToast(`已从断点续跑：${wf.name}`);
-															} catch (err) {
-																showToast(`续跑失败：${err instanceof Error ? err.message : String(err)}`);
-															}
-														}}
-													>
-														断点续跑
-													</button>
-												)}
-											</div>
-										</div>
-									);
-								})
-							)}
-
-							<div className="section-header" style={{ marginTop: "6px" }}>
-								<span>子代理与异步任务</span>
-								<span>{subagents.length} / {deferredTasks.length}</span>
+											);
+										})}
+									</div>
+								)}
 							</div>
-							{subagents.length === 0 && deferredTasks.length === 0 ? (
-								<div className="inspector-card">
-									<span className="mono-sm">当前会话暂无正在运行或历史子代理任务。</span>
+
+							<div className="settings-section-card">
+								<div className="settings-section-head">
+									<span className="settings-section-title">子代理与异步任务</span>
+									<span className="ui-pill">{subagents.length} / {deferredTasks.length}</span>
 								</div>
-							) : (
-								<>
-									{subagents.map((run) => (
-										<div key={run.id} className="inspector-card">
-											<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-												<strong>{run.role}</strong>
-												<span className={`badge ${run.status === "completed" ? "ok" : run.status === "running" ? "warn" : "danger"}`}>
-													{run.status}
-												</span>
+								{subagents.length === 0 && deferredTasks.length === 0 ? (
+									<div className="settings-section-desc">当前会话暂无正在运行或历史子代理任务。</div>
+								) : (
+									<div className="settings-section-body">
+										{subagents.map((run) => (
+											<div key={run.id} style={sectionItemStyle}>
+												<div className="settings-section-head">
+													<span className="settings-row-title">{run.role}</span>
+													<div className="settings-section-actions">
+														<span className={`ui-pill ${runStatusPill(run.status)}`}>{run.status}</span>
+														{run.status === "running" && (
+															<button
+																type="button"
+																className="btn-danger"
+																style={compactDangerStyle}
+																onClick={async () => {
+																	try {
+																		await api.abortSubagent(run.id);
+																		if (activeSessionId) {
+																			const r = await api.listSubagents(activeSessionId);
+																			setSubagents(() => r.runs);
+																		}
+																		showToast(`已中止子代理：${run.role}`);
+																	} catch (err) {
+																		showToast(`中止失败：${err instanceof Error ? err.message : String(err)}`);
+																	}
+																}}
+															>
+																中止
+															</button>
+														)}
+													</div>
+												</div>
+												<div className="settings-row-desc">{run.task.slice(0, 140)}</div>
+												{run.error && (
+													<div className="settings-row-desc" style={{ color: "var(--danger)" }}>{run.error}</div>
+												)}
+												{run.summary && (
+													<div className="settings-row-desc">{run.summary.slice(0, 240)}</div>
+												)}
 											</div>
-											<div className="mono-sm">{run.task.slice(0, 140)}</div>
-											{run.error && <div className="mono-sm" style={{ color: "var(--danger)" }}>{run.error}</div>}
-											{run.summary && <div className="mono-sm" style={{ color: "var(--text)" }}>{run.summary.slice(0, 240)}</div>}
-											{run.status === "running" && (
-												<div style={{ display: "flex", justifyContent: "flex-end" }}>
-													<button
-														type="button"
-														className="btn-danger"
-														onClick={async () => {
-															try {
-																await api.abortSubagent(run.id);
-																if (activeSessionId) {
-																	const r = await api.listSubagents(activeSessionId);
-																	setSubagents(() => r.runs);
-																}
-																showToast(`已中止子代理：${run.role}`);
-															} catch (err) {
-																showToast(`中止失败：${err instanceof Error ? err.message : String(err)}`);
-															}
-														}}
+										))}
+										{deferredTasks.length > 0 && (
+											<div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+												<div className="settings-row-desc" style={{ fontWeight: 600 }}>
+													后台回调队列 ({deferredTasks.length})
+												</div>
+												{deferredTasks.slice(0, 12).map((dt) => (
+													<div
+														key={dt.id}
+														className="mono-sm"
+														style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}
 													>
-														中止
-													</button>
-												</div>
-											)}
-										</div>
-									))}
-									{deferredTasks.length > 0 && (
-										<div className="inspector-card" style={{ gap: "4px" }}>
-											<div className="mono-sm" style={{ fontWeight: 600 }}>后台回调队列 ({deferredTasks.length})</div>
-											{deferredTasks.slice(0, 12).map((dt) => (
-												<div key={dt.id} className="mono-sm" style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}>
-													<span>[{dt.kind}] {dt.label}</span>
-													<span className={`badge ${dt.status === "resolved" ? "ok" : dt.status === "running" ? "warn" : "danger"}`}>
-														{dt.status}{dt.delivered ? " · 已唤醒" : ""}
-													</span>
-												</div>
-											))}
-										</div>
-									)}
-								</>
-							)}
+														<span>[{dt.kind}] {dt.label}</span>
+														<span className={`ui-pill ${runStatusPill(dt.status)}`}>
+															{dt.status}{dt.delivered ? " · 已唤醒" : ""}
+														</span>
+													</div>
+												))}
+											</div>
+										)}
+									</div>
+								)}
+							</div>
 						</>
 					)}
 
 					{activePanel === "toolpacks" && (
 						<>
-							<div className="section-header">
-								<span>模块化能力包注册表（按工作区持久化）</span>
-								<span className="badge ok">
-									已启用 {toolpacks.filter((t) => t.enabled).length} / {toolpacks.length}
-								</span>
+							<div className="settings-section-card">
+								<div className="settings-section-head">
+									<span className="settings-section-title">模块化能力包</span>
+									<span className="ui-pill is-ok">
+										已启用 {toolpacks.filter((t) => t.enabled).length} / {toolpacks.length}
+									</span>
+								</div>
+								<div className="settings-section-desc">
+									按工作区持久化的能力包注册表，可配置探测状态与运行时参数。
+								</div>
 							</div>
-							{toolpacks.map((pack) => {
-								const draft = packDrafts[pack.id] || pack.config || {};
-								const busy = packBusyId === pack.id;
-								const updateDraft = (key: string, value: unknown) => {
-									setPackDrafts((prev) => ({
-										...prev,
-										[pack.id]: { ...(prev[pack.id] || pack.config || {}), [key]: value },
-									}));
-								};
 
-								return (
-									<div key={pack.id} id={`toolpackCard-${pack.id}`} className="inspector-card" style={{ gap: "8px" }}>
-										<div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "8px" }}>
-											<div style={{ minWidth: 0 }}>
-												<div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
-													<strong style={{ fontSize: "13px" }}>{pack.name}</strong>
-													<span className="badge">{pack.id}</span>
-													<span className={`badge ${pack.ready ? "ok" : "warn"}`}>{pack.statusText}</span>
+							<div className="pack-grid">
+								{toolpacks.map((pack) => {
+									const draft = packDrafts[pack.id] || pack.config || {};
+									const busy = packBusyId === pack.id;
+									const updateDraft = (key: string, value: unknown) => {
+										setPackDrafts((prev) => ({
+											...prev,
+											[pack.id]: { ...(prev[pack.id] || pack.config || {}), [key]: value },
+										}));
+									};
+
+									return (
+										<div key={pack.id} id={`toolpackCard-${pack.id}`} className="settings-section-card">
+											<div className="settings-section-head" style={{ alignItems: "flex-start" }}>
+												<div className="settings-section-title" style={{ flexWrap: "wrap", gap: "6px" }}>
+													<span>{pack.name}</span>
+													<span className="ui-pill">{pack.id}</span>
+													<span className={`ui-pill ${pack.ready ? "is-ok" : "is-warn"}`}>{pack.statusText}</span>
 												</div>
-												<div className="mono-sm" style={{ marginTop: "3px" }}>{pack.description}</div>
-											</div>
-											<button
-												type="button"
-												id={`btnToggleToolpack-${pack.id}`}
-												className={`btn-xs toggle-pill${pack.enabled ? " on" : ""}`}
-												disabled={busy || !activeWsId}
-												onClick={async () => {
-													if (!activeWsId) return;
-													setPackBusyId(pack.id);
-													try {
-														const res = await api.updateToolpack(activeWsId, pack.id, {
-															enabled: !pack.enabled,
-														});
-														setToolpacks(res.toolpacks);
-														showToast(`${pack.name}：${res.toolpack.enabled ? "已启用" : "已停用"}`);
-													} catch (err) {
-														showToast(`切换失败：${err instanceof Error ? err.message : String(err)}`);
-													} finally {
-														setPackBusyId(null);
-													}
-												}}
-											>
-												{pack.enabled ? "开启" : "关闭"}
-											</button>
-										</div>
-
-										<div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-											{pack.probes.map((probe) => (
-												<span
-													key={probe.label}
-													className={`badge ${probe.available ? "ok" : ""}`}
-													title={probe.detail}
+												<button
+													type="button"
+													id={`btnToggleToolpack-${pack.id}`}
+													className={`btn-xs toggle-pill${pack.enabled ? " on" : ""}`}
+													disabled={busy || !activeWsId}
+													onClick={async () => {
+														if (!activeWsId) return;
+														setPackBusyId(pack.id);
+														try {
+															const res = await api.updateToolpack(activeWsId, pack.id, {
+																enabled: !pack.enabled,
+															});
+															setToolpacks(res.toolpacks);
+															showToast(`${pack.name}：${res.toolpack.enabled ? "已启用" : "已停用"}`);
+														} catch (err) {
+															showToast(`切换失败：${err instanceof Error ? err.message : String(err)}`);
+														} finally {
+															setPackBusyId(null);
+														}
+													}}
 												>
-													{probe.label}：{probe.detail}
-												</span>
-											))}
-										</div>
-
-										{pack.tools.length > 0 && (
-											<div style={{ display: "flex", gap: "4px", flexWrap: "wrap", alignItems: "center" }}>
-												<span className="mono-sm">提供工具：</span>
-												{pack.tools.map((t) => (
-													<code key={t} className="badge">{t}</code>
-												))}
+													{pack.enabled ? "开启" : "关闭"}
+												</button>
 											</div>
-										)}
 
-										{pack.id === "wmpf-pack" && (
-											<div style={{ display: "flex", flexDirection: "column", gap: "6px", paddingTop: "4px", borderTop: "1px solid var(--border)" }}>
+											{pack.description && <div className="settings-section-desc">{pack.description}</div>}
+
+											{pack.probes.length > 0 && (
 												<div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+													{pack.probes.map((probe) => (
+														<span
+															key={probe.label}
+															className={`ui-pill ${probe.available ? "is-ok" : ""}`}
+															title={probe.detail}
+														>
+															{probe.label}：{probe.detail}
+														</span>
+													))}
+												</div>
+											)}
+
+											{pack.tools.length > 0 && (
+												<div style={{ display: "flex", gap: "4px", flexWrap: "wrap", alignItems: "center" }}>
+													<span className="settings-section-desc">提供工具</span>
+													{pack.tools.map((t) => (
+														<code key={t} className="ui-pill">{t}</code>
+													))}
+												</div>
+											)}
+
+											{pack.id === "wmpf-pack" && (
+												<div
+													style={{
+														display: "flex",
+														flexDirection: "column",
+														gap: "6px",
+														paddingTop: "8px",
+														borderTop: "1px solid var(--border)",
+													}}
+												>
+													<div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+														<input
+															id="toolpackInput-wmpf-endpoint"
+															className="input-control"
+															style={{ flex: 2, minWidth: "180px" }}
+															value={String(draft.endpoint || "")}
+															onChange={(e) => updateDraft("endpoint", e.target.value)}
+															placeholder="WMPF HTTP MCP 地址（如 http://127.0.0.1:18767/mcp）"
+														/>
+														<input
+															id="toolpackInput-wmpf-token"
+															className="input-control"
+															style={{ flex: 1, minWidth: "110px" }}
+															value={String(draft.authToken || "")}
+															onChange={(e) => updateDraft("authToken", e.target.value)}
+															placeholder="Bearer Token（可选）"
+														/>
+													</div>
+												</div>
+											)}
+
+											{pack.id === "mobile-re-pack" && (
+												<div
+													style={{
+														display: "flex",
+														gap: "6px",
+														flexWrap: "wrap",
+														paddingTop: "8px",
+														borderTop: "1px solid var(--border)",
+													}}
+												>
 													<input
-														id="toolpackInput-wmpf-endpoint"
+														id="toolpackInput-mobile-ida"
 														className="input-control"
-														style={{ flex: 2, minWidth: "180px" }}
-														value={String(draft.endpoint || "")}
-														onChange={(e) => updateDraft("endpoint", e.target.value)}
-														placeholder="WMPF HTTP MCP 地址（如 http://127.0.0.1:18767/mcp）"
+														style={{ flex: 2, minWidth: "200px" }}
+														value={String(draft.idaMcpPath || "")}
+														onChange={(e) => updateDraft("idaMcpPath", e.target.value)}
+														placeholder="IDA Pro MCP dist/index.js 路径"
 													/>
 													<input
-														id="toolpackInput-wmpf-token"
+														id="toolpackInput-mobile-adb"
 														className="input-control"
 														style={{ flex: 1, minWidth: "110px" }}
-														value={String(draft.authToken || "")}
-														onChange={(e) => updateDraft("authToken", e.target.value)}
-														placeholder="Bearer Token（可选）"
+														value={String(draft.adbHost || "")}
+														onChange={(e) => updateDraft("adbHost", e.target.value)}
+														placeholder="ADB 地址（如 127.0.0.1:5555）"
 													/>
 												</div>
-											</div>
-										)}
+											)}
 
-										{pack.id === "mobile-re-pack" && (
-											<div style={{ display: "flex", gap: "6px", flexWrap: "wrap", paddingTop: "4px", borderTop: "1px solid var(--border)" }}>
-												<input
-													id="toolpackInput-mobile-ida"
-													className="input-control"
-													style={{ flex: 2, minWidth: "200px" }}
-													value={String(draft.idaMcpPath || "")}
-													onChange={(e) => updateDraft("idaMcpPath", e.target.value)}
-													placeholder="IDA Pro MCP dist/index.js 路径"
-												/>
-												<input
-													id="toolpackInput-mobile-adb"
-													className="input-control"
-													style={{ flex: 1, minWidth: "110px" }}
-													value={String(draft.adbHost || "")}
-													onChange={(e) => updateDraft("adbHost", e.target.value)}
-													placeholder="ADB 地址（如 127.0.0.1:5555）"
-												/>
-											</div>
-										)}
-
-										{pack.id === "http-pack" && (
-											<div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center", paddingTop: "4px", borderTop: "1px solid var(--border)" }}>
-												<input
-													id="toolpackInput-http-proxy"
-													className="input-control"
-													style={{ flex: 1, minWidth: "170px" }}
-													value={String(draft.proxyUrl || "")}
-													onChange={(e) => updateDraft("proxyUrl", e.target.value)}
-													placeholder="上游代理地址（如 http://127.0.0.1:8080）"
-												/>
-												<label className="mono-sm" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+											{pack.id === "http-pack" && (
+												<div
+													style={{
+														display: "flex",
+														gap: "8px",
+														flexWrap: "wrap",
+														alignItems: "center",
+														paddingTop: "8px",
+														borderTop: "1px solid var(--border)",
+													}}
+												>
 													<input
-														type="checkbox"
-														checked={Boolean(draft.useProxy)}
-														onChange={(e) => updateDraft("useProxy", e.target.checked)}
+														id="toolpackInput-http-proxy"
+														className="input-control"
+														style={{ flex: 1, minWidth: "170px" }}
+														value={String(draft.proxyUrl || "")}
+														onChange={(e) => updateDraft("proxyUrl", e.target.value)}
+														placeholder="上游代理地址（如 http://127.0.0.1:8080）"
 													/>
-													走代理
-												</label>
-												<label className="mono-sm" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
-													<input
-														type="checkbox"
-														checked={Boolean(draft.insecureTls)}
-														onChange={(e) => updateDraft("insecureTls", e.target.checked)}
-													/>
-													忽略证书校验
-												</label>
-											</div>
-										)}
+													<label className="mono-sm" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+														<input
+															type="checkbox"
+															checked={Boolean(draft.useProxy)}
+															onChange={(e) => updateDraft("useProxy", e.target.checked)}
+														/>
+														走代理
+													</label>
+													<label className="mono-sm" style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+														<input
+															type="checkbox"
+															checked={Boolean(draft.insecureTls)}
+															onChange={(e) => updateDraft("insecureTls", e.target.checked)}
+														/>
+														忽略证书校验
+													</label>
+												</div>
+											)}
 
-										{(pack.id !== "codec-pack" || pack.mcpBindSuggestion) && (
-											<div style={{ display: "flex", justifyContent: "flex-end", gap: "6px", flexWrap: "wrap" }}>
-												{pack.id !== "codec-pack" && (
-													<button
-														type="button"
-														id={`btnSaveToolpackConfig-${pack.id}`}
-														className="btn-xs"
-														disabled={busy || !activeWsId}
-														onClick={async () => {
-															if (!activeWsId) return;
-															setPackBusyId(pack.id);
-															try {
-																const res = await api.updateToolpack(activeWsId, pack.id, { config: draft });
-																setToolpacks(res.toolpacks);
-																showToast(`${pack.name} 配置已保存`);
-															} catch (err) {
-																showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
-															} finally {
-																setPackBusyId(null);
-															}
-														}}
-													>
-														保存配置
-													</button>
-												)}
-												{pack.mcpBindSuggestion && (
-													<button
-														type="button"
-														id={`btnBindToolpackMcp-${pack.id}`}
-														className="btn-secondary"
-														style={{ padding: "4px 10px", fontSize: "11.5px" }}
-														disabled={busy || !activeWsId || pack.mcpBindSuggestion.alreadyBound}
-														onClick={async () => {
-															if (!activeWsId || !pack.mcpBindSuggestion) return;
-															setPackBusyId(pack.id);
-															try {
-																const s = pack.mcpBindSuggestion;
-																await api.addMcpServer(activeWsId, {
-																	name: s.name,
-																	transport: s.transport,
-																	url: s.url,
-																	command: s.command,
-																	args: s.args,
-																	headers: s.headers,
-																});
-																const [mcpRes] = await Promise.all([
-																	api.listMcpServers(activeWsId),
-																	refreshToolpacks(),
-																]);
-																setMcpServers(() => mcpRes.servers);
-																showToast(`已将 ${s.name} 接入工作区 MCP`);
-															} catch (err) {
-																showToast(`接入 MCP 失败：${err instanceof Error ? err.message : String(err)}`);
-															} finally {
-																setPackBusyId(null);
-															}
-														}}
-													>
-														{pack.mcpBindSuggestion.alreadyBound
-															? "已接入 MCP"
-															: pack.mcpBindSuggestion.transport === "http"
-																? "+ 接入为 HTTP MCP"
-																: "+ 接入 IDA MCP"}
-													</button>
-												)}
-											</div>
-										)}
-									</div>
-								);
-							})}
+											{(pack.id !== "codec-pack" || pack.mcpBindSuggestion) && (
+												<div
+													className="settings-section-actions"
+													style={{
+														justifyContent: "flex-end",
+														flexWrap: "wrap",
+														paddingTop: "8px",
+														borderTop: "1px solid var(--border)",
+													}}
+												>
+													{pack.id !== "codec-pack" && (
+														<button
+															type="button"
+															id={`btnSaveToolpackConfig-${pack.id}`}
+															className="btn-xs"
+															disabled={busy || !activeWsId}
+															onClick={async () => {
+																if (!activeWsId) return;
+																setPackBusyId(pack.id);
+																try {
+																	const res = await api.updateToolpack(activeWsId, pack.id, { config: draft });
+																	setToolpacks(res.toolpacks);
+																	showToast(`${pack.name} 配置已保存`);
+																} catch (err) {
+																	showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+																} finally {
+																	setPackBusyId(null);
+																}
+															}}
+														>
+															保存配置
+														</button>
+													)}
+													{pack.mcpBindSuggestion && (
+														<button
+															type="button"
+															id={`btnBindToolpackMcp-${pack.id}`}
+															className="btn-xs"
+															disabled={busy || !activeWsId || pack.mcpBindSuggestion.alreadyBound}
+															onClick={async () => {
+																if (!activeWsId || !pack.mcpBindSuggestion) return;
+																setPackBusyId(pack.id);
+																try {
+																	const s = pack.mcpBindSuggestion;
+																	await api.addMcpServer(activeWsId, {
+																		name: s.name,
+																		transport: s.transport,
+																		url: s.url,
+																		command: s.command,
+																		args: s.args,
+																		headers: s.headers,
+																	});
+																	const [mcpRes] = await Promise.all([
+																		api.listMcpServers(activeWsId),
+																		refreshToolpacks(),
+																	]);
+																	setMcpServers(() => mcpRes.servers);
+																	showToast(`已将 ${s.name} 接入工作区 MCP`);
+																} catch (err) {
+																	showToast(`接入 MCP 失败：${err instanceof Error ? err.message : String(err)}`);
+																} finally {
+																	setPackBusyId(null);
+																}
+															}}
+														>
+															{pack.mcpBindSuggestion.alreadyBound
+																? "已接入 MCP"
+																: pack.mcpBindSuggestion.transport === "http"
+																	? "+ 接入为 HTTP MCP"
+																	: "+ 接入 IDA MCP"}
+														</button>
+													)}
+												</div>
+											)}
+										</div>
+									);
+								})}
+							</div>
 						</>
 					)}
 
 					{activePanel === "skills" && (
 						<>
-							<div className="section-header">
-								<span>可开关技能扩展包</span>
-								<span className="badge ok">已启用 {enabledSkillsCount} / {skills.length}</span>
+							<div className="settings-section-card">
+								<div className="settings-section-head">
+									<span className="settings-section-title">技能扩展包</span>
+									<span className="ui-pill is-ok">已启用 {enabledSkillsCount} / {skills.length}</span>
+								</div>
+								<div className="settings-section-desc">按分组包启停技能，可按名称、说明或来源检索。</div>
+								<input
+									id="floatingSkillsSearch"
+									className="input-control settings-search-input"
+									value={skillQuery}
+									onChange={(e) => setSkillQuery(e.target.value)}
+									placeholder="搜索技能名称、说明或分组包..."
+								/>
 							</div>
 
 							{importOpen && (
-								<form className="inspector-card" id="skillImportDrawer" onSubmit={handleImportPath}>
-									<div className="section-header">
-										<span>导入技能目录或扩展压缩包</span>
+								<form
+									className="settings-section-card"
+									id="skillImportDrawer"
+									onSubmit={handleImportPath}
+									style={{ gap: "10px" }}
+								>
+									<div className="settings-section-head">
+										<span className="settings-section-title">导入技能目录或扩展压缩包</span>
 									</div>
 									<input
 										id="skillImportPathInput"
@@ -726,6 +851,7 @@ export function FloatingPanelHost() {
 										<input
 											id="skillImportBundleInput"
 											className="input-control"
+											style={{ flex: 1 }}
 											value={importBundle}
 											onChange={(e) => setImportBundle(e.target.value)}
 											placeholder="分组名称"
@@ -733,7 +859,7 @@ export function FloatingPanelHost() {
 										<select
 											id="skillImportModeSelect"
 											className="select-control"
-											style={{ width: "130px" }}
+											style={{ width: "130px", flexShrink: 0 }}
 											value={importMode}
 											onChange={(e) => setImportMode(e.target.value as "reference" | "copy")}
 										>
@@ -756,6 +882,7 @@ export function FloatingPanelHost() {
 											type="submit"
 											id="btnSubmitSkillImport"
 											className="btn-primary"
+											style={{ height: "28px", padding: "0 10px", fontSize: "11.5px" }}
 											disabled={importBusy || !importPath.trim()}
 										>
 											{importBusy ? "导入中..." : "导入文件夹"}
@@ -764,13 +891,11 @@ export function FloatingPanelHost() {
 								</form>
 							)}
 
-							<input
-								id="floatingSkillsSearch"
-								className="input-control"
-								value={skillQuery}
-								onChange={(e) => setSkillQuery(e.target.value)}
-								placeholder="搜索技能名称、说明或分组包..."
-							/>
+							{skillBundles.length === 0 && (
+								<div className="settings-section-card">
+									<div className="settings-section-desc">暂无可开关技能扩展包。</div>
+								</div>
+							)}
 
 							{skillBundles.map((bundle) => {
 								const items = skillsByBundle.get(bundle.id) || [];
@@ -782,8 +907,8 @@ export function FloatingPanelHost() {
 								);
 
 								return (
-									<div key={bundle.id} className="bundle-card">
-										<div className="bundle-header">
+									<div key={bundle.id} className="settings-section-card">
+										<div className="settings-section-head">
 											<button
 												type="button"
 												className="bundle-expand-btn"
@@ -794,13 +919,13 @@ export function FloatingPanelHost() {
 													}))
 												}
 											>
-												<span className="bundle-chevron">{isExpanded ? "v" : ">"}</span>
-												<span className="bundle-title">{bundle.name}</span>
-												<span className={`badge ${bundle.enabledCount > 0 ? "ok" : ""}`}>
+												<span className="bundle-chevron">{isExpanded ? "▾" : "▸"}</span>
+												<span className="settings-section-title">{bundle.name}</span>
+												<span className={`ui-pill ${bundle.enabledCount > 0 ? "is-ok" : ""}`}>
 													{bundle.enabledCount}/{bundle.totalCount}
 												</span>
 											</button>
-											<div style={{ display: "flex", gap: "4px", alignItems: "center" }}>
+											<div className="settings-section-actions">
 												<button
 													type="button"
 													id={`btnBundleToggle-${bundle.id}`}
@@ -817,7 +942,8 @@ export function FloatingPanelHost() {
 												{removableSource && (
 													<button
 														type="button"
-														className="btn-xs"
+														className="btn-ghost"
+														style={{ height: "24px", padding: "0 8px", fontSize: "11px" }}
 														title="移除此导入来源"
 														onClick={async () => {
 															await api.deleteSkillSource(removableSource.id);
@@ -832,40 +958,47 @@ export function FloatingPanelHost() {
 										</div>
 
 										{isExpanded && (
-											<div className="bundle-skills-list">
-												{items.slice(0, 120).map((skill) => {
-													const isEnabled = skill.enabled !== false;
-													return (
-														<label key={skill.filePath} className="bundle-skill-row">
-															<input
-																type="checkbox"
-																data-skill-toggle={skill.name}
-																checked={isEnabled}
-																onChange={async (e) => {
-																	if (!activeWsId) return;
-																	const res = await api.toggleSkill(
-																		activeWsId,
-																		skill.name,
-																		e.target.checked,
-																	);
-																	setSkillBundlePayload(res);
-																}}
-															/>
-															<div className="bundle-skill-meta">
-																<div style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}>
-																	<strong style={{ fontSize: "12px" }}>{skill.name}</strong>
-																	<span className="mono-sm">{skill.source}</span>
-																</div>
-																{skill.description && (
-																	<div className="mono-sm" style={{ color: "var(--text-light)" }}>
-																		{skill.description.slice(0, 140)}
+											items.length === 0 ? (
+												<div className="settings-section-desc">当前分组包暂无匹配技能。</div>
+											) : (
+												<div
+													className="settings-section-body"
+													style={{ maxHeight: "280px", overflowY: "auto" }}
+												>
+													{items.slice(0, 120).map((skill) => {
+														const isEnabled = skill.enabled !== false;
+														return (
+															<label key={skill.filePath} className="bundle-skill-row">
+																<input
+																	type="checkbox"
+																	data-skill-toggle={skill.name}
+																	checked={isEnabled}
+																	onChange={async (e) => {
+																		if (!activeWsId) return;
+																		const res = await api.toggleSkill(
+																			activeWsId,
+																			skill.name,
+																			e.target.checked,
+																		);
+																		setSkillBundlePayload(res);
+																	}}
+																/>
+																<div className="bundle-skill-meta">
+																	<div style={{ display: "flex", justifyContent: "space-between", gap: "6px" }}>
+																		<strong style={{ fontSize: "12px", color: "var(--text)" }}>{skill.name}</strong>
+																		<span className="mono-sm">{skill.source}</span>
 																	</div>
-																)}
-															</div>
-														</label>
-													);
-												})}
-											</div>
+																	{skill.description && (
+																		<div className="mono-sm" style={{ color: "var(--text-muted)" }}>
+																			{skill.description.slice(0, 140)}
+																		</div>
+																	)}
+																</div>
+															</label>
+														);
+													})}
+												</div>
+											)
 										)}
 									</div>
 								);
@@ -874,173 +1007,221 @@ export function FloatingPanelHost() {
 					)}
 
 					{activePanel === "mcp" && (
-						mcpServers.length === 0 ? (
-							<div className="inspector-card">
-								<span className="mono-sm">
-									当前工作区暂未配置 MCP 服务，点击右上角“在设置中配置”可新增服务或批量粘贴 JSON。
+						<div className="settings-section-card">
+							<div className="settings-section-head">
+								<span className="settings-section-title">MCP 服务</span>
+								<span className={`ui-pill ${connectedMcpCount > 0 ? "is-ok" : ""}`}>
+									{connectedMcpCount} / {mcpServers.length} 已连接
 								</span>
 							</div>
-						) : (
-							mcpServers.map((st) => (
-								<div key={st.server.id} className="inspector-card">
-									<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-										<strong>{st.server.name} ({st.server.transport})</strong>
-										<span className={`badge ${st.connected ? "ok" : st.server.enabled ? "danger" : ""}`}>
-											{st.connected ? `${st.tools.length} 个工具` : st.server.enabled ? "连接异常" : "已停用"}
-										</span>
-									</div>
-									<div className="mono-sm">
-										{st.server.transport === "stdio" ? `${st.server.command} ${st.server.args_json}` : st.server.url}
-									</div>
-									{st.error && <div className="mono-sm" style={{ color: "var(--danger)" }}>{st.error}</div>}
-									{st.tools.length > 0 && (() => {
+							{mcpServers.length === 0 ? (
+								<div className="settings-section-desc">
+									当前工作区暂未配置 MCP 服务，点击右上角“在设置中配置”可新增服务或批量粘贴 JSON。
+								</div>
+							) : (
+								<div className="settings-section-body">
+									{mcpServers.map((st, idx, list) => {
 										const disabledSet = new Set(st.disabledTools || []);
 										const enabledCount = st.tools.filter((t) => !disabledSet.has(t.name)).length;
 										return (
-											<div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
-												<div className="mono-sm">已启用工具：{enabledCount} / {st.tools.length}（点击单项切换上下文注入）</div>
-												<div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
-													{st.tools.map((tool) => {
-														const isOn = !disabledSet.has(tool.name);
-														return (
-															<button
-																key={tool.name}
-																type="button"
-																id={`btnMcpTool-${st.server.id}-${tool.name}`}
-																className={`btn-xs toggle-pill${isOn ? " on" : ""}`}
-																onClick={async () => {
-																	const nextDisabled = isOn
-																		? [...disabledSet, tool.name]
-																		: [...disabledSet].filter((x) => x !== tool.name);
-																	const res = await api.setMcpDisabledTools(st.server.id, nextDisabled);
-																	setMcpServers((prev) =>
-																		prev.map((s) => (s.server.id === st.server.id ? res.server : s)),
-																	);
-																}}
-															>
-																{tool.name}
-															</button>
-														);
-													})}
+											<div key={st.server.id} style={itemStyle(idx === list.length - 1)}>
+												<div className="settings-section-head">
+													<span className="settings-row-title">
+														{st.server.name} <span className="mono-sm">({st.server.transport})</span>
+													</span>
+													<span className={`ui-pill ${st.connected ? "is-ok" : st.server.enabled ? "is-danger" : ""}`}>
+														{st.connected ? `${st.tools.length} 个工具` : st.server.enabled ? "连接异常" : "已停用"}
+													</span>
+												</div>
+												<div className="mono-sm">
+													{st.server.transport === "stdio" ? `${st.server.command} ${st.server.args_json}` : st.server.url}
+												</div>
+												{st.error && <div className="mono-sm" style={{ color: "var(--danger)" }}>{st.error}</div>}
+												{st.tools.length > 0 && (
+													<div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+														<div className="settings-section-desc">
+															已启用工具：{enabledCount} / {st.tools.length}（点击单项切换上下文注入）
+														</div>
+														<div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
+															{st.tools.map((tool) => {
+																const isOn = !disabledSet.has(tool.name);
+																return (
+																	<button
+																		key={tool.name}
+																		type="button"
+																		id={`btnMcpTool-${st.server.id}-${tool.name}`}
+																		className={`btn-xs toggle-pill${isOn ? " on" : ""}`}
+																		onClick={async () => {
+																			const nextDisabled = isOn
+																				? [...disabledSet, tool.name]
+																				: [...disabledSet].filter((x) => x !== tool.name);
+																			const res = await api.setMcpDisabledTools(st.server.id, nextDisabled);
+																			setMcpServers((prev) =>
+																				prev.map((s) => (s.server.id === st.server.id ? res.server : s)),
+																			);
+																		}}
+																	>
+																		{tool.name}
+																	</button>
+																);
+															})}
+														</div>
+													</div>
+												)}
+												<div className="settings-section-actions" style={{ justifyContent: "flex-end" }}>
+													<button
+														type="button"
+														id={`btnToggleMcp-${st.server.id}`}
+														className={`btn-xs toggle-pill${st.server.enabled ? " on" : ""}`}
+														onClick={async () => {
+															const res = await api.toggleMcpServer(st.server.id, !st.server.enabled);
+															setMcpServers((prev) => prev.map((s) => (s.server.id === st.server.id ? res.server : s)));
+															showToast(`MCP ${st.server.name}：${res.server.server.enabled ? "已开启" : "已关闭"}`);
+														}}
+													>
+														{st.server.enabled ? "开启" : "关闭"}
+													</button>
+													<button
+														type="button"
+														className="btn-xs"
+														onClick={async () => {
+															const res = await api.reconnectMcpServer(st.server.id);
+															setMcpServers((prev) => prev.map((s) => (s.server.id === st.server.id ? res.server : s)));
+															showToast(`MCP ${st.server.name}：${res.server.connected ? "重连成功" : "连接失败"}`);
+														}}
+													>
+														重连
+													</button>
 												</div>
 											</div>
 										);
-									})()}
-									<div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
-										<button
-											type="button"
-											id={`btnToggleMcp-${st.server.id}`}
-											className={`btn-xs toggle-pill${st.server.enabled ? " on" : ""}`}
-											onClick={async () => {
-												const res = await api.toggleMcpServer(st.server.id, !st.server.enabled);
-												setMcpServers((prev) => prev.map((s) => (s.server.id === st.server.id ? res.server : s)));
-												showToast(`MCP ${st.server.name}：${res.server.server.enabled ? "已开启" : "已关闭"}`);
-											}}
-										>
-											{st.server.enabled ? "开启" : "关闭"}
-										</button>
-										<button
-											type="button"
-											className="btn-xs"
-											onClick={async () => {
-												const res = await api.reconnectMcpServer(st.server.id);
-												setMcpServers((prev) => prev.map((s) => (s.server.id === st.server.id ? res.server : s)));
-												showToast(`MCP ${st.server.name}：${res.server.connected ? "重连成功" : "连接失败"}`);
-											}}
-										>
-											重连
-										</button>
-									</div>
+									})}
 								</div>
-							))
-						)
+							)}
+						</div>
 					)}
 
 					{activePanel === "kb" && (
 						<>
-							<div className="section-header">
-								<span>已挂载知识库来源</span>
-								<span className="badge ok">已激活 {enabledKbCount} / {kbSources.length}</span>
-							</div>
-
-							{kbSources.length === 0 ? (
-								<div className="inspector-card">
-									<span className="mono-sm">暂无知识库挂载，请在 系统设置 -&gt; 知识库 中添加目录或使用预设。</span>
+							<div className="settings-section-card">
+								<div className="settings-section-head">
+									<span className="settings-section-title">已挂载知识库</span>
+									<span className="ui-pill is-ok">已激活 {enabledKbCount} / {kbSources.length}</span>
 								</div>
-							) : (
-								kbSources.map((kb) => (
-									<div key={kb.id} className="inspector-card" style={{ gap: "4px" }}>
-										<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
-											<div style={{ minWidth: 0 }}>
-												<strong style={{ fontSize: "12.5px" }}>{kb.name}</strong>
-												<div className="mono-sm" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-													{kb.root_path}（{kb.file_count} 篇文档）
-												</div>
-											</div>
-											<button
-												type="button"
-												id={`btnToggleKb-${kb.id}`}
-												className={`btn-xs toggle-pill${kb.enabled === 1 ? " on" : ""}`}
-												onClick={async () => {
-													const res = await api.toggleKbSource(kb.id, kb.enabled !== 1);
-													setKbSources((prev) =>
-														prev.map((item) => (item.id === kb.id ? res.source : item)),
-													);
-													showToast(`知识库 ${kb.name}：${res.source.enabled === 1 ? "已启用" : "已停用"}`);
+								{kbSources.length === 0 ? (
+									<div className="settings-section-desc">
+										暂无知识库挂载，请在 系统设置 -&gt; 知识库 中添加目录或使用预设。
+									</div>
+								) : (
+									<div className="settings-section-body">
+										{kbSources.map((kb, idx, list) => (
+											<div
+												key={kb.id}
+												style={{
+													display: "flex",
+													alignItems: "center",
+													justifyContent: "space-between",
+													gap: "8px",
+													paddingBottom: idx === list.length - 1 ? 0 : 8,
+													borderBottom: idx === list.length - 1 ? "none" : "1px solid var(--border)",
 												}}
 											>
-												{kb.enabled === 1 ? "开启" : "关闭"}
+												<div className="settings-row-main">
+													<span className="settings-row-title">{kb.name}</span>
+													<span className="settings-row-desc mono-sm truncate" title={kb.root_path}>
+														{kb.root_path}（{kb.file_count} 篇文档）
+													</span>
+												</div>
+												<button
+													type="button"
+													id={`btnToggleKb-${kb.id}`}
+													className={`btn-xs toggle-pill${kb.enabled === 1 ? " on" : ""}`}
+													onClick={async () => {
+														const res = await api.toggleKbSource(kb.id, kb.enabled !== 1);
+														setKbSources((prev) =>
+															prev.map((item) => (item.id === kb.id ? res.source : item)),
+														);
+														showToast(`知识库 ${kb.name}：${res.source.enabled === 1 ? "已启用" : "已停用"}`);
+													}}
+												>
+													{kb.enabled === 1 ? "开启" : "关闭"}
+												</button>
+											</div>
+										))}
+									</div>
+								)}
+							</div>
+
+							<div className="settings-section-card">
+								<div className="settings-section-head">
+									<span className="settings-section-title">知识库检索</span>
+									{kbHits.length > 0 && <span className="ui-pill is-accent">{kbHits.length} 条命中</span>}
+								</div>
+								<form onSubmit={handleKbSearch} style={{ display: "flex", gap: "6px" }}>
+									<input
+										id="floatingKbSearch"
+										className="input-control"
+										value={kbQuery}
+										onChange={(e) => setKbQuery(e.target.value)}
+										placeholder="搜索已启用的知识库（如 glibc、ssti、kerberos）..."
+									/>
+									<button
+										type="submit"
+										id="btnSearchKb"
+										className="btn-primary"
+										style={{ height: "30px", padding: "0 12px", fontSize: "11.5px" }}
+										disabled={kbSearching}
+									>
+										{kbSearching ? "检索中" : "搜索"}
+									</button>
+								</form>
+
+								{kbPreview && (
+									<div
+										className="settings-section-card"
+										id="kbPreviewCard"
+										style={{ padding: "12px", gap: "8px", background: "var(--bg)" }}
+									>
+										<div className="settings-section-head">
+											<span className="settings-section-title" style={{ fontSize: "12px" }}>
+												{kbPreview.sourceName} / {kbPreview.relPath}
+											</span>
+											<button type="button" className="btn-xs" onClick={() => setKbPreview(null)}>
+												返回
 											</button>
 										</div>
+										<pre className="kb-preview-pre">{kbPreview.content}</pre>
 									</div>
-								))
-							)}
+								)}
 
-							<form onSubmit={handleKbSearch} style={{ display: "flex", gap: "6px", marginTop: "4px" }}>
-								<input
-									id="floatingKbSearch"
-									className="input-control"
-									value={kbQuery}
-									onChange={(e) => setKbQuery(e.target.value)}
-									placeholder="搜索已启用的知识库（如 glibc、ssti、kerberos）..."
-								/>
-								<button type="submit" id="btnSearchKb" className="btn-primary" disabled={kbSearching}>
-									{kbSearching ? "检索中" : "搜索"}
-								</button>
-							</form>
-
-							{kbPreview && (
-								<div className="inspector-card" id="kbPreviewCard">
-									<div className="section-header">
-										<span>{kbPreview.sourceName} / {kbPreview.relPath}</span>
-										<button type="button" className="btn-xs" onClick={() => setKbPreview(null)}>
-											返回
-										</button>
+								{!kbPreview && kbHits.length > 0 && (
+									<div className="settings-section-body">
+										{kbHits.map((hit) => (
+											<button
+												key={`${hit.sourceId}::${hit.relPath}`}
+												type="button"
+												className="settings-section-card kb-hit-card"
+												style={{ gap: "6px", padding: "12px", color: "var(--text)" }}
+												onClick={async () => {
+													const doc = await api.readKbFile(hit.sourceId, hit.relPath, 1, 140);
+													setKbPreview(doc);
+												}}
+											>
+												<div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center", gap: "8px" }}>
+													<strong style={{ fontSize: "12.5px", color: "var(--text)" }}>{hit.title}</strong>
+													<span className="ui-pill is-ok">相关度 {hit.score}</span>
+												</div>
+												<div className="mono-sm">{hit.sourceName} / {hit.relPath}</div>
+												{hit.snippet && (
+													<div className="mono-sm" style={{ color: "var(--text-muted)", textAlign: "left" }}>
+														{hit.snippet}
+													</div>
+												)}
+											</button>
+										))}
 									</div>
-									<pre className="kb-preview-pre">{kbPreview.content}</pre>
-								</div>
-							)}
-
-							{!kbPreview && kbHits.length > 0 && (
-								kbHits.map((hit) => (
-									<button
-										key={`${hit.sourceId}::${hit.relPath}`}
-										type="button"
-										className="inspector-card kb-hit-card"
-										onClick={async () => {
-											const doc = await api.readKbFile(hit.sourceId, hit.relPath, 1, 140);
-											setKbPreview(doc);
-										}}
-									>
-										<div style={{ display: "flex", justifyContent: "space-between", width: "100%", alignItems: "center" }}>
-											<strong style={{ fontSize: "12.5px" }}>{hit.title}</strong>
-											<span className="badge ok">相关度 {hit.score}</span>
-										</div>
-										<div className="mono-sm">{hit.sourceName} / {hit.relPath}</div>
-										{hit.snippet && <div className="mono-sm" style={{ color: "var(--text-light)", textAlign: "left" }}>{hit.snippet}</div>}
-									</button>
-								))
-							)}
+								)}
+							</div>
 						</>
 					)}
 				</div>

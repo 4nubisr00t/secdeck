@@ -26,16 +26,49 @@ import type {
 	SkillBundle,
 	SkillInfo,
 	SkillSource,
+	StreamRetryNotice,
 	SubagentRun,
 	ThinkingLevel,
 	TodoItem,
 	ToolpackView,
+	UiTheme,
 	WorkflowRun,
 	Workspace,
 	WorkspaceExecStatus,
 	WorkspaceFileEntry,
+	WorkspaceMode,
 } from "../types";
 import { applyStreamEventToTurns, messagesToTurns } from "./chat-helpers";
+
+const CHAT_RETRY_FALLBACK_REASON = "流式响应中断，正在重试";
+
+function normalizeContextUsage(raw: unknown): ContextUsageInfo | null {
+	if (!raw || typeof raw !== "object") return null;
+	const r = raw as Record<string, unknown>;
+	const contextWindowRaw = Number(r.contextWindow ?? r.context_window ?? 0);
+	const contextWindow = Number.isFinite(contextWindowRaw) && contextWindowRaw > 0 ? contextWindowRaw : 0;
+	const tokensRaw = r.tokens ?? r.estimatedTokens ?? r.estimated_tokens;
+	const tokens =
+		typeof tokensRaw === "number" && Number.isFinite(tokensRaw) ? Math.max(0, Math.round(tokensRaw)) : null;
+	const estimatedRaw = r.estimatedTokens ?? r.estimated_tokens ?? tokens ?? 0;
+	const estimatedNum = Number(estimatedRaw);
+	const estimatedTokens = Number.isFinite(estimatedNum) ? Math.max(0, Math.round(estimatedNum)) : 0;
+	const ratioRaw = Number(r.ratio);
+	const ratio =
+		Number.isFinite(ratioRaw) && r.ratio !== undefined && r.ratio !== null
+			? ratioRaw
+			: contextWindow > 0
+				? estimatedTokens / contextWindow
+				: 0;
+	const percentRaw = r.percent;
+	const percent =
+		typeof percentRaw === "number" && Number.isFinite(percentRaw)
+			? percentRaw
+			: contextWindow > 0
+				? ratio * 100
+				: null;
+	return { estimatedTokens, contextWindow, ratio, tokens, percent };
+}
 
 export type PreviewTab = "browser" | "terminal" | "editor";
 export type OpsViewMode = "all" | "recon" | "campaign" | "manage" | "reverse" | "hot_only";
@@ -66,6 +99,7 @@ export interface WorkbenchState {
 	previewTab: PreviewTab;
 	opsOpen: boolean;
 	opsFullscreen: boolean;
+	workspaceMode: WorkspaceMode;
 	opsWidth: number;
 	opsViewMode: OpsViewMode;
 	selectedOpsNodeId: string | null;
@@ -83,6 +117,10 @@ export interface WorkbenchState {
 	folderPickerOpen: boolean;
 	browserCardCollapsed: boolean;
 	toast: string | null;
+	theme: UiTheme;
+	pinnedModels: string[];
+	commandPaletteOpen: boolean;
+	streamRetryNotice: StreamRetryNotice | null;
 
 	// Workspace Slice
 	workspaces: Workspace[];
@@ -176,6 +214,11 @@ export interface WorkbenchState {
 	resetLayout: () => void;
 	setBrowserCardCollapsed: (collapsed: boolean) => void;
 	showToast: (msg: string) => void;
+	setWorkspaceMode: (mode: WorkspaceMode) => void;
+	setTheme: (theme: UiTheme) => void;
+	togglePinnedModel: (modelKey: string) => void;
+	setCommandPaletteOpen: (open: boolean) => void;
+	toggleCommandPalette: () => void;
 
 	// Data Actions
 	initLoad: () => Promise<void>;
@@ -226,6 +269,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	previewTab: "browser",
 	opsOpen: false,
 	opsFullscreen: false,
+	workspaceMode: "chat",
 	opsWidth: 600,
 	opsViewMode: "all",
 	selectedOpsNodeId: null,
@@ -243,6 +287,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	folderPickerOpen: false,
 	browserCardCollapsed: false,
 	toast: null,
+	theme: "dark",
+	pinnedModels: [],
+	commandPaletteOpen: false,
+	streamRetryNotice: null,
 
 	// Workspace defaults
 	workspaces: [],
@@ -300,63 +348,95 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	toggleJian: () =>
 		set((s) => {
 			const nextOpen = !s.jianOpen;
-			const isNarrow = typeof window === "undefined" || window.innerWidth < 1280;
 			return {
 				jianOpen: nextOpen,
-				previewOpen: nextOpen && isNarrow ? false : s.previewOpen,
-				opsOpen: nextOpen && isNarrow ? false : s.opsOpen,
-				opsFullscreen: nextOpen && isNarrow ? false : s.opsFullscreen,
+				previewOpen: nextOpen ? false : s.previewOpen,
+				...(nextOpen ? { activePanel: null } : {}),
 			};
 		}),
 	togglePreview: () =>
 		set((s) => {
 			const nextOpen = !s.previewOpen;
-			const isNarrow = typeof window === "undefined" || window.innerWidth < 1280;
 			return {
 				previewOpen: nextOpen,
-				opsOpen: nextOpen ? false : s.opsOpen,
-				opsFullscreen: nextOpen ? false : s.opsFullscreen,
 				activePanel: nextOpen ? null : s.activePanel,
-				jianOpen: nextOpen ? (isNarrow ? false : s.jianOpen) : true,
+				jianOpen: nextOpen ? false : s.jianOpen,
 			};
 		}),
-	openPreview: (tab) => {
-		const isNarrow = typeof window === "undefined" || window.innerWidth < 1280;
+	openPreview: (tab) =>
 		set((s) => ({
 			previewOpen: true,
 			previewTab: tab,
-			opsOpen: false,
-			opsFullscreen: false,
 			activePanel: null,
-			jianOpen: isNarrow ? false : s.jianOpen,
+			jianOpen: false,
 			browserCardCollapsed: tab === "browser" ? false : s.browserCardCollapsed,
-		}));
-	},
-	closePreview: () => set({ previewOpen: false, jianOpen: true }),
+		})),
+	closePreview: () => set({ previewOpen: false }),
 	setSidebarWidth: (w) => set({ sidebarWidth: w }),
 	setJianWidth: (w) => set({ jianWidth: w }),
 	setPreviewWidth: (w) => set({ previewWidth: w }),
 	toggleOps: () =>
 		set((s) => {
 			const nextOpen = !s.opsOpen;
+			const nextFullscreen = nextOpen ? s.opsFullscreen : false;
+			const nextMode: WorkspaceMode = nextOpen ? (nextFullscreen ? "canvas" : "split") : "chat";
 			return {
 				opsOpen: nextOpen,
-				opsFullscreen: nextOpen ? s.opsFullscreen : false,
+				opsFullscreen: nextFullscreen,
+				workspaceMode: nextMode,
 				previewOpen: nextOpen ? false : s.previewOpen,
-				jianOpen: nextOpen ? false : true,
 				activePanel: null,
 			};
 		}),
 	openOps: (mode) =>
+		set((s) => {
+			const nextFullscreen = s.opsFullscreen;
+			return {
+				opsOpen: true,
+				opsFullscreen: nextFullscreen,
+				workspaceMode: nextFullscreen ? "canvas" : "split",
+				opsViewMode: mode ?? s.opsViewMode,
+				previewOpen: false,
+				jianOpen: false,
+				activePanel: null,
+			};
+		}),
+	closeOps: () =>
+		set({ opsOpen: false, opsFullscreen: false, workspaceMode: "chat", jianOpen: false }),
+	toggleOpsFullscreen: () =>
+		set((s) => {
+			const nextFullscreen = !s.opsFullscreen;
+			if (!s.opsOpen) return { opsFullscreen: nextFullscreen };
+			return {
+				opsFullscreen: nextFullscreen,
+				workspaceMode: nextFullscreen ? "canvas" : "split",
+			};
+		}),
+	setWorkspaceMode: (mode) =>
+		set({
+			workspaceMode: mode,
+			opsOpen: mode !== "chat",
+			opsFullscreen: mode === "canvas",
+		}),
+	setTheme: (theme) => {
+		set({ theme });
+		if (typeof document !== "undefined") {
+			document.documentElement.dataset.theme = theme;
+		}
+		api.savePreferences({ theme }).catch(() => {});
+	},
+	togglePinnedModel: (modelKey) => {
+		const key = String(modelKey || "").trim();
+		if (!key) return;
 		set((s) => ({
-			opsOpen: true,
-			opsViewMode: mode ?? s.opsViewMode,
-			previewOpen: false,
-			jianOpen: false,
-			activePanel: null,
-		})),
-	closeOps: () => set({ opsOpen: false, opsFullscreen: false, jianOpen: true }),
-	toggleOpsFullscreen: () => set((s) => ({ opsFullscreen: !s.opsFullscreen })),
+			pinnedModels: s.pinnedModels.includes(key)
+				? s.pinnedModels.filter((k) => k !== key)
+				: [...s.pinnedModels, key],
+		}));
+		api.savePreferences({ pinnedModels: get().pinnedModels }).catch(() => {});
+	},
+	setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+	toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen })),
 	setOpsWidth: (w) => set({ opsWidth: w }),
 	setOpsViewMode: (mode) => set({ opsViewMode: mode }),
 	setSelectedOpsNodeId: (nodeId) => set({ selectedOpsNodeId: nodeId }),
@@ -469,6 +549,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			previewWidth: 500,
 			opsOpen: false,
 			opsFullscreen: false,
+			workspaceMode: "chat",
 			opsWidth: 600,
 		}),
 	setBrowserCardCollapsed: (collapsed) => set({ browserCardCollapsed: collapsed }),
@@ -482,7 +563,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 
 	// Data Actions
 	initLoad: async () => {
-		const [wsRes, allSesRes, mRes, pRes, mcpPreRes, kbPreRes, rpRes, execEnvRes] = await Promise.all([
+		const [wsRes, allSesRes, mRes, pRes, mcpPreRes, kbPreRes, rpRes, execEnvRes, prefRes] = await Promise.all([
 			api.listWorkspaces(),
 			api.listAllWorkspaceSessions().catch(() => ({ sessionsByWorkspace: {} })),
 			api.listModels(),
@@ -491,8 +572,18 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			api.listKbPresets().catch(() => ({ presets: [] })),
 			api.listRoleProfiles().catch(() => ({ profiles: [], modelRouting: { reasoningModel: "", fastModel: "" } })),
 			api.getExecutionEnv().catch(() => ({ env: null })),
+			api.getPreferences().catch(() => null),
 		]);
 		const firstWsId = wsRes.workspaces[0]?.id || null;
+		const prefs = prefRes?.preferences ?? null;
+		const loadedTheme: UiTheme = prefs?.theme === "light" ? "light" : "dark";
+		const loadedMode: WorkspaceMode =
+			prefs?.defaultLayoutMode === "split" || prefs?.defaultLayoutMode === "canvas"
+				? prefs.defaultLayoutMode
+				: "chat";
+		if (typeof document !== "undefined") {
+			document.documentElement.dataset.theme = loadedTheme;
+		}
 		set({
 			workspaces: wsRes.workspaces,
 			sessionsByWorkspace: allSesRes.sessionsByWorkspace,
@@ -504,6 +595,11 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			modelRouting: rpRes.modelRouting,
 			execEnv: execEnvRes.env,
 			activeWsId: firstWsId,
+			theme: loadedTheme,
+			pinnedModels: Array.isArray(prefs?.pinnedModels) ? prefs.pinnedModels : [],
+			workspaceMode: loadedMode,
+			opsOpen: loadedMode !== "chat",
+			opsFullscreen: loadedMode === "canvas",
 		});
 		if (firstWsId) {
 			await get().loadWorkspaceResources(firstWsId);
@@ -639,10 +735,41 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			pendingApprovals: [],
 			streamingTurnId: null,
 			isStreaming: false,
+			streamRetryNotice: null,
 		}),
 
 	handleWsMessage: (msg) => {
 		switch (msg.type) {
+			case "stream_retry": {
+				const attemptRaw = Number(msg.attempt);
+				const maxAttemptsRaw = Number(msg.maxAttempts);
+				const delayRaw = Number(msg.delayMs ?? msg.delay_ms);
+				set({
+					streamRetryNotice: {
+						attempt:
+							Number.isFinite(attemptRaw) && attemptRaw > 0 ? Math.floor(attemptRaw) : 1,
+						maxAttempts:
+							Number.isFinite(maxAttemptsRaw) && maxAttemptsRaw > 0
+								? Math.floor(maxAttemptsRaw)
+								: Math.max(1, Number.isFinite(attemptRaw) ? Math.floor(attemptRaw) : 1),
+						reason:
+							typeof msg.reason === "string" && msg.reason.trim()
+								? msg.reason
+								: typeof msg.error === "string" && msg.error.trim()
+									? msg.error
+									: typeof msg.message === "string" && msg.message.trim()
+										? msg.message
+										: CHAT_RETRY_FALLBACK_REASON,
+						delayMs: Number.isFinite(delayRaw) && delayRaw > 0 ? Math.round(delayRaw) : 0,
+					},
+				});
+				break;
+			}
+			case "context_usage": {
+				const rawUsage = msg.contextUsage ?? msg.usage ?? msg;
+				set({ contextUsage: normalizeContextUsage(rawUsage) });
+				break;
+			}
 			case "session_snapshot": {
 				const st = msg.state as {
 					isStreaming: boolean;
@@ -672,11 +799,12 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 					currentModel: st.model || null,
 					turns,
 					todos: Array.isArray(st.todos) ? st.todos : [],
-					contextUsage: st.contextUsage ?? null,
+					contextUsage: st.contextUsage !== undefined ? normalizeContextUsage(st.contextUsage) : null,
 					sessionStats: st.stats ?? null,
 					pendingApprovals: (msg.pendingApprovals as ApprovalRequest[]) || [],
 					subagents: (msg.subagents as SubagentRun[]) || [],
 					deferredTasks: (msg.deferredTasks as DeferredTask[]) || [],
+					streamRetryNotice: null,
 				});
 				break;
 			}
@@ -691,6 +819,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 						turns: next.turns,
 						streamingTurnId: next.streamingTurnId,
 						isStreaming: next.isStreaming !== undefined ? next.isStreaming : s.isStreaming,
+						...(msg.type === "message_update" ? { streamRetryNotice: null } : {}),
 					};
 				});
 				break;
@@ -702,6 +831,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 						turns: next.turns,
 						streamingTurnId: null,
 						isStreaming: false,
+						streamRetryNotice: null,
 					};
 				});
 				const wsId = get().activeWsId;
@@ -796,7 +926,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			}
 			case "usage_updated": {
 				set({
-					contextUsage: (msg.contextUsage as ContextUsageInfo | null) ?? null,
+					contextUsage: normalizeContextUsage(msg.contextUsage),
 					sessionStats: (msg.stats as SessionUsageStats | null) ?? null,
 				});
 				break;
@@ -908,7 +1038,10 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			case "compacted": {
 				if (msg.contextUsage !== undefined || msg.stats !== undefined) {
 					set({
-						contextUsage: (msg.contextUsage as ContextUsageInfo | null) ?? get().contextUsage,
+						contextUsage:
+							msg.contextUsage !== undefined
+								? normalizeContextUsage(msg.contextUsage)
+								: get().contextUsage,
 						sessionStats: (msg.stats as SessionUsageStats | null) ?? get().sessionStats,
 					});
 				}

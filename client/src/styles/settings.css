@@ -341,8 +341,9 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1;
   min-height: 0;
-  max-height: 480px;
+  max-height: 410px;
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -773,7 +774,7 @@
 /* ── Pack grid, MCP rows, KB rows ────────────────────────────────────────── */
 .pack-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
   gap: 12px;
 }
 
@@ -848,9 +849,9 @@
 
 .pack-card-footer {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   margin-top: auto;
   padding-top: 8px;
   border-top: 1px solid var(--border);

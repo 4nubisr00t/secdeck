@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from "react";
+import { useMemo, useState } from "react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type {
@@ -10,12 +10,6 @@ import type {
 
 type DrawerTab = "capabilities" | "frontier";
 type FrontierFilter = "all" | "open" | "vulnerable" | "waived";
-
-const ACTIVE_BTN_STYLE: CSSProperties = {
-	borderColor: "rgba(var(--accent-rgb), 0.55)",
-	color: "var(--accent)",
-	background: "var(--accent-light)",
-};
 
 const CAPABILITY_KINDS: CapabilityKind[] = [
 	"credential",
@@ -78,11 +72,8 @@ const FRONTIER_FILTERS: Array<[FrontierFilter, string]> = [
 function formatDateTime(ts: number | undefined): string {
 	if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "—";
 	const d = new Date(ts);
-	const mm = String(d.getMonth() + 1).padStart(2, "0");
-	const dd = String(d.getDate()).padStart(2, "0");
-	const hh = String(d.getHours()).padStart(2, "0");
-	const mi = String(d.getMinutes()).padStart(2, "0");
-	return `${d.getFullYear()}-${mm}-${dd} ${hh}:${mi}`;
+	const p = (n: number) => String(n).padStart(2, "0");
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
 export function LedgerFrontierDrawer() {
@@ -397,10 +388,7 @@ export function LedgerFrontierDrawer() {
 										{cap.evidence ? (
 											<div
 												className="ledger-card-meta"
-												style={{
-													whiteSpace: "pre-wrap",
-													color: "var(--text-light)",
-												}}
+												style={{ whiteSpace: "pre-wrap" }}
 											>
 												证据：{cap.evidence}
 											</div>
@@ -460,7 +448,7 @@ export function LedgerFrontierDrawer() {
 							})
 						)}
 
-						<div className="inspector-card" style={{ padding: "8px", gap: 6 }}>
+						<div className="ledger-card">
 							<button
 								type="button"
 								className="btn-xs"
@@ -529,9 +517,8 @@ export function LedgerFrontierDrawer() {
 									<label className="form-field">
 										<span>evidence</span>
 										<textarea
-											className="input-control"
+											className="textarea-control"
 											rows={2}
-											style={{ resize: "vertical" }}
 											value={capEvidence}
 											onChange={(e) => setCapEvidence(e.target.value)}
 											placeholder="来源请求 / 回执 / 文件路径等证据"
@@ -543,7 +530,7 @@ export function LedgerFrontierDrawer() {
 											alignItems: "center",
 											gap: 5,
 											fontSize: "var(--fs-hint)",
-											color: "var(--text-light)",
+											color: "var(--text-secondary)",
 											cursor: "pointer",
 										}}
 									>
@@ -579,11 +566,6 @@ export function LedgerFrontierDrawer() {
 									key={filterId}
 									type="button"
 									className={`node-quick-action${frontierFilter === filterId ? " active" : ""}`}
-									style={
-										frontierFilter === filterId
-											? ACTIVE_BTN_STYLE
-											: undefined
-									}
 									onClick={() => setFrontierFilter(filterId)}
 								>
 									{label} ({frontierCounts[filterId]})
@@ -734,7 +716,7 @@ export function LedgerFrontierDrawer() {
 							</div>
 						)}
 
-						<div className="inspector-card" style={{ padding: "8px", gap: 6 }}>
+						<div className="ledger-card">
 							<button
 								type="button"
 								className="btn-xs"
@@ -766,13 +748,7 @@ export function LedgerFrontierDrawer() {
 											placeholder="例如 越权 / SQLi / 认证绕过"
 										/>
 									</label>
-									<div
-										style={{
-											display: "grid",
-											gridTemplateColumns: "1fr 1fr",
-											gap: 6,
-										}}
-									>
+									<div className="ops-scope-fields">
 										<label className="form-field">
 											<span>vector</span>
 											<input
@@ -797,9 +773,8 @@ export function LedgerFrontierDrawer() {
 									<label className="form-field">
 										<span>notes</span>
 										<textarea
-											className="input-control"
+											className="textarea-control"
 											rows={2}
-											style={{ resize: "vertical" }}
 											value={frNotes}
 											onChange={(e) => setFrNotes(e.target.value)}
 											placeholder="备注 / 测试线索"

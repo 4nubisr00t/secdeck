@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api";
 import { type SettingsTab, useWorkbenchStore } from "../../stores/useWorkbenchStore";
-import type { ApprovalMode, ExecBackendType, RoleSkillMode } from "../../types";
+import type { ApprovalMode } from "../../types";
 import { BrowserSettingsTab } from "./BrowserSettingsTab";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
+import { KbSkillsSettingsTab } from "./KbSkillsSettingsTab";
+import { McpSettingsTab } from "./McpSettingsTab";
+import { PacksRolesSettingsTab } from "./PacksRolesSettingsTab";
 import { ProvidersSettingsPanel } from "./ProvidersSettingsPanel";
 import { SecuritySettingsTab } from "./SecuritySettingsTab";
+import { WorkspaceSettingsTab } from "./WorkspaceSettingsTab";
 
 interface NavItemDef {
 	id: SettingsTab;
@@ -15,60 +19,14 @@ interface NavItemDef {
 }
 
 const NAV_ITEMS: NavItemDef[] = [
-	{
-		id: "workspace",
-		label: "工作区",
-		keywords: "workspace 工作区 创建 切换 scope agents.md 目录 execution wsl docker 执行后端 容器 .secdeck",
-		iconPath:
-			'<rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>',
-	},
-	{
-		id: "assistants",
-		label: "助手预设",
-		keywords: "assistant role profile 助手 角色 子代理 subagent 技能装配 skills prompt",
-		iconPath:
-			'<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
-	},
-	{
-		id: "providers",
-		label: "模型供应商",
-		keywords: "provider model 模型 供应商 api key deepseek anthropic ollama 本地",
-		iconPath: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
-	},
-	{
-		id: "security",
-		label: "安全与沙箱",
-		keywords: "approval supervised auto 安全 审批 沙箱 脱敏 policy",
-		iconPath: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
-	},
-	{
-		id: "mcp",
-		label: "MCP 配置",
-		keywords: "mcp server stdio http json idapro 工具 服务",
-		iconPath:
-			'<rect x="2" y="9" width="6" height="6" rx="1"/><rect x="16" y="9" width="6" height="6" rx="1"/><path d="M8 12h8"/>',
-	},
-	{
-		id: "kb",
-		label: "知识库",
-		keywords: "knowledge kb 知识库 挂载 aikb pentestrag ctf markdown",
-		iconPath:
-			'<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
-	},
-	{
-		id: "browser",
-		label: "浏览器",
-		keywords: "browser 浏览器 chromium playwright 会话 配置",
-		iconPath:
-			'<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 0 20"/><path d="M12 2a15.3 15.3 0 0 0 0 20"/>',
-	},
-	{
-		id: "general",
-		label: "通用与内核",
-		keywords: "general layout 通用 布局 重置 内核 模块 版本",
-		iconPath:
-			'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
-	},
+	{ id: "providers", label: "模型与供应商", keywords: "provider model 模型 供应商 api key deepseek anthropic ollama 本地 路由", iconPath: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>' },
+	{ id: "workspace", label: "工作区与执行环境", keywords: "workspace 工作区 创建 切换 scope agents.md 目录 execution wsl docker 执行后端 容器 .secdeck source", iconPath: '<rect x="2" y="7" width="20" height="14" rx="2" ry="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/>' },
+	{ id: "assistants", label: "能力包与角色预设", keywords: "assistant role profile toolpack pack 能力包 助手 角色 子代理 subagent 技能装配 skills prompt sec-arsenal", iconPath: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>' },
+	{ id: "mcp", label: "MCP 工具服务", keywords: "mcp server stdio http json idapro 工具 服务 预设", iconPath: '<rect x="2" y="9" width="6" height="6" rx="1"/><rect x="16" y="9" width="6" height="6" rx="1"/><path d="M8 12h8"/>' },
+	{ id: "kb", label: "知识库与技能", keywords: "knowledge kb 知识库 技能 skill 挂载 aikb pentestrag ctf markdown sec-arsenal", iconPath: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>' },
+	{ id: "security", label: "安全与审批", keywords: "approval supervised auto 安全 审批 沙箱 脱敏 policy 护栏", iconPath: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>' },
+	{ id: "browser", label: "内置浏览器", keywords: "browser 浏览器 chromium playwright 会话 配置", iconPath: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 0 20"/><path d="M12 2a15.3 15.3 0 0 0 0 20"/>' },
+	{ id: "general", label: "外观与通用", keywords: "general layout theme 通用 外观 主题 布局 重置 内核 模块 版本 快捷键", iconPath: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>' },
 ];
 
 export function SettingsModalShell() {
@@ -76,116 +34,23 @@ export function SettingsModalShell() {
 	const settingsTab = useWorkbenchStore((s) => s.settingsTab);
 	const closeSettings = useWorkbenchStore((s) => s.closeSettings);
 	const setSettingsTab = useWorkbenchStore((s) => s.setSettingsTab);
-	const resetLayout = useWorkbenchStore((s) => s.resetLayout);
 	const openPreview = useWorkbenchStore((s) => s.openPreview);
-	const setSelectedFile = useWorkbenchStore((s) => s.setSelectedFile);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 
 	const workspaces = useWorkbenchStore((s) => s.workspaces);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const models = useWorkbenchStore((s) => s.models);
 	const providers = useWorkbenchStore((s) => s.providers);
-	const mcpServers = useWorkbenchStore((s) => s.mcpServers);
-	const mcpPresets = useWorkbenchStore((s) => s.mcpPresets);
-	const kbSources = useWorkbenchStore((s) => s.kbSources);
-	const kbPresets = useWorkbenchStore((s) => s.kbPresets);
-	const browserState = useWorkbenchStore((s) => s.browserState);
 	const modelRouting = useWorkbenchStore((s) => s.modelRouting);
-	const roleProfiles = useWorkbenchStore((s) => s.roleProfiles);
-	const skills = useWorkbenchStore((s) => s.skills);
-	const execEnv = useWorkbenchStore((s) => s.execEnv);
-	const workspaceExecStatus = useWorkbenchStore((s) => s.workspaceExecStatus);
+	const browserState = useWorkbenchStore((s) => s.browserState);
 
 	const setWorkspaces = useWorkbenchStore((s) => s.setWorkspaces);
-	const selectWorkspace = useWorkbenchStore((s) => s.selectWorkspace);
-	const refreshTargetSourceFiles = useWorkbenchStore((s) => s.refreshTargetSourceFiles);
 	const setProvidersAndModels = useWorkbenchStore((s) => s.setProvidersAndModels);
-	const setMcpServers = useWorkbenchStore((s) => s.setMcpServers);
-	const setKbSources = useWorkbenchStore((s) => s.setKbSources);
-	const setBrowserState = useWorkbenchStore((s) => s.setBrowserState);
 	const setModelRouting = useWorkbenchStore((s) => s.setModelRouting);
-	const setRoleProfiles = useWorkbenchStore((s) => s.setRoleProfiles);
-	const setExecEnv = useWorkbenchStore((s) => s.setExecEnv);
-	const setWorkspaceExecStatus = useWorkbenchStore((s) => s.setWorkspaceExecStatus);
-	const refreshExecutionState = useWorkbenchStore((s) => s.refreshExecutionState);
+	const setBrowserState = useWorkbenchStore((s) => s.setBrowserState);
 
 	const [searchQuery, setSearchQuery] = useState("");
-
-	// Create workspace state
-	const [wsName, setWsName] = useState("");
-	const [wsDesc, setWsDesc] = useState("");
-	const [wsRootDir, setWsRootDir] = useState("");
-	const [wsMode, setWsMode] = useState<ApprovalMode>("supervised");
-	const [wsModelKey, setWsModelKey] = useState("");
-	const [wsBusy, setWsBusy] = useState(false);
-	const [targetSourceInput, setTargetSourceInput] = useState("");
-	const [savingSource, setSavingSource] = useState(false);
-
-	// MCP config form state
-	const [mcpName, setMcpName] = useState("");
-	const [mcpTransport, setMcpTransport] = useState<"stdio" | "http">("stdio");
-	const [mcpCommand, setMcpCommand] = useState("");
-	const [mcpArgs, setMcpArgs] = useState("");
-	const [mcpUrl, setMcpUrl] = useState("");
-	const [mcpJsonOpen, setMcpJsonOpen] = useState(false);
-	const [mcpJsonText, setMcpJsonText] = useState("");
-
-	// KB mount form state
-	const [kbName, setKbName] = useState("");
-	const [kbPath, setKbPath] = useState("");
-	const [kbKind, setKbKind] = useState("markdown");
-
-	// Unified Role Assistant editor state
-	const [selectedRoleEditId, setSelectedRoleEditId] = useState("general");
-	const [roleSkillMode, setRoleSkillMode] = useState<RoleSkillMode>("curated");
-	const [roleCustomSkills, setRoleCustomSkills] = useState<string[]>([]);
-	const [rolePromptAddon, setRolePromptAddon] = useState("");
-	const [roleSkillSearch, setRoleSkillSearch] = useState("");
-	const [roleEditBusy, setRoleEditBusy] = useState(false);
-
-	const activeRoleEdit = useMemo(() => {
-		if (roleProfiles.length === 0) return null;
-		return roleProfiles.find((r) => r.id === selectedRoleEditId) || roleProfiles[0];
-	}, [roleProfiles, selectedRoleEditId]);
-
-	useEffect(() => {
-		if (!activeRoleEdit) return;
-		setRoleSkillMode(activeRoleEdit.skillMode || "curated");
-		setRoleCustomSkills(activeRoleEdit.customSkills || activeRoleEdit.activeSkills || []);
-		setRolePromptAddon(activeRoleEdit.promptAddon || "");
-	}, [activeRoleEdit?.id, activeRoleEdit?.skillMode, activeRoleEdit?.promptAddon]);
-
-	// Execution backend state
-	const [execBackend, setExecBackend] = useState<ExecBackendType>("host");
-	const [execWslDistro, setExecWslDistro] = useState("kali-linux");
-	const [execWslWorkdir, setExecWslWorkdir] = useState("");
-	const [execDockerContainer, setExecDockerContainer] = useState("");
-	const [execDockerImage, setExecDockerImage] = useState("kalilinux/kali-rolling");
-	const [execDockerWorkdir, setExecDockerWorkdir] = useState("/workspace");
-	const [execDockerNetwork, setExecDockerNetwork] = useState<"bridge" | "host" | "none">("bridge");
-	const [execMountWorkspace, setExecMountWorkspace] = useState(true);
-	const [execMountSourceRo, setExecMountSourceRo] = useState(true);
-	const [execBusy, setExecBusy] = useState(false);
-	const [execTestResult, setExecTestResult] = useState<{
-		ok: boolean;
-		exitCode: number | null;
-		output: string;
-		durationMs: number;
-	} | null>(null);
-
-	useEffect(() => {
-		if (!workspaceExecStatus) return;
-		setExecBackend(workspaceExecStatus.backend || "host");
-		setExecWslDistro(workspaceExecStatus.config.wslDistro || "kali-linux");
-		setExecWslWorkdir(workspaceExecStatus.config.wslWorkdir || "");
-		setExecDockerContainer(workspaceExecStatus.config.dockerContainer || "");
-		setExecDockerImage(workspaceExecStatus.config.dockerImage || "kalilinux/kali-rolling");
-		setExecDockerWorkdir(workspaceExecStatus.config.dockerWorkdir || "/workspace");
-		setExecDockerNetwork(workspaceExecStatus.config.dockerNetwork || "bridge");
-		setExecMountWorkspace(workspaceExecStatus.config.mountWorkspace !== false);
-		setExecMountSourceRo(workspaceExecStatus.config.mountTargetSourceRo !== false);
-		setExecTestResult(null);
-	}, [workspaceExecStatus, activeWsId]);
+	const activeWorkspace = workspaces.find((w) => w.id === activeWsId) || null;
 
 	useEffect(() => {
 		if (!settingsOpen) return;
@@ -207,73 +72,41 @@ export function SettingsModalShell() {
 		);
 	}, [searchQuery]);
 
-	const activeWorkspace = workspaces.find((w) => w.id === activeWsId) || null;
-
-	useEffect(() => {
-		setTargetSourceInput(activeWorkspace?.target_source_dir || "");
-	}, [activeWorkspace?.id, activeWorkspace?.target_source_dir]);
-
 	if (!settingsOpen) return null;
 
 	const activeTabLabel = NAV_ITEMS.find((i) => i.id === settingsTab)?.label || "系统设置";
 
-	async function handleCreateWorkspace(e: React.FormEvent) {
-		e.preventDefault();
-		if (!wsName.trim()) return;
-		setWsBusy(true);
-		try {
-			let default_provider: string | null = null;
-			let default_model: string | null = null;
-			if (wsModelKey.includes("::")) {
-				const [p, ...rest] = wsModelKey.split("::");
-				default_provider = p;
-				default_model = rest.join("::");
-			}
-			const res = await api.createWorkspace({
-				name: wsName.trim(),
-				description: wsDesc.trim(),
-				root_dir: wsRootDir.trim() || undefined,
-				approval_mode: wsMode,
-				default_provider,
-				default_model,
-			});
-			setWorkspaces((prev) => [...prev, res.workspace]);
-			selectWorkspace(res.workspace.id);
-			setWsName("");
-			setWsDesc("");
-			setWsRootDir("");
-			showToast(`已创建工作区：${res.workspace.name}`);
-		} finally {
-			setWsBusy(false);
-		}
-	}
-
 	async function handleToggleMode(mode: ApprovalMode) {
-		if (!activeWorkspace) return;
-		const res = await api.updateWorkspace(activeWorkspace.id, { approval_mode: mode });
-		setWorkspaces((prev) => prev.map((w) => (w.id === activeWorkspace.id ? res.workspace : w)));
-		showToast(`已切换审批模式：${mode === "supervised" ? "受控审批" : "自动放行"}`);
-	}
-
-	async function handleOpenConfigFile(relPath: string) {
-		if (!activeWsId) return;
+		if (!activeWorkspace || activeWorkspace.approval_mode === mode) return;
 		try {
-			const res = await api.readWorkspaceFile(activeWsId, relPath);
-			setSelectedFile(res.path, res.content);
-			closeSettings();
-			openPreview("editor");
+			const res = await api.updateWorkspace(activeWorkspace.id, { approval_mode: mode });
+			setWorkspaces((prev) =>
+				prev.map((w) => (w.id === activeWorkspace.id ? res.workspace : w)),
+			);
+			showToast(`已切换审批策略：${mode === "supervised" ? "受控审批" : "自动放行"}`);
 		} catch (err) {
-			showToast(`读取失败：${err instanceof Error ? err.message : String(err)}`);
+			showToast(`切换审批策略失败：${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
 
 	return (
-		<div className="settings-overlay" id="settingsModal" onClick={closeSettings}>
-			<div className="settings-card" role="dialog" aria-modal="true" aria-label="系统设置" onClick={(e) => e.stopPropagation()}>
-				<nav className="settings-nav">
+		<div className="settings-backdrop" id="settingsModal" onClick={closeSettings}>
+			<div
+				className="settings-shell"
+				role="dialog"
+				aria-modal="true"
+				aria-label="系统设置"
+				onClick={(e) => e.stopPropagation()}
+			>
+				<nav className="settings-nav" aria-label="设置分区">
 					<div className="settings-nav-header">
 						<span className="sidebar-title">系统设置</span>
-						<button type="button" id="btnCloseSettings" className="btn-xs" onClick={closeSettings}>
+						<button
+							type="button"
+							id="btnCloseSettings"
+							className="btn-xs"
+							onClick={closeSettings}
+						>
 							Esc
 						</button>
 					</div>
@@ -284,6 +117,7 @@ export function SettingsModalShell() {
 						className="input-control settings-search-input"
 						value={searchQuery}
 						placeholder="搜索设置项..."
+						aria-label="搜索设置项"
 						onChange={(e) => {
 							const nextQ = e.currentTarget.value;
 							setSearchQuery(nextQ);
@@ -297,14 +131,18 @@ export function SettingsModalShell() {
 						}}
 					/>
 
-					<div className="settings-nav-list">
+					<div className="settings-nav-list" role="tablist" aria-orientation="vertical">
 						{filteredNav.length === 0 ? (
-							<span className="mono-sm" style={{ padding: "8px" }}>无匹配设置项</span>
+							<span className="mono-sm" style={{ padding: "8px" }}>
+								无匹配设置项
+							</span>
 						) : (
 							filteredNav.map((item) => (
 								<button
 									key={item.id}
 									type="button"
+									role="tab"
+									aria-selected={settingsTab === item.id}
 									id={`settingsTab${item.id.charAt(0).toUpperCase()}${item.id.slice(1)}`}
 									className={`settings-nav-item${settingsTab === item.id ? " active" : ""}`}
 									onClick={() => setSettingsTab(item.id)}
@@ -325,685 +163,22 @@ export function SettingsModalShell() {
 							))
 						)}
 					</div>
+
+					<div className="settings-nav-footer">
+						<span className="mono-sm">SecDeck 设置中心</span>
+						<span className="mono-sm">Esc 关闭 · 点击遮罩退出</span>
+					</div>
 				</nav>
 
 				<div className="settings-main">
 					<header className="settings-main-header">
 						<h2 className="settings-main-title">{activeTabLabel}</h2>
-						<span className="mono-sm">{activeWorkspace ? `${activeWorkspace.name} (/${activeWorkspace.slug})` : "-"}</span>
+						<span className="mono-sm">
+							{activeWorkspace ? `${activeWorkspace.name} (/${activeWorkspace.slug})` : "未选择工作区"}
+						</span>
 					</header>
 
 					<div className="settings-main-body">
-						{settingsTab === "workspace" && (
-							<>
-								<div className="inspector-card">
-									<div className="section-header">
-										<span>当前工作区</span>
-										<span className="badge">共 {workspaces.length} 个</span>
-									</div>
-									<div className="mono-sm">根目录：{activeWorkspace?.root_dir || "-"}</div>
-									<div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-										<button type="button" className="btn-secondary" onClick={() => handleOpenConfigFile("scope.json")}>
-											编辑 scope.json
-										</button>
-										<button type="button" className="btn-secondary" onClick={() => handleOpenConfigFile("AGENTS.md")}>
-											编辑 AGENTS.md
-										</button>
-										<button type="button" className="btn-secondary" onClick={() => handleOpenConfigFile("state/assets.json")}>
-											编辑 assets.json
-										</button>
-									</div>
-								</div>
-
-								<form
-									className="inspector-card"
-									onSubmit={async (e) => {
-										e.preventDefault();
-										if (!activeWorkspace) return;
-										setSavingSource(true);
-										try {
-											const res = await api.updateWorkspace(activeWorkspace.id, {
-												target_source_dir: targetSourceInput.trim(),
-											});
-											setWorkspaces((prev) =>
-												prev.map((w) => (w.id === activeWorkspace.id ? res.workspace : w)),
-											);
-											await refreshTargetSourceFiles("");
-											showToast(
-												res.workspace.target_source_dir
-													? "目标源码已挂载（只读）"
-													: "已取消挂载目标源码",
-											);
-										} catch (err) {
-											showToast(err instanceof Error ? err.message : "挂载目标源码失败");
-										} finally {
-											setSavingSource(false);
-										}
-									}}
-								>
-									<div className="section-header">
-										<span>目标源码目录（只读白盒联动）</span>
-										<span className={`badge ${activeWorkspace?.target_source_dir ? "ok" : ""}`}>
-											{activeWorkspace?.target_source_dir ? "已挂载" : "未挂载"}
-										</span>
-									</div>
-									<div className="mono-sm">
-										可将待审计源码或解包目录（如 JADX / wxapkg 还原目录）只读挂载到当前工作区，Agent 可通过 source_list / source_read / source_grep 查阅且绝不会修改原文件。
-									</div>
-									<div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-										<input
-											id="wsTargetSourceInput"
-											className="input-control"
-											style={{ flex: 1, minWidth: "220px" }}
-											value={targetSourceInput}
-											onChange={(e) => setTargetSourceInput(e.target.value)}
-											placeholder="输入本地源码目录路径（如 /path/to/target-src 或解包输出目录）"
-										/>
-										<button
-											type="submit"
-											id="btnSaveTargetSource"
-											className="btn-primary"
-											disabled={savingSource || !activeWorkspace}
-										>
-											{savingSource ? "保存中..." : "保存源码目录"}
-										</button>
-										{activeWorkspace?.target_source_dir && (
-											<button
-												type="button"
-												id="btnClearTargetSource"
-												className="btn-secondary"
-												disabled={savingSource}
-												onClick={async () => {
-													if (!activeWorkspace) return;
-													setSavingSource(true);
-													try {
-														const res = await api.updateWorkspace(activeWorkspace.id, {
-															target_source_dir: "",
-														});
-														setWorkspaces((prev) =>
-															prev.map((w) => (w.id === activeWorkspace.id ? res.workspace : w)),
-														);
-														setTargetSourceInput("");
-														await refreshTargetSourceFiles("");
-														showToast("已取消挂载目标源码");
-													} finally {
-														setSavingSource(false);
-													}
-												}}
-											>
-												取消挂载
-											</button>
-										)}
-									</div>
-								</form>
-
-								<div className="inspector-card" id="workspaceExecBackendCard" style={{ gap: "10px" }}>
-									<div className="section-header">
-										<span>执行后端 (Execution Backend)</span>
-										<div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-											<span className={`badge ${workspaceExecStatus?.ready ? "ok" : "warn"}`}>
-												{workspaceExecStatus?.summary || "未探测"}
-											</span>
-											<button
-												type="button"
-												id="btnRefreshExecEnv"
-												className="btn-xs"
-												disabled={execBusy}
-												onClick={async () => {
-													setExecBusy(true);
-													try {
-														await refreshExecutionState();
-														showToast("已刷新本地 WSL2 / Docker 环境状态");
-													} finally {
-														setExecBusy(false);
-													}
-												}}
-											>
-												重新探测
-											</button>
-										</div>
-									</div>
-
-									<div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "flex-end" }}>
-										<label className="form-field" style={{ flex: 1, minWidth: "200px" }}>
-											<span>命令路由目标</span>
-											<select
-												id="wsExecBackendSelect"
-												className="select-control"
-												value={execBackend}
-												disabled={execBusy || !activeWorkspace}
-												onChange={(e) => setExecBackend(e.target.value as ExecBackendType)}
-											>
-												<option value="host">宿主机 (Host PowerShell / Shell)</option>
-												<option value="wsl">WSL2 Linux ({execEnv?.wslDistros[0] || "kali-linux"})</option>
-												<option value="docker">Docker 容器 (持久化隔离沙箱)</option>
-											</select>
-										</label>
-										<div className="mono-sm" style={{ flex: 2, minWidth: "220px", paddingBottom: "6px" }}>
-											环境探测：WSL2 {execEnv?.wslAvailable ? `可用 (${execEnv.wslDistros.join(", ")})` : "不可用"} | Docker {execEnv?.dockerAvailable ? execEnv.dockerVersion : "未检测到"}
-										</div>
-									</div>
-
-									{execBackend === "wsl" && (
-										<div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-											<label className="form-field" style={{ flex: 1, minWidth: "180px" }}>
-												<span>WSL2 发行版</span>
-												<select
-													id="execWslDistroSelect"
-													className="select-control"
-													value={execWslDistro}
-													onChange={(e) => setExecWslDistro(e.target.value)}
-												>
-													{Array.from(new Set([execWslDistro, ...(execEnv?.wslDistros || ["kali-linux"])])).map((d) => (
-														<option key={d} value={d}>{d}</option>
-													))}
-												</select>
-											</label>
-											<label className="form-field" style={{ flex: 2, minWidth: "220px" }}>
-												<span>Linux 工作目录（留空则自动映射当前工作区）</span>
-												<input
-													id="execWslWorkdirInput"
-													className="input-control"
-													value={execWslWorkdir}
-													onChange={(e) => setExecWslWorkdir(e.target.value)}
-													placeholder="可选，例如 ~/pentest-workspace"
-												/>
-											</label>
-										</div>
-									)}
-
-									{execBackend === "docker" && (
-										<div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-											<div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-												<label className="form-field" style={{ flex: 1, minWidth: "170px" }}>
-													<span>容器名称</span>
-													<input
-														id="execDockerContainerInput"
-														className="input-control"
-														value={execDockerContainer}
-														onChange={(e) => setExecDockerContainer(e.target.value)}
-														placeholder="secdeck-default-lab"
-													/>
-												</label>
-												<label className="form-field" style={{ flex: 1, minWidth: "170px" }}>
-													<span>绑定已有容器（可选）</span>
-													<select
-														id="execDockerExistingSelect"
-														className="select-control"
-														value=""
-														onChange={(e) => {
-															const picked = execEnv?.dockerContainers.find((c) => c.name === e.target.value);
-															if (!picked) return;
-															setExecDockerContainer(picked.name);
-															setExecDockerImage(picked.image);
-														}}
-													>
-														<option value="">从本机容器列表填入...</option>
-														{(execEnv?.dockerContainers || []).map((c) => (
-															<option key={c.name} value={c.name}>
-																{c.name} ({c.state} / {c.image})
-															</option>
-														))}
-													</select>
-												</label>
-												<label className="form-field" style={{ flex: 1, minWidth: "170px" }}>
-													<span>镜像名称</span>
-													<input
-														id="execDockerImageInput"
-														className="input-control"
-														value={execDockerImage}
-														onChange={(e) => setExecDockerImage(e.target.value)}
-														placeholder="kalilinux/kali-rolling"
-													/>
-												</label>
-											</div>
-
-											<div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "flex-end" }}>
-												<label className="form-field" style={{ flex: 1, minWidth: "160px" }}>
-													<span>容器内工作目录</span>
-													<input
-														id="execDockerWorkdirInput"
-														className="input-control"
-														value={execDockerWorkdir}
-														onChange={(e) => setExecDockerWorkdir(e.target.value)}
-														placeholder="/workspace"
-													/>
-												</label>
-												<label className="form-field" style={{ width: "140px" }}>
-													<span>网络模式</span>
-													<select
-														id="execDockerNetworkSelect"
-														className="select-control"
-														value={execDockerNetwork}
-														onChange={(e) => setExecDockerNetwork(e.target.value as "bridge" | "host" | "none")}
-													>
-														<option value="bridge">bridge (默认)</option>
-														<option value="host">host</option>
-														<option value="none">none (断网隔离)</option>
-													</select>
-												</label>
-												<label className="mono-sm" style={{ display: "flex", alignItems: "center", gap: "4px", paddingBottom: "6px" }}>
-													<input
-														type="checkbox"
-														checked={execMountWorkspace}
-														onChange={(e) => setExecMountWorkspace(e.target.checked)}
-													/>
-													挂载工作区目录
-												</label>
-												<label className="mono-sm" style={{ display: "flex", alignItems: "center", gap: "4px", paddingBottom: "6px" }}>
-													<input
-														type="checkbox"
-														checked={execMountSourceRo}
-														onChange={(e) => setExecMountSourceRo(e.target.checked)}
-													/>
-													只读挂载源码至 /target-src
-												</label>
-											</div>
-
-											<div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
-												<button
-													type="button"
-													id="btnDockerStart"
-													className="btn-secondary"
-													disabled={execBusy || !activeWorkspace || !execEnv?.dockerAvailable}
-													onClick={async () => {
-														if (!activeWorkspace) return;
-														setExecBusy(true);
-														try {
-															await api.updateWorkspaceExecution(activeWorkspace.id, {
-																backend: execBackend,
-																config: {
-																	wslDistro: execWslDistro,
-																	wslWorkdir: execWslWorkdir,
-																	dockerContainer: execDockerContainer,
-																	dockerImage: execDockerImage,
-																	dockerWorkdir: execDockerWorkdir,
-																	dockerNetwork: execDockerNetwork,
-																	mountWorkspace: execMountWorkspace,
-																	mountTargetSourceRo: execMountSourceRo,
-																},
-															});
-															const res = await api.manageWorkspaceContainer(activeWorkspace.id, "start");
-															setExecEnv(res.env);
-															setWorkspaceExecStatus(res.status);
-															showToast(res.message);
-														} catch (err) {
-															showToast(`容器操作失败：${err instanceof Error ? err.message : String(err)}`);
-														} finally {
-															setExecBusy(false);
-														}
-													}}
-												>
-													启动 / 创建容器
-												</button>
-												<button
-													type="button"
-													id="btnDockerStop"
-													className="btn-xs"
-													disabled={execBusy || !activeWorkspace || workspaceExecStatus?.containerState !== "running"}
-													onClick={async () => {
-														if (!activeWorkspace) return;
-														setExecBusy(true);
-														try {
-															const res = await api.manageWorkspaceContainer(activeWorkspace.id, "stop");
-															setExecEnv(res.env);
-															setWorkspaceExecStatus(res.status);
-															showToast(res.message);
-														} catch (err) {
-															showToast(`停止容器失败：${err instanceof Error ? err.message : String(err)}`);
-														} finally {
-															setExecBusy(false);
-														}
-													}}
-												>
-													停止容器
-												</button>
-												<button
-													type="button"
-													id="btnDockerRemove"
-													className="btn-xs"
-													disabled={
-														execBusy ||
-														!activeWorkspace ||
-														workspaceExecStatus?.containerState === "missing" ||
-														!workspaceExecStatus?.containerManaged
-													}
-													title="出于安全保护，仅允许销毁由 SecDeck 创建并托管的容器"
-													onClick={async () => {
-														if (!activeWorkspace) return;
-														setExecBusy(true);
-														try {
-															const res = await api.manageWorkspaceContainer(activeWorkspace.id, "remove");
-															setExecEnv(res.env);
-															setWorkspaceExecStatus(res.status);
-															showToast(res.message);
-														} catch (err) {
-															showToast(`删除容器失败：${err instanceof Error ? err.message : String(err)}`);
-														} finally {
-															setExecBusy(false);
-														}
-													}}
-												>
-													删除托管容器
-												</button>
-											</div>
-										</div>
-									)}
-
-									<div style={{ display: "flex", gap: "8px", justifyContent: "flex-end", flexWrap: "wrap" }}>
-										<button
-											type="button"
-											id="btnTestExecBackend"
-											className="btn-secondary"
-											disabled={execBusy || !activeWorkspace}
-											onClick={async () => {
-												if (!activeWorkspace) return;
-												setExecBusy(true);
-												try {
-													const saved = await api.updateWorkspaceExecution(activeWorkspace.id, {
-														backend: execBackend,
-														config: {
-															wslDistro: execWslDistro,
-															wslWorkdir: execWslWorkdir,
-															dockerContainer: execDockerContainer,
-															dockerImage: execDockerImage,
-															dockerWorkdir: execDockerWorkdir,
-															dockerNetwork: execDockerNetwork,
-															mountWorkspace: execMountWorkspace,
-															mountTargetSourceRo: execMountSourceRo,
-														},
-													});
-													setWorkspaces((prev) =>
-														prev.map((w) => (w.id === activeWorkspace.id ? saved.workspace : w)),
-													);
-													setWorkspaceExecStatus(saved.status);
-													const testRes = await api.testWorkspaceExecution(activeWorkspace.id);
-													setExecTestResult(testRes.result);
-													showToast(testRes.result.ok ? `连通性测试通过 (${testRes.result.durationMs}ms)` : "连通性测试未通过");
-												} catch (err) {
-													showToast(`测试失败：${err instanceof Error ? err.message : String(err)}`);
-												} finally {
-													setExecBusy(false);
-												}
-											}}
-										>
-											测试连通性
-										</button>
-										<button
-											type="button"
-											id="btnSaveExecBackend"
-											className="btn-primary"
-											disabled={execBusy || !activeWorkspace}
-											onClick={async () => {
-												if (!activeWorkspace) return;
-												setExecBusy(true);
-												try {
-													const res = await api.updateWorkspaceExecution(activeWorkspace.id, {
-														backend: execBackend,
-														config: {
-															wslDistro: execWslDistro,
-															wslWorkdir: execWslWorkdir,
-															dockerContainer: execDockerContainer,
-															dockerImage: execDockerImage,
-															dockerWorkdir: execDockerWorkdir,
-															dockerNetwork: execDockerNetwork,
-															mountWorkspace: execMountWorkspace,
-															mountTargetSourceRo: execMountSourceRo,
-														},
-													});
-													setWorkspaces((prev) =>
-														prev.map((w) => (w.id === activeWorkspace.id ? res.workspace : w)),
-													);
-													setWorkspaceExecStatus(res.status);
-													showToast(`执行后端已保存：${res.status.summary}`);
-												} catch (err) {
-													showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
-												} finally {
-													setExecBusy(false);
-												}
-											}}
-										>
-											{execBusy ? "处理中..." : "保存执行后端"}
-										</button>
-									</div>
-
-									{execTestResult && (
-										<pre id="execTestResultPre" className="kb-preview-pre" style={{ maxHeight: "140px", marginTop: "4px" }}>
-											{`[${execTestResult.ok ? "OK" : "FAIL"} | ${execTestResult.durationMs}ms | exit=${execTestResult.exitCode}]\n${execTestResult.output}`}
-										</pre>
-									)}
-								</div>
-
-								<form className="inspector-card" onSubmit={handleCreateWorkspace}>
-									<div className="section-header">
-										<span>创建隔离工作区</span>
-									</div>
-									<label className="form-field">
-										<span>名称</span>
-										<input
-											id="wsNameInput"
-											className="input-control"
-											placeholder="例如：Target-Alpha"
-											value={wsName}
-											onChange={(e) => setWsName(e.target.value)}
-										/>
-									</label>
-									<label className="form-field">
-										<span>说明</span>
-										<input
-											id="wsDescInput"
-											className="input-control"
-											placeholder="授权测试 / CTF 范围说明"
-											value={wsDesc}
-											onChange={(e) => setWsDesc(e.target.value)}
-										/>
-									</label>
-									<label className="form-field">
-										<span>绑定本地文件夹（可选，留空则在 data/workspaces 下自动创建；运行态收敛到 .secdeck/）</span>
-										<input
-											id="wsRootDirInput"
-											className="input-control"
-											placeholder="例如：/path/to/your-project（不覆写原目录文件）"
-											value={wsRootDir}
-											onChange={(e) => setWsRootDir(e.target.value)}
-										/>
-									</label>
-									<div style={{ display: "flex", gap: "10px" }}>
-										<label className="form-field" style={{ flex: 1 }}>
-											<span>审批模式</span>
-											<select
-												id="wsModeSelect"
-												className="select-control"
-												value={wsMode}
-												onChange={(e) => setWsMode(e.target.value as ApprovalMode)}
-											>
-												<option value="supervised">受控审批 (supervised)</option>
-												<option value="auto">自动放行 (auto)</option>
-											</select>
-										</label>
-										<label className="form-field" style={{ flex: 1 }}>
-											<span>默认模型</span>
-											<select
-												id="wsModelSelect"
-												className="select-control"
-												value={wsModelKey}
-												onChange={(e) => setWsModelKey(e.target.value)}
-											>
-												<option value="">随全局默认</option>
-												{models.map((m) => (
-													<option key={`${m.provider}::${m.id}`} value={`${m.provider}::${m.id}`}>
-														{m.provider} / {m.name}
-													</option>
-												))}
-											</select>
-										</label>
-									</div>
-									<div style={{ display: "flex", justifyContent: "flex-end" }}>
-										<button type="submit" id="btnConfirmCreateWs" className="btn-primary" disabled={wsBusy || !wsName.trim()}>
-											{wsBusy ? "创建中..." : "创建工作区"}
-										</button>
-									</div>
-								</form>
-							</>
-						)}
-
-						{settingsTab === "assistants" && (
-							<div className="providers-split" id="assistantsSettingsPanel">
-								<div className="pv-list">
-									<div style={{ marginBottom: "4px" }}>
-										<span className="mono-sm" style={{ fontWeight: 600 }}>
-											统一助手预设 ({roleProfiles.length})
-										</span>
-									</div>
-									{roleProfiles.map((rp) => {
-										const isActive = activeRoleEdit?.id === rp.id;
-										return (
-											<button
-												key={rp.id}
-												type="button"
-												id={`btnSelectRoleEdit-${rp.id}`}
-												className={`pv-item${isActive ? " active" : ""}`}
-												onClick={() => setSelectedRoleEditId(rp.id)}
-											>
-												<span className="pv-item-left">
-													<span className="pv-item-name">{rp.name}</span>
-												</span>
-												<span className="badge">{rp.activeSkillCount ?? 0}</span>
-											</button>
-										);
-									})}
-								</div>
-
-								<div className="pv-detail">
-									{activeRoleEdit && (
-										<div className="inspector-card" style={{ gap: "10px" }}>
-											<div className="section-header">
-												<span>{activeRoleEdit.name} ({activeRoleEdit.id})</span>
-												<span className="badge ok">
-													当前激活 {activeRoleEdit.activeSkillCount ?? 0} 项技能
-												</span>
-											</div>
-											<div className="mono-sm">{activeRoleEdit.description}</div>
-
-											<div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "flex-end" }}>
-												<label className="form-field" style={{ flex: 1, minWidth: "200px" }}>
-													<span>技能装配策略</span>
-													<select
-														id="roleSkillModeSelect"
-														className="select-control"
-														value={roleSkillMode}
-														onChange={(e) => setRoleSkillMode(e.target.value as RoleSkillMode)}
-													>
-														<option value="curated">按助手领域自动精简装配（推荐）</option>
-														<option value="custom">自定义勾选专属技能集</option>
-														<option value="workspace">跟随当前工作区全部启用技能</option>
-														<option value="none">零技能模式（仅保留提示词与工具）</option>
-													</select>
-												</label>
-												<div className="mono-sm" style={{ paddingBottom: "6px" }}>
-													模型分层：{activeRoleEdit.defaultTier} | 推荐能力包：{activeRoleEdit.recommendedToolpacks.join(", ") || "无"}
-												</div>
-											</div>
-
-											<div style={{ display: "flex", gap: "4px", flexWrap: "wrap", alignItems: "center" }}>
-												<span className="mono-sm">本次注入技能：</span>
-												{(activeRoleEdit.activeSkills || []).length === 0 ? (
-													<span className="mono-sm">无</span>
-												) : (
-													(activeRoleEdit.activeSkills || []).map((name) => (
-														<code key={name} className="badge">{name}</code>
-													))
-												)}
-											</div>
-
-											{roleSkillMode === "custom" && (
-												<div style={{ display: "flex", flexDirection: "column", gap: "6px", borderTop: "1px solid var(--border)", paddingTop: "8px" }}>
-													<input
-														id="roleCustomSkillSearch"
-														className="input-control"
-														value={roleSkillSearch}
-														onChange={(e) => setRoleSkillSearch(e.target.value)}
-														placeholder="筛选技能名称以加入当前助手..."
-													/>
-													<div className="bundle-skills-list" style={{ maxHeight: "170px" }}>
-														{skills
-															.filter((s) => {
-																const q = roleSkillSearch.trim().toLowerCase();
-																return !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q);
-															})
-															.slice(0, 60)
-															.map((s) => {
-																const checked = roleCustomSkills.includes(s.name);
-																return (
-																	<label key={s.name} className="bundle-skill-row">
-																		<input
-																			type="checkbox"
-																			checked={checked}
-																			onChange={(e) => {
-																				const on = e.target.checked;
-																				setRoleCustomSkills((prev) =>
-																					on ? [...prev, s.name] : prev.filter((n) => n !== s.name),
-																				);
-																			}}
-																		/>
-																		<span className="bundle-skill-meta">
-																			<strong style={{ fontSize: "12px" }}>{s.name}</strong>
-																			<div className="mono-sm">{s.description}</div>
-																		</span>
-																	</label>
-																);
-															})}
-													</div>
-												</div>
-											)}
-
-											<label className="form-field">
-												<span>助手系统提示词（主会话与 spawn_subagent 子代理共用）</span>
-												<textarea
-													id="rolePromptAddonInput"
-													className="input-control"
-													rows={4}
-													value={rolePromptAddon}
-													onChange={(e) => setRolePromptAddon(e.target.value)}
-												/>
-											</label>
-
-											<div style={{ display: "flex", justifyContent: "flex-end" }}>
-												<button
-													type="button"
-													id="btnSaveRoleProfile"
-													className="btn-primary"
-													disabled={roleEditBusy}
-													onClick={async () => {
-														setRoleEditBusy(true);
-														try {
-															const res = await api.updateRoleProfile(
-																activeRoleEdit.id,
-																{
-																	skillMode: roleSkillMode,
-																	customSkills: roleCustomSkills,
-																	promptAddon: rolePromptAddon,
-																	workspaceId: activeWsId || undefined,
-																},
-															);
-															setRoleProfiles(res.profiles);
-															showToast(`已保存助手「${activeRoleEdit.name}」装配配置`);
-														} catch (err) {
-															showToast(`保存失败：${err instanceof Error ? err.message : String(err)}`);
-														} finally {
-															setRoleEditBusy(false);
-														}
-													}}
-												>
-													{roleEditBusy ? "保存中..." : "保存助手配置"}
-												</button>
-											</div>
-										</div>
-									)}
-								</div>
-							</div>
-						)}
-
 						{settingsTab === "providers" && (
 							<ProvidersSettingsPanel
 								providers={providers}
@@ -1015,424 +190,19 @@ export function SettingsModalShell() {
 							/>
 						)}
 
+						{settingsTab === "workspace" && <WorkspaceSettingsTab />}
+
+						{settingsTab === "assistants" && <PacksRolesSettingsTab />}
+
+						{settingsTab === "mcp" && <McpSettingsTab />}
+
+						{settingsTab === "kb" && <KbSkillsSettingsTab />}
+
 						{settingsTab === "security" && (
 							<SecuritySettingsTab
 								activeWorkspace={activeWorkspace}
 								onToggleMode={handleToggleMode}
 							/>
-						)}
-
-						{settingsTab === "mcp" && (
-							<>
-								{mcpPresets.length > 0 && (
-									<div className="inspector-card">
-										<div className="section-header">
-											<span>检测到的本地 MCP 预设</span>
-										</div>
-										<div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-											{mcpPresets.map((preset) => {
-												const alreadyAdded = mcpServers.some((s) => s.server.name === preset.name);
-												return (
-													<button
-														key={preset.id}
-														type="button"
-														id={`btnInstallMcpPreset-${preset.id}`}
-														className="btn-secondary"
-														disabled={!preset.available || !activeWsId || alreadyAdded}
-														onClick={async () => {
-															if (!activeWsId) return;
-															const res = await api.addMcpServer(activeWsId, {
-																name: preset.name,
-																transport: preset.transport,
-																command: preset.command,
-																args: preset.args,
-															});
-															setMcpServers((prev) => [...prev, res.server]);
-															showToast(`已添加 MCP：${preset.name}`);
-														}}
-													>
-														{alreadyAdded
-															? `${preset.name}（已添加）`
-															: preset.available
-																? `+ 一键安装 ${preset.name}`
-																: `${preset.name}（未检测到文件）`}
-													</button>
-												);
-											})}
-											<button
-												type="button"
-												id="btnToggleMcpJson"
-												className="btn-xs"
-												onClick={() => setMcpJsonOpen((v) => !v)}
-											>
-												{mcpJsonOpen ? "收起 JSON 导入" : "粘贴 mcpServers JSON"}
-											</button>
-										</div>
-									</div>
-								)}
-
-								{mcpJsonOpen && (
-									<div className="inspector-card" id="mcpJsonImportCard">
-										<div className="section-header">
-											<span>批量导入标准 mcpServers JSON</span>
-										</div>
-										<textarea
-											id="mcpJsonInput"
-											className="input-control"
-											rows={5}
-											value={mcpJsonText}
-											onChange={(e) => setMcpJsonText(e.target.value)}
-											placeholder='{"mcpServers":{"my-tool":{"command":"node","args":["index.js"]}}}'
-										/>
-										<div style={{ display: "flex", justifyContent: "flex-end" }}>
-											<button
-												type="button"
-												id="btnImportMcpJson"
-												className="btn-primary"
-												disabled={!activeWsId || !mcpJsonText.trim()}
-												onClick={async () => {
-													if (!activeWsId) return;
-													try {
-														const res = await api.importMcpJson(activeWsId, mcpJsonText);
-														setMcpServers(() => res.servers);
-														setMcpJsonText("");
-														setMcpJsonOpen(false);
-														showToast(`成功导入 ${res.added.length} 个 MCP 服务`);
-													} catch (err) {
-														showToast(err instanceof Error ? err.message : "JSON 导入失败");
-													}
-												}}
-											>
-												导入并连接
-											</button>
-										</div>
-									</div>
-								)}
-
-								<form
-									className="inspector-card"
-									onSubmit={async (e) => {
-										e.preventDefault();
-										if (!activeWsId || !mcpName.trim()) return;
-										const args = mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [];
-										const res = await api.addMcpServer(activeWsId, {
-											name: mcpName.trim(),
-											transport: mcpTransport,
-											command: mcpTransport === "stdio" ? mcpCommand.trim() : undefined,
-											args: mcpTransport === "stdio" ? args : undefined,
-											url: mcpTransport === "http" ? mcpUrl.trim() : undefined,
-										});
-										setMcpServers((prev) => [...prev, res.server]);
-										setMcpName("");
-										setMcpCommand("");
-										setMcpArgs("");
-										setMcpUrl("");
-										showToast(`MCP ${res.server.server.name}：${res.server.connected ? "连接成功" : "连接失败"}`);
-									}}
-								>
-									<div className="section-header">
-										<span>手动添加 MCP 服务 (Hanako Stdio / AutoHttp)</span>
-									</div>
-									<div style={{ display: "flex", gap: "6px" }}>
-										<input
-											id="mcpNameInput"
-											className="input-control"
-											value={mcpName}
-											onChange={(e) => setMcpName(e.target.value)}
-											placeholder="服务名称"
-										/>
-										<select
-											id="mcpTransportSelect"
-											className="select-control"
-											style={{ width: "100px" }}
-											value={mcpTransport}
-											onChange={(e) => setMcpTransport(e.target.value as "stdio" | "http")}
-										>
-											<option value="stdio">stdio</option>
-											<option value="http">http</option>
-										</select>
-									</div>
-									{mcpTransport === "stdio" ? (
-										<div style={{ display: "flex", gap: "6px" }}>
-											<input
-												id="mcpCommandInput"
-												className="input-control"
-												value={mcpCommand}
-												onChange={(e) => setMcpCommand(e.target.value)}
-												placeholder="启动命令（如 npx / node）"
-											/>
-											<input
-												id="mcpArgsInput"
-												className="input-control"
-												value={mcpArgs}
-												onChange={(e) => setMcpArgs(e.target.value)}
-												placeholder="参数列表（空格分隔）"
-											/>
-										</div>
-									) : (
-										<input
-											id="mcpUrlInput"
-											className="input-control"
-											value={mcpUrl}
-											onChange={(e) => setMcpUrl(e.target.value)}
-											placeholder="http://127.0.0.1:8000/mcp"
-										/>
-									)}
-									<button type="submit" id="btnAddMcp" className="btn-primary">
-										添加并连接
-									</button>
-								</form>
-
-								{mcpServers.length === 0 ? (
-									<div className="inspector-card"><span className="mono-sm">当前工作区尚未添加任何 MCP 服务。</span></div>
-								) : (
-									mcpServers.map((st) => (
-										<div key={st.server.id} className="inspector-card">
-											<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-												<strong>{st.server.name} ({st.server.transport})</strong>
-												<span className={`badge ${st.connected ? "ok" : st.server.enabled ? "danger" : ""}`}>
-													{st.connected ? `${st.tools.length} 个工具` : st.server.enabled ? "连接异常" : "已停用"}
-												</span>
-											</div>
-											<div className="mono-sm">
-												{st.server.transport === "stdio" ? `${st.server.command} ${st.server.args_json}` : st.server.url}
-											</div>
-											{st.error && <div className="mono-sm" style={{ color: "var(--danger)" }}>{st.error}</div>}
-											{st.tools.length > 0 && (() => {
-												const disabledSet = new Set(st.disabledTools || []);
-												const enabledCount = st.tools.filter((t) => !disabledSet.has(t.name)).length;
-												return (
-													<div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-														<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-															<span className="mono-sm">工具级上下文过滤：已启用 {enabledCount} / {st.tools.length}</span>
-															<div style={{ display: "flex", gap: "4px" }}>
-																<button
-																	type="button"
-																	className="btn-xs"
-																	onClick={async () => {
-																		const res = await api.setMcpDisabledTools(st.server.id, []);
-																		setMcpServers((prev) =>
-																			prev.map((s) => (s.server.id === st.server.id ? res.server : s)),
-																		);
-																	}}
-																>
-																	全开
-																</button>
-																<button
-																	type="button"
-																	className="btn-xs"
-																	onClick={async () => {
-																		const res = await api.setMcpDisabledTools(
-																			st.server.id,
-																			st.tools.map((t) => t.name),
-																		);
-																		setMcpServers((prev) =>
-																			prev.map((s) => (s.server.id === st.server.id ? res.server : s)),
-																		);
-																	}}
-																>
-																	全关
-																</button>
-															</div>
-														</div>
-														<div style={{ display: "flex", gap: "4px", flexWrap: "wrap" }}>
-															{st.tools.map((tool) => {
-																const isOn = !disabledSet.has(tool.name);
-																return (
-																	<button
-																		key={tool.name}
-																		type="button"
-																		data-mcp-tool={`${st.server.id}:${tool.name}`}
-																		className={`btn-xs toggle-pill${isOn ? " on" : ""}`}
-																		onClick={async () => {
-																			const nextDisabled = isOn
-																				? [...disabledSet, tool.name]
-																				: [...disabledSet].filter((x) => x !== tool.name);
-																			const res = await api.setMcpDisabledTools(st.server.id, nextDisabled);
-																			setMcpServers((prev) =>
-																				prev.map((s) => (s.server.id === st.server.id ? res.server : s)),
-																			);
-																		}}
-																	>
-																		{tool.name}
-																	</button>
-																);
-															})}
-														</div>
-													</div>
-												);
-											})()}
-											<div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
-												<button
-													type="button"
-													className="btn-xs"
-													onClick={async () => {
-														const res = await api.toggleMcpServer(st.server.id, !st.server.enabled);
-														setMcpServers((prev) => prev.map((s) => (s.server.id === st.server.id ? res.server : s)));
-													}}
-												>
-													{st.server.enabled ? "停用" : "启用"}
-												</button>
-												<button
-													type="button"
-													className="btn-xs"
-													onClick={async () => {
-														const res = await api.reconnectMcpServer(st.server.id);
-														setMcpServers((prev) => prev.map((s) => (s.server.id === st.server.id ? res.server : s)));
-													}}
-												>
-													重连
-												</button>
-												<button
-													type="button"
-													className="btn-danger"
-													onClick={async () => {
-														await api.deleteMcpServer(st.server.id);
-														setMcpServers((prev) => prev.filter((s) => s.server.id !== st.server.id));
-													}}
-												>
-													移除
-												</button>
-											</div>
-										</div>
-									))
-								)}
-							</>
-						)}
-
-						{settingsTab === "kb" && (
-							<>
-								<div className="inspector-card">
-									<div className="section-header">
-										<span>本地安全知识库一键挂载</span>
-									</div>
-									<div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-										{kbPresets.map((preset, idx) => {
-											const mounted = kbSources.some(
-												(s) => s.root_path.toLowerCase() === preset.rootPath.toLowerCase(),
-											);
-											return (
-												<button
-													key={preset.rootPath}
-													type="button"
-													id={`btnMountKbPreset-${idx}`}
-													className="btn-secondary"
-													disabled={!preset.exists || !activeWsId || mounted}
-													onClick={async () => {
-														if (!activeWsId) return;
-														const res = await api.mountKbSource(activeWsId, {
-															name: preset.name,
-															rootPath: preset.rootPath,
-															kind: preset.kind,
-															enabled: true,
-														});
-														setKbSources((prev) => [...prev, res.source]);
-														showToast(`已挂载知识库：${preset.name}`);
-													}}
-												>
-													{mounted
-														? `${preset.name}（已挂载）`
-														: preset.exists
-															? `+ 挂载 ${preset.name}`
-															: `${preset.name}（路径不存在）`}
-												</button>
-											);
-										})}
-									</div>
-								</div>
-
-								<form
-									className="inspector-card"
-									onSubmit={async (e) => {
-										e.preventDefault();
-										if (!activeWsId || !kbName.trim() || !kbPath.trim()) return;
-										try {
-											const res = await api.mountKbSource(activeWsId, {
-												name: kbName.trim(),
-												rootPath: kbPath.trim(),
-												kind: kbKind,
-												enabled: true,
-											});
-											setKbSources((prev) => [...prev, res.source]);
-											setKbName("");
-											setKbPath("");
-											showToast(`已挂载知识库：${res.source.name}`);
-										} catch (err) {
-											showToast(err instanceof Error ? err.message : "挂载失败");
-										}
-									}}
-								>
-									<div className="section-header">
-										<span>挂载自定义知识库目录（只读）</span>
-									</div>
-									<div style={{ display: "flex", gap: "6px" }}>
-										<input
-											id="kbNameInput"
-											className="input-control"
-											value={kbName}
-											onChange={(e) => setKbName(e.target.value)}
-											placeholder="显示名称"
-										/>
-										<select
-											id="kbKindSelect"
-											className="select-control"
-											style={{ width: "130px" }}
-											value={kbKind}
-											onChange={(e) => setKbKind(e.target.value)}
-										>
-											<option value="markdown">markdown</option>
-											<option value="ctf">ctf</option>
-											<option value="pwn">pwn</option>
-										</select>
-									</div>
-									<div style={{ display: "flex", gap: "6px" }}>
-										<input
-											id="kbPathInput"
-											className="input-control"
-											value={kbPath}
-											onChange={(e) => setKbPath(e.target.value)}
-											placeholder="本地目录（如 /path/to/security-kb）"
-										/>
-										<button type="submit" id="btnMountKb" className="btn-primary">
-											挂载
-										</button>
-									</div>
-								</form>
-
-								{kbSources.map((kb) => (
-									<div key={kb.id} className="inspector-card">
-										<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-											<strong>{kb.name}</strong>
-											<span className={`badge ${kb.enabled === 1 ? "ok" : ""}`}>
-												{kb.enabled === 1 ? "已启用" : "已停用"} / {kb.file_count} 篇文档
-											</span>
-										</div>
-										<div className="mono-sm">{kb.root_path}</div>
-										<div style={{ display: "flex", gap: "6px", justifyContent: "flex-end" }}>
-											<button
-												type="button"
-												className="btn-xs"
-												onClick={async () => {
-													const res = await api.toggleKbSource(kb.id, kb.enabled !== 1);
-													setKbSources((prev) => prev.map((x) => (x.id === kb.id ? res.source : x)));
-												}}
-											>
-												{kb.enabled === 1 ? "停用" : "启用"}
-											</button>
-											<button
-												type="button"
-												className="btn-danger"
-												onClick={async () => {
-													await api.deleteKbSource(kb.id);
-													setKbSources((prev) => prev.filter((x) => x.id !== kb.id));
-												}}
-											>
-												卸载
-											</button>
-										</div>
-									</div>
-								))}
-							</>
 						)}
 
 						{settingsTab === "browser" && (
@@ -1447,12 +217,7 @@ export function SettingsModalShell() {
 							/>
 						)}
 
-						{settingsTab === "general" && (
-							<GeneralSettingsTab
-								onResetLayout={resetLayout}
-								onToast={showToast}
-							/>
-						)}
+						{settingsTab === "general" && <GeneralSettingsTab />}
 					</div>
 				</div>
 			</div>

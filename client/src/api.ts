@@ -30,15 +30,18 @@ import type {
 	ProviderFetchModelsResult,
 	ProviderSummary,
 	ProviderTestResult,
+	QuickSetupProviderResult,
 	RoleProfileDef,
 	RoleSkillMode,
 	Session,
+	SessionSearchHit,
 	SkillBundle,
 	SkillInfo,
 	SkillSource,
 	SubagentRun,
 	SubagentSpawnMode,
 	ToolpackView,
+	UserPreferences,
 	WorkflowRun,
 	Workspace,
 	WorkspaceExecStatus,
@@ -87,6 +90,21 @@ export const api = {
 		req<ProviderFetchModelsResult>("/api/providers/fetch-models", {
 			method: "POST",
 			body: JSON.stringify(payload),
+		}),
+	quickSetupProvider: (
+		id: string,
+		body: {
+			displayName?: string;
+			baseUrl?: string;
+			api?: string;
+			apiKey?: string;
+			headers?: Record<string, string>;
+			autoEnableCount?: number;
+		},
+	) =>
+		req<QuickSetupProviderResult>(`/api/providers/${encodeURIComponent(id)}/quick-setup`, {
+			method: "POST",
+			body: JSON.stringify(body ?? {}),
 		}),
 	saveProvider: (
 		id: string,
@@ -393,10 +411,31 @@ export const api = {
 			method: "POST",
 			body: JSON.stringify({ title }),
 		}),
-	renameSession: (sessionId: string, title: string) =>
-		req<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+	renameSession: (sessionId: string, titleOrPatch: string | { title?: string; archived?: boolean }) => {
+		const payload =
+			typeof titleOrPatch === "string"
+				? { title: titleOrPatch }
+				: titleOrPatch && typeof titleOrPatch === "object"
+					? titleOrPatch
+					: {};
+		return req<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
 			method: "PATCH",
-			body: JSON.stringify({ title }),
+			body: JSON.stringify(payload),
+		});
+	},
+	searchWorkspaceSessions: (workspaceId: string, query: string) =>
+		req<{ results: SessionSearchHit[] }>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/sessions/search?q=${encodeURIComponent(query)}`,
+		),
+	exportSessionMarkdown: (sessionId: string) =>
+		req<{ filename: string; content: string }>(
+			`/api/sessions/${encodeURIComponent(sessionId)}/export?format=markdown`,
+		),
+	getPreferences: () => req<{ preferences: UserPreferences }>("/api/preferences"),
+	savePreferences: (patch: Partial<UserPreferences>) =>
+		req<{ preferences: UserPreferences }>("/api/preferences", {
+			method: "PUT",
+			body: JSON.stringify({ preferences: patch }),
 		}),
 	deleteSession: (sessionId: string) =>
 		req<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),

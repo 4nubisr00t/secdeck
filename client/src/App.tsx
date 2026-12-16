@@ -3,6 +3,7 @@ import { api } from "./api";
 import { AppTitlebar } from "./components/app/AppTitlebar";
 import { ChatSidebar } from "./components/app/ChatSidebar";
 import { ChatPage } from "./components/chat/ChatPage";
+import { CommandPalette } from "./components/common/CommandPalette";
 import { RegionalErrorBoundary } from "./components/common/ErrorBoundary";
 import { QuickStartGuideModal } from "./components/guide/QuickStartGuideModal";
 import { OpsGraphPanel } from "./components/ops/OpsGraphPanel";
@@ -17,12 +18,13 @@ import type { PromptImageAttachment, ThinkingLevel } from "./types";
 
 const WS_INITIAL_RECONNECT_MS = 1000;
 const WS_MAX_RECONNECT_MS = 15000;
+const SPLIT_SIDEBAR_COLLAPSE_BELOW = 1360;
 
 export function App() {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
-	const opsOpen = useWorkbenchStore((s) => s.opsOpen);
-	const opsFullscreen = useWorkbenchStore((s) => s.opsFullscreen);
+	const workspaceMode = useWorkbenchStore((s) => s.workspaceMode);
+	const theme = useWorkbenchStore((s) => s.theme);
 	const toast = useWorkbenchStore((s) => s.toast);
 
 	const initLoad = useWorkbenchStore((s) => s.initLoad);
@@ -39,11 +41,65 @@ export function App() {
 	const { startResize } = usePanelResize();
 
 	useEffect(() => {
-		document.documentElement.dataset.theme = "midnight";
 		initLoad().catch((err) => {
 			showToast(`初始化失败：${err instanceof Error ? err.message : String(err)}`);
 		});
 	}, [initLoad, showToast]);
+
+	// Theme is owned by the store (loaded from /api/preferences); never hardcode a fixed theme here.
+	useEffect(() => {
+		document.documentElement.dataset.theme = theme;
+	}, [theme]);
+
+	// Auto-collapse the sidebar when entering/sizing into split mode on a narrow viewport so the two panes never squeeze.
+	useEffect(() => {
+		const guardSplitViewport = () => {
+			if (typeof window === "undefined") return;
+			if (window.innerWidth >= SPLIT_SIDEBAR_COLLAPSE_BELOW) return;
+			const st = useWorkbenchStore.getState();
+			if (st.workspaceMode === "split" && st.sidebarOpen) {
+				st.toggleSidebar();
+			}
+		};
+		guardSplitViewport();
+		window.addEventListener("resize", guardSplitViewport);
+		return () => window.removeEventListener("resize", guardSplitViewport);
+	}, [workspaceMode]);
+
+	// Global shell shortcuts: Ctrl/Cmd+K command palette, Ctrl+1/2/3 layout modes, Ctrl+B sidebar.
+	useEffect(() => {
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+			const key = e.key.toLowerCase();
+			const st = useWorkbenchStore.getState();
+			if (key === "k") {
+				e.preventDefault();
+				st.toggleCommandPalette();
+				return;
+			}
+			if (key === "b") {
+				e.preventDefault();
+				st.toggleSidebar();
+				return;
+			}
+			if (key === "1") {
+				e.preventDefault();
+				st.setWorkspaceMode("chat");
+				return;
+			}
+			if (key === "2") {
+				e.preventDefault();
+				st.setWorkspaceMode("split");
+				return;
+			}
+			if (key === "3") {
+				e.preventDefault();
+				st.setWorkspaceMode("canvas");
+			}
+		};
+		window.addEventListener("keydown", onKeyDown);
+		return () => window.removeEventListener("keydown", onKeyDown);
+	}, []);
 
 	useEffect(() => {
 		if (!activeSessionId) {
@@ -164,6 +220,34 @@ export function App() {
 		}
 	}
 
+	const handleExportSession = useCallback(
+		async (sessionId?: string) => {
+			const targetId = sessionId || useWorkbenchStore.getState().activeSessionId;
+			if (!targetId) {
+				showToast("当前没有可导出的会话");
+				return;
+			}
+			try {
+				const res = await api.exportSessionMarkdown(targetId);
+				const filename = res.filename || `session-${targetId}.md`;
+				const blob = new Blob([res.content ?? ""], { type: "text/markdown;charset=utf-8" });
+				const url = URL.createObjectURL(blob);
+				const link = document.createElement("a");
+				link.href = url;
+				link.download = filename;
+				link.style.display = "none";
+				document.body.appendChild(link);
+				link.click();
+				link.remove();
+				setTimeout(() => URL.revokeObjectURL(url), 1000);
+				showToast(`已导出 Markdown：${filename}`);
+			} catch (err) {
+				showToast(`导出会话失败：${err instanceof Error ? err.message : String(err)}`);
+			}
+		},
+		[showToast],
+	);
+
 	function handleSendPrompt(text: string, mode?: "steer" | "followUp", images?: PromptImageAttachment[]) {
 		const sent = sendWs({
 			type: mode || "prompt",
@@ -180,12 +264,13 @@ export function App() {
 		<div className="app-shell">
 			<AppTitlebar />
 
-			<div className={opsOpen && opsFullscreen ? "app ops-fullscreen" : "app"}>
+			<div className="app-stage" data-mode={workspaceMode}>
 				<RegionalErrorBoundary region="侧边栏" resetKeys={[activeWsId]}>
 					<ChatSidebar
 						onNewSession={handleCreateSession}
 						onForkSession={handleForkSession}
 						onCompactSession={() => sendWs({ type: "compact" })}
+						onExportSession={handleExportSession}
 						onDeleteSession={handleDeleteSession}
 						onStartResize={(e) => startResize("sidebar", e)}
 					/>
@@ -203,10 +288,21 @@ export function App() {
 					/>
 				</RegionalErrorBoundary>
 
+				{workspaceMode === "split" && (
+					<div
+						className="split-resizer"
+						role="separator"
+						aria-orientation="vertical"
+						aria-label="调整对话与画布分屏比例"
+						onMouseDown={(e) => startResize("ops", e)}
+					/>
+				)}
+
 				<RegionalErrorBoundary region="作战图谱" resetKeys={[activeWsId]}>
 					<OpsGraphPanel onStartResize={(e) => startResize("ops", e)} />
 				</RegionalErrorBoundary>
 
+				{/* Secondary utility drawers: only rendered as right-side overlays when explicitly opened. */}
 				<RegionalErrorBoundary region="预览工作区" resetKeys={[activeWsId]}>
 					<PreviewPanel onStartResize={(e) => startResize("preview", e)} />
 				</RegionalErrorBoundary>
@@ -230,6 +326,16 @@ export function App() {
 
 			<RegionalErrorBoundary region="文件夹选择器">
 				<FolderPickerModal />
+			</RegionalErrorBoundary>
+
+			<RegionalErrorBoundary region="命令面板">
+				<CommandPalette
+					onNewSession={handleCreateSession}
+					onCompactSession={() => sendWs({ type: "compact" })}
+					onSelectModel={(provider, modelId) => sendWs({ type: "set_model", provider, modelId })}
+					onSelectRoleProfile={(profileId) => sendWs({ type: "set_role_profile", profileId })}
+					onExportSession={handleExportSession}
+				/>
 			</RegionalErrorBoundary>
 
 			{toast && <div className="toast-bar">{toast}</div>}

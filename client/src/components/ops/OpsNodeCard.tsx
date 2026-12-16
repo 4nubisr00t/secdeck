@@ -40,25 +40,16 @@ const STATUS_LABELS: Record<string, string> = {
 	dead_end: "死胡同",
 	confirmed: "已确认",
 	hypothesis: "待验证",
-	verified_poc: "PoC已验证",
+	verified_poc: "PoC 已验证",
 	false_positive: "误报",
+	open: "待处理",
 };
 
 const VERDICT_BADGES: Partial<Record<HumanVerdict, string>> = {
-	confirmed: "✅ 已确认",
-	refuted: "❌ 证伪",
-	waived: "⏭️ 跳过",
+	confirmed: "已确认",
+	refuted: "证伪",
+	waived: "跳过",
 };
-
-const BRANCH_COLORS = ["#38bdf8", "#a78bfa", "#34d399", "#f472b6", "#fbbf24", "#fb923c"];
-
-function branchColor(seed: string): string {
-	let hash = 0;
-	for (let i = 0; i < seed.length; i += 1) {
-		hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
-	}
-	return BRANCH_COLORS[hash % BRANCH_COLORS.length];
-}
 
 function parseJsonObject<T extends object>(rawJson: string | undefined, fallback: T): T {
 	if (!rawJson) return fallback;
@@ -90,9 +81,17 @@ function countActiveHints(rawJson: string | undefined): number {
 	}
 }
 
-function badgeTone(node: OpsNode): string {
-	if (node.status === "verified_poc" || node.status === "confirmed" || node.status === "covered") return "ok";
-	if (node.status === "dead_end" || node.status === "false_positive" || node.status === "out_of_scope") return "danger";
+function statusDotTone(node: OpsNode): string {
+	if (node.status === "verified_poc" || node.status === "confirmed" || node.status === "covered") {
+		return "ok";
+	}
+	if (
+		node.status === "dead_end" ||
+		node.status === "false_positive" ||
+		node.status === "out_of_scope"
+	) {
+		return "danger";
+	}
 	if (
 		node.status === "scanning" ||
 		node.status === "in_progress" ||
@@ -113,6 +112,7 @@ export function OpsNodeCard({ data }: NodeProps) {
 
 	const typeLabel = TYPE_LABELS[raw.node_type] || raw.node_type;
 	const statusText = STATUS_LABELS[raw.status] || raw.status;
+	const statusTone = statusDotTone(raw);
 
 	const domainPayload = parseJsonObject<ReverseDomainPayload>(raw.domain_payload_json, {});
 	const semanticName = typeof domainPayload.semantic_name === "string" ? domainPayload.semantic_name.trim() : "";
@@ -121,6 +121,7 @@ export function OpsNodeCard({ data }: NodeProps) {
 	const hasDualName = Boolean(semanticName || originalName);
 
 	const activeHintsCount = countActiveHints(raw.human_hints_json);
+	const summary = raw.summary?.trim() ?? "";
 
 	const metaObj = parseJsonObject<{ memberIds?: unknown; memberCount?: unknown }>(raw.meta_json, {});
 	const memberCount = Array.isArray(metaObj.memberIds)
@@ -131,13 +132,11 @@ export function OpsNodeCard({ data }: NodeProps) {
 
 	const isGroup = raw.node_type === "group";
 	const isCollapsed = raw.is_collapsed === 1;
-
 	const isLive = Boolean(liveStream?.isLive) || raw.status === "in_progress" || raw.status === "running";
 	const verdict = raw.human_verdict && raw.human_verdict !== "unreviewed" ? raw.human_verdict : null;
 	const verdictLabel = verdict ? VERDICT_BADGES[verdict] ?? null : null;
-
-	const branchSeed = raw.subagent_run_id || "";
-	const branchTint = branchSeed ? branchColor(branchSeed) : "";
+	const typeMeta = isGroup ? (isCollapsed ? "已折叠" : "展开") : raw.subtype?.trim() || "";
+	const hasFooter = Boolean(verdictLabel) || activeHintsCount > 0 || Boolean(reAddress) || isGroup;
 
 	const cardClassName = [
 		"ops-node-card",
@@ -151,64 +150,54 @@ export function OpsNodeCard({ data }: NodeProps) {
 		.join(" ");
 
 	return (
-		<div className={cardClassName} style={branchTint ? { borderTopColor: branchTint } : undefined}>
+		<div
+			className={cardClassName}
+			onDoubleClick={(e) => {
+				e.stopPropagation();
+				openNodeWindow(raw.id);
+			}}
+		>
 			<Handle type="target" position={Position.Left} className="ops-node-handle" />
 
 			<div className="ops-node-quick-actions nodrag nopan">
 				<button
 					type="button"
 					className="ops-node-quick-btn"
-					title="深挖窗口"
-					aria-label="深挖窗口"
+					title="深挖"
+					aria-label="深挖"
+					style={{ width: "auto", padding: "0 6px" }}
 					onMouseDown={(e) => e.stopPropagation()}
 					onClick={(e) => {
 						e.stopPropagation();
 						openNodeWindow(raw.id);
 					}}
 				>
-					🔍
+					深挖
 				</button>
 				{isGroup && (
 					<button
 						type="button"
 						className="ops-node-quick-btn"
-						title={isCollapsed ? "展开 / 折叠（当前已折叠）" : "展开 / 折叠（当前展开）"}
+						title={isCollapsed ? "展开宏节点" : "折叠宏节点"}
 						aria-label="展开 / 折叠"
+						style={{ width: "auto", padding: "0 6px" }}
 						onMouseDown={(e) => e.stopPropagation()}
 						onClick={(e) => {
 							e.stopPropagation();
 							typed.onToggleGroupCollapse?.(raw.id, raw.is_collapsed !== 1);
 						}}
 					>
-						{isCollapsed ? "▸" : "▾"}
+						{isCollapsed ? "展开" : "折叠"}
 					</button>
 				)}
 			</div>
 
 			<div className="ops-node-top">
-				<span className="ops-node-kind">
+				<span className="ops-node-kind" title={[typeLabel, typeMeta].filter(Boolean).join(" / ")}>
 					{typeLabel}
-					{isGroup
-						? ` / ${isCollapsed ? "已折叠" : "展开"}`
-						: raw.subtype
-							? ` / ${raw.subtype}`
-							: ""}
+					{typeMeta ? ` / ${typeMeta}` : ""}
 				</span>
 				<div className="ops-node-badges">
-					{isGroup && (
-						<span className="ops-group-count" title={`成员 ${memberCount} 个`}>
-							{memberCount} 成员
-						</span>
-					)}
-					{branchTint && (
-						<span
-							className="ops-badge-branch"
-							style={{ color: branchTint, borderColor: branchTint }}
-							title={`分支运行 ${branchSeed}`}
-						>
-							分支 {branchSeed.slice(0, 6)}
-						</span>
-					)}
 					{isLive && (
 						<span
 							className="ops-badge-live"
@@ -217,32 +206,19 @@ export function OpsNodeCard({ data }: NodeProps) {
 							{liveStream?.activeTool ? `⚡ ${liveStream.activeTool}` : "运行中"}
 						</span>
 					)}
-					{verdict && verdictLabel && (
-						<span className={`ops-badge-verdict is-${verdict}`} data-verdict={verdict}>
-							{verdictLabel}
-						</span>
-					)}
-					{activeHintsCount > 0 && (
-						<span className="ops-badge-hint" title={`人工提示 ${activeHintsCount} 条`}>
-							Hint ×{activeHintsCount}
-						</span>
-					)}
-					{reAddress && (
-						<span className="ops-badge-re-addr" title={`逆向地址 ${reAddress}`}>
-							{reAddress}
-						</span>
-					)}
-					{raw.priority && <span className="badge">{raw.priority}</span>}
-					{raw.severity && (
-						<span
-							className={`badge ${
-								raw.severity === "critical" || raw.severity === "high" ? "danger" : "warn"
-							}`}
-						>
-							{raw.severity.toUpperCase()}
-						</span>
-					)}
-					<span className={`badge ${badgeTone(raw)}`}>{statusText}</span>
+					<span
+						className={`status-dot${statusTone ? ` ${statusTone}` : ""}`}
+						title={`状态：${statusText}`}
+						aria-label={`状态：${statusText}`}
+						style={
+							isLive
+								? {
+										background: "var(--cyan)",
+										boxShadow: "0 0 0 3px rgba(var(--cyan-rgb), 0.16)",
+									}
+								: undefined
+						}
+					/>
 				</div>
 			</div>
 
@@ -260,9 +236,41 @@ export function OpsNodeCard({ data }: NodeProps) {
 				</div>
 			)}
 
-			{raw.summary && (
-				<div className="ops-node-summary" title={raw.summary}>
-					{raw.summary}
+			{summary && (
+				<div className="ops-node-summary" title={summary}>
+					{summary}
+				</div>
+			)}
+
+			{hasFooter && (
+				<div
+					className="ops-node-badges"
+					style={{ flexWrap: "wrap", justifyContent: "flex-start", gap: 4 }}
+				>
+					{verdict && verdictLabel && (
+						<span className={`ops-badge-verdict is-${verdict}`} data-verdict={verdict}>
+							{verdictLabel}
+						</span>
+					)}
+					{activeHintsCount > 0 && (
+						<span className="ops-badge-hint" title={`人工提示 ${activeHintsCount} 条`}>
+							Hint ×{activeHintsCount}
+						</span>
+					)}
+					{reAddress && (
+						<span
+							className="ops-badge-re-addr"
+							title={`逆向地址 ${reAddress}`}
+							style={{ maxWidth: 116, overflow: "hidden", textOverflow: "ellipsis" }}
+						>
+							{reAddress}
+						</span>
+					)}
+					{isGroup && (
+						<span className="ops-group-count" title={`成员 ${memberCount} 个`}>
+							{memberCount} 成员
+						</span>
+					)}
 				</div>
 			)}
 

@@ -1,6 +1,30 @@
 export type ApprovalMode = "supervised" | "auto";
 export type ExecBackendType = "host" | "wsl" | "docker";
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
+export type WorkspaceMode = "chat" | "split" | "canvas";
+export type UiTheme = "dark" | "light";
+
+export interface UserPreferences {
+	theme: UiTheme;
+	defaultLayoutMode: WorkspaceMode;
+	defaultModel: string;
+	pinnedModels: string[];
+	compactThresholdPct: number;
+}
+
+export interface StreamRetryNotice {
+	attempt: number;
+	maxAttempts: number;
+	reason: string;
+	delayMs: number;
+}
+
+export interface SessionSearchHit {
+	sessionId: string;
+	title: string;
+	updatedAt: number;
+	snippet: string;
+}
 
 export interface ExecBackendConfig {
 	wslDistro?: string;
@@ -315,6 +339,25 @@ export interface ProviderTestResult {
 	skipped?: string;
 	error?: string;
 	effectiveBaseUrl: string;
+	diagnosisCode?: string;
+	actionableHint?: string;
+}
+
+export interface QuickSetupProviderResult {
+	ok: boolean;
+	probe: ProviderTestResult;
+	fetchResult?: {
+		ok: boolean;
+		source: string;
+		note?: string;
+		error?: string;
+		models?: unknown[];
+	};
+	autoEnabledIds: string[];
+	provider?: ProviderSummary;
+	providers?: ProviderSummary[];
+	models?: ModelInfo[];
+	error?: string;
 }
 
 export interface ProviderFetchModelsResult {
@@ -383,9 +426,11 @@ export interface TodoItem {
 }
 
 export interface ContextUsageInfo {
-	tokens: number | null;
+	estimatedTokens: number;
 	contextWindow: number;
-	percent: number | null;
+	ratio: number;
+	tokens?: number | null;
+	percent?: number | null;
 }
 
 export interface SessionUsageStats {
