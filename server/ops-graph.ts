@@ -9,17 +9,28 @@ import {
 	deleteOpsNodeRow,
 	getOpsNodeById,
 	getWorkspaceById,
+	listCapabilitiesByWorkspace,
+	listFrontierByWorkspace,
 	listOpsEdgesByWorkspace,
 	listOpsNodesByWorkspace,
+	setOpsNodeGroup,
 	updateOpsNodeRow,
+	upsertCapabilityItem,
+	upsertFrontierCell,
 	upsertOpsEdge,
 	upsertOpsNode,
 } from "./db.js";
 import type { SkillRegistry } from "./skill-registry.js";
+import type {
+	CapabilityItemRow,
+	CapabilityKind,
+	CoverageFrontierRow,
+	FrontierState,
+} from "./types-canvas.js";
 import type { WorkflowStepSpec } from "./workflow-engine.js";
 import { getWorkspaceScopePath, getWorkspaceStateDir } from "./workspace-manager.js";
 
-export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report";
+export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report" | "group" | "analysis";
 export type PentestPhase = "recon" | "attack_surface" | "exploitation" | "verification" | "reporting";
 
 export const PENTEST_PHASES: Array<{ id: PentestPhase; label: string; guidance: string }> = [
@@ -73,6 +84,10 @@ export interface OpsGraphStats {
 	findingsConfirmed: number;
 	findingsHypothesis: number;
 	reportsTotal: number;
+	groupsTotal: number;
+	capabilitiesActive: number;
+	frontierOpen: number;
+	humanConfirmed: number;
 }
 
 export interface OpsGraphSnapshot {
@@ -80,6 +95,8 @@ export interface OpsGraphSnapshot {
 	currentPhase: PentestPhase;
 	nodes: OpsNodeRow[];
 	edges: OpsEdgeRow[];
+	capabilities: CapabilityItemRow[];
+	frontier: CoverageFrontierRow[];
 	stats: OpsGraphStats;
 }
 
@@ -265,12 +282,15 @@ export class OpsGraphManager {
 		const scope = this.getScopeConfig(workspaceId);
 		const nodes = listOpsNodesByWorkspace(workspaceId);
 		const edges = listOpsEdgesByWorkspace(workspaceId);
+		const capabilities = listCapabilitiesByWorkspace(workspaceId);
+		const frontier = listFrontierByWorkspace(workspaceId);
 
 		const assets = nodes.filter((n) => n.node_type === "asset");
 		const intents = nodes.filter((n) => n.node_type === "intent");
 		const steps = nodes.filter((n) => n.node_type === "step");
 		const findings = nodes.filter((n) => n.node_type === "finding");
 		const reports = nodes.filter((n) => n.node_type === "report");
+		const groups = nodes.filter((n) => n.node_type === "group");
 
 		const stats: OpsGraphStats = {
 			assetsTotal: assets.length,
@@ -280,10 +300,16 @@ export class OpsGraphManager {
 			findingsConfirmed: findings.filter((f) => f.status === "verified_poc").length,
 			findingsHypothesis: findings.filter((f) => f.status === "hypothesis").length,
 			reportsTotal: reports.length,
+			groupsTotal: groups.length,
+			capabilitiesActive: capabilities.filter((c) => c.status === "active").length,
+			frontierOpen: frontier.filter(
+				(f) => f.state === "untested" || f.state === "running" || f.state === "vulnerable",
+			).length,
+			humanConfirmed: nodes.filter((n) => n.human_verdict === "confirmed").length,
 		};
 
 		const currentPhase = this.getWorkspacePhase(workspaceId);
-		return { scope, currentPhase, nodes, edges, stats };
+		return { scope, currentPhase, nodes, edges, capabilities, frontier, stats };
 	}
 
 	getWorkspacePhase(workspaceId: string): PentestPhase {
@@ -969,7 +995,16 @@ export class OpsGraphManager {
 			},
 		});
 
-		return [opsScopeGet, opsAssetUpsert, opsIntentManage, opsStepLog, opsFindingUpsert, opsPhaseReport, opsPhaseAdvance];
+		return [
+			opsScopeGet,
+			opsAssetUpsert,
+			opsIntentManage,
+			opsStepLog,
+			opsFindingUpsert,
+			opsPhaseReport,
+			opsPhaseAdvance,
+			...createOpsGraphTools(self, workspaceId, broadcast),
+		];
 	}
 
 	createExtensionFactory(workspaceId: string, skillRegistry?: SkillRegistry): ExtensionFactory {
@@ -1045,4 +1080,327 @@ export class OpsGraphManager {
 			});
 		};
 	}
+}
+
+// ── Canvas-First Framework-Agnostic Tools ──
+
+const CANVAS_DOMAIN_FIELDS = [
+	"original_name",
+	"semantic_name",
+	"address",
+	"raw_pseudocode",
+	"cleaned_code",
+	"raw_asm",
+	"extracted_data",
+	"repro_cmd",
+	"http_exchange",
+	"source_ref",
+	"capability_gained",
+] as const;
+
+function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {
+	if (!raw) return {};
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+			return parsed as Record<string, unknown>;
+		}
+	} catch {
+		/* ignore malformed JSON */
+	}
+	return {};
+}
+
+export function createOpsGraphTools(
+	managerOrWorkspaceId: OpsGraphManager | string,
+	workspaceIdOrBroadcast?: string | ((event: unknown) => void),
+	maybeBroadcast?: (event: unknown) => void,
+): ToolDefinition[] {
+	let manager: OpsGraphManager;
+	let workspaceId: string;
+	let broadcast: (event: unknown) => void;
+	if (typeof managerOrWorkspaceId === "string") {
+		manager = new OpsGraphManager();
+		workspaceId = managerOrWorkspaceId;
+		broadcast = typeof workspaceIdOrBroadcast === "function" ? workspaceIdOrBroadcast : () => {};
+	} else {
+		manager = managerOrWorkspaceId;
+		workspaceId = String(workspaceIdOrBroadcast ?? "");
+		broadcast = maybeBroadcast ?? (() => {});
+	}
+
+	const emitGraph = () => {
+		const graph = manager.getWorkspaceGraph(workspaceId);
+		broadcast({ type: "ops_graph_updated", workspaceId, graph });
+		return graph;
+	};
+
+	const canvasUpsertNode = defineTool({
+		name: "canvas_upsert_node",
+		label: "写入/更新画布节点",
+		description:
+			"Canvas-First standard node upsert compatible with reverse-engineering / pwn skill contracts. Stores domain payload incrementally in domain_payload_json and optionally links parent_ids as directed edges.",
+		parameters: Type.Object({
+			id: Type.Optional(Type.String({ description: "Optional existing node ID" })),
+			node_type: Type.Optional(
+				Type.String({
+					description:
+						"Node type: analysis (default) | group | scope | asset | intent | step | finding | report",
+				}),
+			),
+			subtype: Type.Optional(Type.String({ description: "Optional subtype / skill category" })),
+			label: Type.String({ description: "Node display label" }),
+			status: Type.Optional(Type.String({ description: "Node status" })),
+			severity: Type.Optional(Type.String({ description: "critical | high | medium | low | info" })),
+			priority: Type.Optional(Type.String({ description: "P0 | P1 | P2 | P3 | high | medium | low" })),
+			summary: Type.Optional(Type.String({ description: "Short summary" })),
+			body_md: Type.Optional(Type.String({ description: "Markdown body" })),
+			parent_ids: Type.Optional(Type.Array(Type.String(), { description: "Parent node IDs to link from" })),
+			edge_label: Type.Optional(Type.String({ description: "Label for created edges" })),
+			edge_relation: Type.Optional(Type.String({ description: "Relation for created edges (default links)" })),
+			group_id: Type.Optional(Type.String({ description: "Macro group node ID" })),
+			original_name: Type.Optional(Type.String({ description: "Reverse: original symbol/function name" })),
+			semantic_name: Type.Optional(Type.String({ description: "Reverse: inferred semantic name" })),
+			address: Type.Optional(Type.String({ description: "Reverse/pwn: address or offset" })),
+			raw_pseudocode: Type.Optional(Type.String({ description: "Reverse: raw decompiled pseudocode" })),
+			cleaned_code: Type.Optional(Type.String({ description: "Reverse: cleaned/reconstructed code" })),
+			raw_asm: Type.Optional(Type.String({ description: "Reverse: raw assembly" })),
+			extracted_data: Type.Optional(
+				Type.Union([
+					Type.Record(Type.String(), Type.Unknown()),
+					Type.Array(Type.Unknown()),
+					Type.String(),
+				]),
+			),
+			repro_cmd: Type.Optional(Type.String({ description: "Reproduction command" })),
+			http_exchange: Type.Optional(Type.String({ description: "HTTP request/response exchange evidence" })),
+			source_ref: Type.Optional(Type.String({ description: "Source file/line reference" })),
+			capability_gained: Type.Optional(Type.String({ description: "Capability gained from this node" })),
+			meta: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "Extra node metadata" })),
+		}),
+		async execute(_id, params) {
+			const existing = params.id?.trim() ? getOpsNodeById(params.id.trim()) : undefined;
+			const nodeType = params.node_type?.trim() || "analysis";
+			const nodeId =
+				params.id?.trim() || makeDeterministicId(nodeType, workspaceId, `${params.subtype || "item"}:${params.label}`);
+			const mergedDomain = parseJsonObject(existing?.domain_payload_json);
+			const paramRecord = params as unknown as Record<string, unknown>;
+			for (const field of CANVAS_DOMAIN_FIELDS) {
+				const value = paramRecord[field];
+				if (value !== undefined) mergedDomain[field] = value;
+			}
+			upsertOpsNode({
+				id: nodeId,
+				workspace_id: workspaceId,
+				node_type: nodeType,
+				subtype: params.subtype,
+				label: params.label,
+				status: params.status,
+				severity: params.severity,
+				priority: params.priority,
+				summary: params.summary,
+				body_md: params.body_md,
+				group_id: params.group_id,
+				domain_payload_json: JSON.stringify(mergedDomain),
+				meta: params.meta as Record<string, unknown> | undefined,
+			});
+			const relation = params.edge_relation?.trim() || "links";
+			const edgeLabel = params.edge_label || "";
+			const linkedParents: string[] = [];
+			for (const rawParent of params.parent_ids ?? []) {
+				const parentId = String(rawParent).trim();
+				if (!parentId || parentId === nodeId) continue;
+				if (!getOpsNodeById(parentId)) continue;
+				upsertOpsEdge({
+					workspace_id: workspaceId,
+					source_id: parentId,
+					target_id: nodeId,
+					relation,
+					label: edgeLabel,
+				});
+				linkedParents.push(parentId);
+			}
+			emitGraph();
+			const row = getOpsNodeById(nodeId);
+			return {
+				content: [
+					{
+						type: "text" as const,
+						text: `已写入画布节点 [${nodeId}] (${nodeType}) ${params.label}，父节点 ${linkedParents.length} 个。`,
+					},
+				],
+				details: { nodeId, nodeType, parentIds: linkedParents, node: row },
+			};
+		},
+	});
+
+	const canvasGroupNodes = defineTool({
+		name: "canvas_group_nodes",
+		label: "创建/更新画布宏节点分组",
+		description:
+			"Create or update a node_type=group macro node, bind member node_ids via group_id, and store memberIds plus aggregate stats in meta_json.",
+		parameters: Type.Object({
+			group_id: Type.Optional(Type.String({ description: "Optional existing group node ID" })),
+			label: Type.String({ description: "Group label" }),
+			summary: Type.Optional(Type.String({ description: "Group summary" })),
+			node_ids: Type.Array(Type.String(), { description: "Member node IDs to bind into this group" }),
+			collapsed: Type.Optional(Type.Boolean({ description: "Whether the group is collapsed on the canvas" })),
+			parent_ids: Type.Optional(Type.Array(Type.String(), { description: "Optional parent node IDs for the group" })),
+		}),
+		async execute(_id, params) {
+			const groupId =
+				params.group_id?.trim() || makeDeterministicId("group", workspaceId, params.label);
+			const existing = getOpsNodeById(groupId);
+			const memberIds = [
+				...new Set((params.node_ids || []).map((id) => String(id).trim()).filter((id) => id && id !== groupId)),
+			];
+			const byType: Record<string, number> = {};
+			const byStatus: Record<string, number> = {};
+			const bySeverity: Record<string, number> = {};
+			let existingCount = 0;
+			for (const memberId of memberIds) {
+				const member = getOpsNodeById(memberId);
+				if (!member) continue;
+				existingCount += 1;
+				byType[member.node_type] = (byType[member.node_type] || 0) + 1;
+				byStatus[member.status] = (byStatus[member.status] || 0) + 1;
+				if (member.severity) bySeverity[member.severity] = (bySeverity[member.severity] || 0) + 1;
+			}
+			upsertOpsNode({
+				id: groupId,
+				workspace_id: workspaceId,
+				node_type: "group",
+				subtype: existing?.subtype || "group",
+				label: params.label,
+				status: existing?.status || "covered",
+				summary: params.summary,
+				body_md: existing?.body_md ?? "",
+				is_collapsed:
+					params.collapsed !== undefined ? (params.collapsed ? 1 : 0) : undefined,
+				meta: {
+					memberIds,
+					memberCount: memberIds.length,
+					existingCount,
+					aggregate: {
+						byType,
+						byStatus,
+						bySeverity,
+					},
+					byType,
+					byStatus,
+					bySeverity,
+				},
+			});
+			setOpsNodeGroup(memberIds, groupId);
+			for (const rawParent of params.parent_ids ?? []) {
+				const parentId = String(rawParent).trim();
+				if (!parentId || parentId === groupId) continue;
+				if (!getOpsNodeById(parentId)) continue;
+				upsertOpsEdge({
+					workspace_id: workspaceId,
+					source_id: parentId,
+					target_id: groupId,
+					relation: "contains",
+					label: "分组",
+				});
+			}
+			emitGraph();
+			const group = getOpsNodeById(groupId);
+			return {
+				content: [
+					{
+						type: "text" as const,
+						text: `已归组宏节点 [${groupId}] ${params.label}，成员 ${memberIds.length} 个，折叠=${group?.is_collapsed ? "是" : "否"}。`,
+					},
+				],
+				details: { groupId, memberIds, collapsed: Boolean(group?.is_collapsed), group },
+			};
+		},
+	});
+
+	const canvasRecordCapability = defineTool({
+		name: "canvas_record_capability",
+		label: "记录全局能力账本条目",
+		description:
+			"Record or update a capability (credential, session, key, offset, primitive, endpoint, symbol) in the workspace-global capability_ledger shared by all parallel subagents.",
+		parameters: Type.Object({
+			kind: Type.String({
+				description: "credential | session | key | offset | primitive | endpoint | symbol | other",
+			}),
+			holder: Type.String({ description: "Who/where the capability is held (user, session, node, process)" }),
+			verb: Type.String({ description: "Action the capability enables" }),
+			object: Type.String({ description: "Target object of the action" }),
+			value_summary: Type.String({ description: "Redacted value summary" }),
+			evidence: Type.Optional(Type.String({ description: "Evidence / reference" })),
+			source_node_id: Type.Optional(Type.String({ description: "Owning canvas node ID" })),
+			verified: Type.Optional(Type.Boolean({ description: "Whether the capability was verified" })),
+			pinned: Type.Optional(Type.Boolean({ description: "Pin to keep visible at top of ledger" })),
+		}),
+		async execute(_id, params) {
+			const row = upsertCapabilityItem({
+				workspace_id: workspaceId,
+				source_node_id: params.source_node_id,
+				kind: params.kind as CapabilityKind,
+				holder: params.holder,
+				verb: params.verb,
+				object: params.object,
+				value_summary: params.value_summary,
+				evidence: params.evidence,
+				verified: params.verified !== undefined ? (params.verified ? 1 : 0) : undefined,
+				pinned: params.pinned !== undefined ? (params.pinned ? 1 : 0) : undefined,
+			});
+			const graph = emitGraph();
+			return {
+				content: [
+					{
+						type: "text" as const,
+						text: `已写入能力账本 [${row.id}] ${row.kind}: ${row.holder} ${row.verb} ${row.object}，当前活跃能力 ${graph.stats.capabilitiesActive} 项。`,
+					},
+				],
+				details: { capabilityId: row.id, capability: row },
+			};
+		},
+	});
+
+	const canvasUpdateFrontier = defineTool({
+		name: "canvas_update_frontier",
+		label: "更新覆盖前沿矩阵单元",
+		description:
+			"Upsert a coverage_frontier matrix cell identified by (surface, risk_area, vector, actor) and update its state, linked node, and notes.",
+		parameters: Type.Object({
+			surface: Type.String({ description: "Attack surface / component" }),
+			risk_area: Type.String({ description: "Risk area / vulnerability class" }),
+			vector: Type.Optional(Type.String({ description: "Attack vector (default empty string)" })),
+			actor: Type.Optional(Type.String({ description: "Actor / attacker role (default empty string)" })),
+			state: Type.String({
+				description: "untested | running | verified_clean | vulnerable | out_of_scope | waived",
+			}),
+			linked_node_id: Type.Optional(Type.String({ description: "Linked canvas node ID" })),
+			notes: Type.Optional(Type.String({ description: "Free-form notes" })),
+		}),
+		async execute(_id, params) {
+			const row = upsertFrontierCell({
+				workspace_id: workspaceId,
+				surface: params.surface,
+				risk_area: params.risk_area,
+				vector: params.vector,
+				actor: params.actor,
+				state: params.state as FrontierState,
+				linked_node_id: params.linked_node_id,
+				notes: params.notes,
+			});
+			const graph = emitGraph();
+			return {
+				content: [
+					{
+						type: "text" as const,
+						text: `已更新覆盖前沿 [${row.id}] ${row.surface}/${row.risk_area} -> ${row.state}，当前未闭合单元 ${graph.stats.frontierOpen} 个。`,
+					},
+				],
+				details: { frontierId: row.id, frontier: row },
+			};
+		},
+	});
+
+	return [canvasUpsertNode, canvasGroupNodes, canvasRecordCapability, canvasUpdateFrontier];
 }

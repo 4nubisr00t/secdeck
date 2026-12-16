@@ -34,6 +34,33 @@ function loadDotEnv(envPath: string): void {
 
 loadDotEnv(path.join(ROOT_DIR, ".env"));
 
+export const PROJECT_ROOT = ROOT_DIR;
+
+// External decoupled asset library (skills / kb / declarative toolpacks).
+// Resolution order: SEC_ARSENAL_DIR env -> sibling `sec-arsenal` of project root.
+// Even when the directory does not exist yet we keep the resolved path so runtime
+// scanners can decide gracefully without throwing.
+const defaultArsenalDir = path.resolve(PROJECT_ROOT, "..", "sec-arsenal");
+export const SEC_ARSENAL_DIR = path.resolve((process.env.SEC_ARSENAL_DIR || "").trim() || defaultArsenalDir);
+
+export interface ArsenalPaths {
+	root: string;
+	skillsDir: string;
+	kbDir: string;
+	packsDir: string;
+	inventoryDir: string;
+}
+
+export function getArsenalPaths(): ArsenalPaths {
+	return {
+		root: SEC_ARSENAL_DIR,
+		skillsDir: path.join(SEC_ARSENAL_DIR, "skills"),
+		kbDir: path.join(SEC_ARSENAL_DIR, "kb"),
+		packsDir: path.join(SEC_ARSENAL_DIR, "packs"),
+		inventoryDir: path.join(SEC_ARSENAL_DIR, "inventory"),
+	};
+}
+
 export const DATA_DIR = path.resolve(process.env.WORKBENCH_DATA_DIR || path.join(ROOT_DIR, "data"));
 export const WORKSPACES_DIR = path.join(DATA_DIR, "workspaces");
 export const DB_PATH = path.join(DATA_DIR, "workbench.db");

@@ -2,12 +2,13 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import path from "node:path";
 import zlib from "node:zlib";
 import { type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
 import { Agent, ProxyAgent, fetch as undiciFetch, type Dispatcher } from "undici";
 import { checkUrlAgainstWorkspaceScope } from "./approval-gateway.js";
-import { IDAPRO_MCP_PATH } from "./config.js";
+import { getArsenalPaths, IDAPRO_MCP_PATH } from "./config.js";
 import {
 	getWorkspaceById,
 	listMcpServersByWorkspace,
@@ -15,7 +16,10 @@ import {
 	upsertWorkspaceToolpack,
 } from "./db.js";
 
-export type ToolpackId = "codec-pack" | "wmpf-pack" | "mobile-re-pack" | "http-pack";
+// Builtin literal ids are kept as autocomplete hints while allowing any
+// declaratively loaded external pack id at runtime.
+export type BuiltinToolpackId = "codec-pack" | "wmpf-pack" | "mobile-re-pack" | "http-pack";
+export type ToolpackId = BuiltinToolpackId | (string & {});
 
 export interface ToolpackProbeItem {
 	label: string;
@@ -37,7 +41,7 @@ export interface ToolpackView {
 	id: ToolpackId;
 	name: string;
 	description: string;
-	category: "codec" | "miniprogram" | "mobile" | "http";
+	category: "codec" | "miniprogram" | "mobile" | "http" | (string & {});
 	enabled: boolean;
 	defaultEnabled: boolean;
 	config: Record<string, unknown>;
@@ -46,6 +50,15 @@ export interface ToolpackView {
 	statusText: string;
 	tools: string[];
 	mcpBindSuggestion?: ToolpackMcpSuggestion;
+	source?: "builtin" | "external";
+	packPath?: string;
+	roleProfileId?: string;
+	nodeViewHint?: string;
+	skillDirs?: string[];
+	skillTags?: string[];
+	kbCategories?: string[];
+	promptAddon?: string;
+	mcpSuggestions?: ToolpackMcpSuggestion[];
 }
 
 interface ToolpackDefinition {
@@ -56,6 +69,42 @@ interface ToolpackDefinition {
 	defaultEnabled: boolean;
 	defaultConfig: Record<string, unknown>;
 	tools: string[];
+}
+
+interface ToolpackProbeSpec {
+	label?: string;
+	type: string;
+	target?: string;
+	args?: string[];
+	host?: string;
+	port?: number;
+	url?: string;
+	path?: string;
+	timeoutMs?: number;
+}
+
+interface ToolpackMcpSpec {
+	name: string;
+	transport?: "http" | "stdio";
+	url?: string;
+	command?: string;
+	args?: string[];
+	headers?: Record<string, string>;
+	primary?: boolean;
+}
+
+interface ResolvedToolpackDefinition extends ToolpackDefinition {
+	source: "builtin" | "external";
+	packDir?: string;
+	packPath?: string;
+	roleProfileId?: string;
+	nodeViewHint?: string;
+	skillDirs?: string[];
+	skillTags?: string[];
+	kbCategories?: string[];
+	promptAddon?: string;
+	probeSpecs: ToolpackProbeSpec[];
+	mcpSpecs: ToolpackMcpSpec[];
 }
 
 const TOOLPACK_DEFS: ToolpackDefinition[] = [
@@ -111,6 +160,493 @@ const TOOLPACK_DEFS: ToolpackDefinition[] = [
 
 const cliProbeCache = new Map<string, { checkedAt: number; available: boolean; detail: string }>();
 const CLI_CACHE_TTL_MS = 15_000;
+
+function asTrimmedString(value: unknown): string | undefined {
+	if (typeof value !== "string") return undefined;
+	const trimmed = value.trim();
+	return trimmed || undefined;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+	return value as Record<string, unknown>;
+}
+
+function asStringList(value: unknown): string[] {
+	if (Array.isArray(value)) {
+		return value
+			.map((item) => {
+				if (typeof item === "string") return item.trim();
+				const rec = asRecord(item);
+				return rec ? asTrimmedString(rec.name) || asTrimmedString(rec.id) || "" : String(item ?? "").trim();
+			})
+			.filter(Boolean);
+	}
+	if (typeof value === "string" && value.trim()) return [value.trim()];
+	return [];
+}
+
+function asHeaderRecord(value: unknown): Record<string, string> | undefined {
+	const rec = asRecord(value);
+	if (!rec) return undefined;
+	const out: Record<string, string> = {};
+	for (const [k, v] of Object.entries(rec)) {
+		if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
+			out[k] = String(v);
+		}
+	}
+	return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function normalizeProbeSpec(raw: unknown): ToolpackProbeSpec | null {
+	const o = asRecord(raw);
+	if (!o) return null;
+	const rawType = asTrimmedString(o.type) || asTrimmedString(o.kind) || asTrimmedString(o.probe) || asTrimmedString(o.mode) || "cli";
+	const type = rawType.toLowerCase();
+	const label = asTrimmedString(o.label) || asTrimmedString(o.name);
+	const timeoutRaw = o.timeoutMs ?? o.timeout;
+	const timeoutMs = typeof timeoutRaw === "number" && Number.isFinite(timeoutRaw) && timeoutRaw > 0 ? timeoutRaw : undefined;
+
+	const spec: ToolpackProbeSpec = { type };
+	if (label) spec.label = label;
+	if (timeoutMs !== undefined) spec.timeoutMs = timeoutMs;
+
+	if (type === "cli" || type === "binary" || type === "command" || type === "which" || type === "bin") {
+		spec.type = "cli";
+		spec.target =
+			asTrimmedString(o.command) ||
+			asTrimmedString(o.binary) ||
+			asTrimmedString(o.cmd) ||
+			asTrimmedString(o.target) ||
+			asTrimmedString(o.bin) ||
+			asTrimmedString(o.executable) ||
+			asTrimmedString(o.name);
+		const rawArgs = o.args ?? o.arguments ?? o.probeArgs;
+		if (Array.isArray(rawArgs)) spec.args = rawArgs.map((a) => String(a));
+		else if (typeof rawArgs === "string" && rawArgs.trim()) spec.args = rawArgs.trim().split(/\s+/);
+		return spec;
+	}
+	if (type === "path" || type === "file" || type === "exists" || type === "fs") {
+		spec.type = "path";
+		spec.path =
+			asTrimmedString(o.path) ||
+			asTrimmedString(o.target) ||
+			asTrimmedString(o.file) ||
+			asTrimmedString(o.value) ||
+			asTrimmedString(o.dir) ||
+			asTrimmedString(o.location);
+		return spec;
+	}
+	if (type === "tcp" || type === "port" || type === "socket") {
+		spec.type = "tcp";
+		const target = asTrimmedString(o.target) || asTrimmedString(o.address) || asTrimmedString(o.addr);
+		let host = asTrimmedString(o.host) || asTrimmedString(o.hostname) || asTrimmedString(o.targetHost);
+		let port: number | undefined;
+		const rawPort = o.port ?? o.portNumber;
+		if (typeof rawPort === "number" && Number.isFinite(rawPort)) port = rawPort;
+		else if (typeof rawPort === "string" && /^\d+$/.test(rawPort.trim())) port = Number(rawPort.trim());
+		if ((!host || port === undefined) && target) {
+			const match = target.match(/^\[?([^\]]+?)\]?:(\d+)$/);
+			if (match) {
+				if (!host) host = match[1];
+				if (port === undefined) port = Number(match[2]);
+			} else if (!host) {
+				host = target;
+			}
+		}
+		if (host) spec.host = host;
+		if (port !== undefined && Number.isFinite(port)) spec.port = port;
+		return spec;
+	}
+	if (type === "http" || type === "https" || type === "url" || type === "endpoint") {
+		spec.type = "http";
+		spec.url =
+			asTrimmedString(o.url) ||
+			asTrimmedString(o.endpoint) ||
+			asTrimmedString(o.target) ||
+			asTrimmedString(o.address);
+		return spec;
+	}
+	return spec;
+}
+
+function normalizeMcpSpec(raw: unknown): ToolpackMcpSpec | null {
+	const o = asRecord(raw);
+	if (!o) return null;
+	const name = asTrimmedString(o.name) || asTrimmedString(o.id);
+	if (!name) return null;
+	const url = asTrimmedString(o.url) || asTrimmedString(o.endpoint) || asTrimmedString(o.httpUrl) || asTrimmedString(o.baseUrl);
+	const command = asTrimmedString(o.command) || asTrimmedString(o.cmd);
+	const transportRaw = (asTrimmedString(o.transport) || "").toLowerCase();
+	const transport: "http" | "stdio" =
+		transportRaw === "http" || transportRaw === "sse" || transportRaw === "streamable-http"
+			? "http"
+			: transportRaw === "stdio"
+				? "stdio"
+				: url
+					? "http"
+					: "stdio";
+	const args = asStringList(o.args);
+	const headers = asHeaderRecord(o.headers);
+	const spec: ToolpackMcpSpec = { name, transport };
+	if (url) spec.url = url;
+	if (command) spec.command = command;
+	if (args.length > 0) spec.args = args;
+	if (headers) spec.headers = headers;
+	if (o.primary === true || o.isPrimary === true || o.main === true) spec.primary = true;
+	return spec;
+}
+
+function interpolateConfigString(value: string, cfg: Record<string, unknown>): string {
+	return value.replace(/(?:\{\{|\$\{)\s*config\.([A-Za-z0-9_.-]+)\s*(?:\}\}|\})/g, (_match, key: string) => {
+		let cur: unknown = cfg;
+		for (const part of key.split(".")) {
+			const rec = asRecord(cur);
+			if (!rec) return "";
+			cur = rec[part];
+		}
+		if (cur === undefined || cur === null) return "";
+		return String(cur);
+	});
+}
+
+function resolveSkillDirs(rawDirs: string[], packDir: string): string[] {
+	const { root } = getArsenalPaths();
+	const out: string[] = [];
+	for (const raw of rawDirs) {
+		const clean = raw.trim();
+		if (!clean) continue;
+		let resolved: string;
+		if (path.isAbsolute(clean)) {
+			resolved = path.resolve(clean);
+		} else {
+			const fromPack = path.resolve(packDir, clean);
+			const fromRoot = path.resolve(root, clean);
+			if (fs.existsSync(fromPack)) resolved = fromPack;
+			else if (fs.existsSync(fromRoot)) resolved = fromRoot;
+			else resolved = fromPack;
+		}
+		if (!out.includes(resolved)) out.push(resolved);
+	}
+	return out;
+}
+
+interface ParsedExternalPack {
+	id: string;
+	dir: string;
+	manifestPath: string;
+	name?: string;
+	description?: string;
+	category?: string;
+	defaultEnabled?: boolean;
+	defaultConfig: Record<string, unknown>;
+	tools: string[];
+	roleProfileId?: string;
+	nodeViewHint?: string;
+	skillDirs: string[];
+	skillTags: string[];
+	kbCategories: string[];
+	promptAddon?: string;
+	probeSpecs: ToolpackProbeSpec[];
+	mcpSpecs: ToolpackMcpSpec[];
+}
+
+function scanExternalPackManifests(): ParsedExternalPack[] {
+	const { packsDir } = getArsenalPaths();
+	let entries: fs.Dirent[];
+	try {
+		entries = fs.readdirSync(packsDir, { withFileTypes: true });
+	} catch {
+		return [];
+	}
+	const out: ParsedExternalPack[] = [];
+	for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+		if (!entry.isDirectory()) continue;
+		const dir = path.join(packsDir, entry.name);
+		const manifestPath = path.join(dir, "pack.json");
+		if (!fs.existsSync(manifestPath)) continue;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+		} catch {
+			// Tolerate a single corrupted pack.json without breaking other packs.
+			continue;
+		}
+		const o = asRecord(parsed);
+		if (!o) continue;
+		const id = asTrimmedString(o.id) || entry.name;
+		const defaultEnabled =
+			typeof o.defaultEnabled === "boolean"
+				? o.defaultEnabled
+				: typeof o.enabledByDefault === "boolean"
+					? o.enabledByDefault
+					: typeof o.default_enabled === "boolean"
+						? o.default_enabled
+						: false;
+		const rawConfig = asRecord(o.defaultConfig) || asRecord(o.config) || {};
+		const defaultConfig: Record<string, unknown> = { ...rawConfig };
+		const rawSkills = o.skillDirs ?? o.skills;
+		const skillDirs = resolveSkillDirs(asStringList(rawSkills), dir);
+		const rawMcpSuggestions = o.mcpSuggestions ?? o.mcp_suggestions ?? o.mcps ?? o.mcpServers ?? o.mcp;
+		const mcpRawList: unknown[] = [];
+		if (Array.isArray(rawMcpSuggestions)) {
+			mcpRawList.push(...rawMcpSuggestions);
+		} else if (rawMcpSuggestions && typeof rawMcpSuggestions === "object") {
+			const mcpObj = asRecord(rawMcpSuggestions);
+			const looksLikeSingle = Boolean(
+				mcpObj &&
+					(asTrimmedString(mcpObj.name) ||
+						asTrimmedString(mcpObj.id) ||
+						asTrimmedString(mcpObj.url) ||
+						asTrimmedString(mcpObj.endpoint) ||
+						asTrimmedString(mcpObj.command) ||
+						asTrimmedString(mcpObj.transport)),
+			);
+			if (looksLikeSingle) {
+				mcpRawList.push(rawMcpSuggestions);
+			} else if (mcpObj) {
+				for (const [key, value] of Object.entries(mcpObj)) {
+					const rec = asRecord(value);
+					if (!rec) continue;
+					mcpRawList.push({ name: key, ...rec });
+				}
+			}
+		}
+		for (const singular of [o.mcpBindSuggestion, o.mcpSuggestion]) {
+			if (singular && typeof singular === "object") mcpRawList.push(singular);
+		}
+		const mcpSpecs: ToolpackMcpSpec[] = [];
+		for (const raw of mcpRawList) {
+			const spec = normalizeMcpSpec(raw);
+			if (spec && !mcpSpecs.some((s) => s.name === spec.name && (s.url || "") === (spec.url || ""))) {
+				mcpSpecs.push(spec);
+			}
+		}
+		const rawProbes = o.probes ?? o.probe;
+		const probeSpecs: ToolpackProbeSpec[] = [];
+		if (Array.isArray(rawProbes)) {
+			for (const raw of rawProbes) {
+				const normalizedRaw = typeof raw === "string" ? { type: "cli", command: raw } : raw;
+				const spec = normalizeProbeSpec(normalizedRaw);
+				if (spec) probeSpecs.push(spec);
+			}
+		} else if (rawProbes && typeof rawProbes === "object") {
+			const probeObj = asRecord(rawProbes);
+			const looksLikeSingle = Boolean(
+				probeObj &&
+					(asTrimmedString(probeObj.type) ||
+						asTrimmedString(probeObj.kind) ||
+						asTrimmedString(probeObj.probe) ||
+						asTrimmedString(probeObj.command) ||
+						asTrimmedString(probeObj.binary) ||
+						asTrimmedString(probeObj.path) ||
+						asTrimmedString(probeObj.url) ||
+						asTrimmedString(probeObj.host)),
+			);
+			if (looksLikeSingle) {
+				const spec = normalizeProbeSpec(rawProbes);
+				if (spec) probeSpecs.push(spec);
+			} else if (probeObj) {
+				for (const [key, value] of Object.entries(probeObj)) {
+					let normalizedRaw: unknown = null;
+					if (typeof value === "string") {
+						normalizedRaw = { type: "cli", command: value, label: key };
+					} else {
+						const rec = asRecord(value);
+						if (rec) normalizedRaw = { label: key, ...rec };
+					}
+					const spec = normalizeProbeSpec(normalizedRaw);
+					if (spec) probeSpecs.push(spec);
+				}
+			}
+		}
+		out.push({
+			id,
+			dir,
+			manifestPath,
+			name: asTrimmedString(o.name),
+			description: asTrimmedString(o.description) || asTrimmedString(o.summary),
+			category: asTrimmedString(o.category) || asTrimmedString(o.type),
+			defaultEnabled,
+			defaultConfig,
+			tools: asStringList(o.tools),
+			roleProfileId: asTrimmedString(o.roleProfileId) || asTrimmedString(o.roleProfile),
+			nodeViewHint: asTrimmedString(o.nodeViewHint) || asTrimmedString(o.nodeView) || asTrimmedString(o.canvasHint),
+			skillDirs,
+			skillTags: asStringList(o.skillTags ?? o.tags),
+			kbCategories: asStringList(o.kbCategories ?? o.kbCategory),
+			promptAddon: asTrimmedString(o.promptAddon) || asTrimmedString(o.prompt),
+			probeSpecs,
+			mcpSpecs,
+		});
+	}
+	return out;
+}
+
+function uniqueStringsMerge(base: string[] | undefined, extra: string[] | undefined): string[] | undefined {
+	const out = Array.from(new Set([...(base ?? []), ...(extra ?? [])].filter(Boolean)));
+	return out.length > 0 ? out : undefined;
+}
+
+function resolveToolpackDefinitions(): ResolvedToolpackDefinition[] {
+	const defs: ResolvedToolpackDefinition[] = TOOLPACK_DEFS.map((def) => ({
+		...def,
+		source: "builtin",
+		probeSpecs: [],
+		mcpSpecs: [],
+	}));
+	const byId = new Map<string, ResolvedToolpackDefinition>(defs.map((d) => [d.id, d]));
+
+	for (const pack of scanExternalPackManifests()) {
+		const existing = byId.get(pack.id);
+		if (existing) {
+			// Builtin ids merge declarative metadata while keeping native tool implementations.
+			existing.packDir = pack.dir;
+			existing.packPath = pack.dir;
+			if (pack.roleProfileId) existing.roleProfileId = pack.roleProfileId;
+			if (pack.nodeViewHint) existing.nodeViewHint = pack.nodeViewHint;
+			existing.skillDirs = uniqueStringsMerge(existing.skillDirs, pack.skillDirs);
+			existing.skillTags = uniqueStringsMerge(existing.skillTags, pack.skillTags);
+			existing.kbCategories = uniqueStringsMerge(existing.kbCategories, pack.kbCategories);
+			if (pack.promptAddon) {
+				existing.promptAddon = existing.promptAddon
+					? `${existing.promptAddon.trim()}\n${pack.promptAddon}`
+					: pack.promptAddon;
+			}
+			if (pack.probeSpecs.length > 0) existing.probeSpecs.push(...pack.probeSpecs);
+			if (pack.mcpSpecs.length > 0) existing.mcpSpecs.push(...pack.mcpSpecs);
+			continue;
+		}
+		const external: ResolvedToolpackDefinition = {
+			id: pack.id,
+			name: pack.name || pack.id,
+			description: pack.description || "",
+			category: pack.category || "external",
+			defaultEnabled: pack.defaultEnabled ?? false,
+			defaultConfig: pack.defaultConfig,
+			tools: pack.tools,
+			source: "external",
+			packDir: pack.dir,
+			packPath: pack.dir,
+			roleProfileId: pack.roleProfileId,
+			nodeViewHint: pack.nodeViewHint,
+			skillDirs: pack.skillDirs.length > 0 ? pack.skillDirs : undefined,
+			skillTags: pack.skillTags.length > 0 ? pack.skillTags : undefined,
+			kbCategories: pack.kbCategories.length > 0 ? pack.kbCategories : undefined,
+			promptAddon: pack.promptAddon,
+			probeSpecs: pack.probeSpecs,
+			mcpSpecs: pack.mcpSpecs,
+		};
+		defs.push(external);
+		byId.set(external.id, external);
+	}
+	return defs;
+}
+
+async function executeProbeSpec(
+	spec: ToolpackProbeSpec,
+	packDir: string | undefined,
+	cfg: Record<string, unknown>,
+): Promise<ToolpackProbeItem> {
+	const baseDir = packDir || getArsenalPaths().root;
+	if (spec.type === "cli") {
+		const rawCommand = spec.target ? interpolateConfigString(spec.target, cfg).trim() : "";
+		if (!rawCommand) {
+			return { label: spec.label || "CLI 探针", available: false, detail: "未声明命令" };
+		}
+		let cmd = rawCommand;
+		let args = (spec.args ?? []).map((a) => interpolateConfigString(a, cfg));
+		if (args.length === 0 && /\s/.test(rawCommand)) {
+			const parts = rawCommand.split(/\s+/);
+			cmd = parts[0];
+			args = parts.slice(1);
+		}
+		const result = await probeBinary(cmd, args);
+		return { label: spec.label || cmd, available: result.available, detail: result.detail };
+	}
+	if (spec.type === "path") {
+		const rawPath = spec.path ? interpolateConfigString(spec.path, cfg).trim() : "";
+		const label = spec.label || (rawPath ? path.basename(rawPath) : "路径探针");
+		if (!rawPath) {
+			return { label, available: false, detail: "未声明路径" };
+		}
+		let resolved = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(baseDir, rawPath);
+		if (!fs.existsSync(resolved) && !path.isAbsolute(rawPath)) {
+			const fromRoot = path.resolve(getArsenalPaths().root, rawPath);
+			if (fs.existsSync(fromRoot)) resolved = fromRoot;
+		}
+		const exists = fs.existsSync(resolved);
+		return { label, available: exists, detail: exists ? resolved : `未找到路径: ${resolved}` };
+	}
+	if (spec.type === "tcp") {
+		const host = spec.host ? interpolateConfigString(spec.host, cfg).trim() : "127.0.0.1";
+		const port = spec.port;
+		const label = spec.label || (port !== undefined ? `${host}:${port}` : host);
+		if (port === undefined || !Number.isFinite(port) || port <= 0) {
+			return { label, available: false, detail: "未声明有效 TCP 端口" };
+		}
+		const ok = await probeTcpHostPort(host, port, spec.timeoutMs ?? 350);
+		return {
+			label,
+			available: ok,
+			detail: ok ? `${host}:${port} 端口可达` : `${host}:${port} 未监听`,
+		};
+	}
+	if (spec.type === "http") {
+		const url = spec.url ? interpolateConfigString(spec.url, cfg).trim() : "";
+		const label = spec.label || url || "HTTP 探针";
+		if (!url) {
+			return { label, available: false, detail: "未声明 URL" };
+		}
+		const result = await probeHttpEndpoint(url, spec.timeoutMs ?? 400);
+		return { label, available: result.reachable, detail: result.detail };
+	}
+	return {
+		label: spec.label || spec.type || "探针",
+		available: false,
+		detail: `不支持的探针类型: ${spec.type}`,
+	};
+}
+
+function toMcpSuggestion(
+	spec: ToolpackMcpSpec,
+	mcpServers: Array<{ name: string; transport: string; url: string | null }>,
+): ToolpackMcpSuggestion {
+	const transport = spec.transport ?? (spec.url ? "http" : "stdio");
+	const alreadyBound = mcpServers.some(
+		(server) =>
+			server.name === spec.name ||
+			Boolean(transport === "http" && spec.url && server.transport === "http" && server.url === spec.url),
+	);
+	const suggestion: ToolpackMcpSuggestion = {
+		name: spec.name,
+		transport,
+		alreadyBound,
+	};
+	if (spec.url) suggestion.url = spec.url;
+	if (spec.command) suggestion.command = spec.command;
+	if (spec.args) suggestion.args = spec.args;
+	if (spec.headers) suggestion.headers = spec.headers;
+	return suggestion;
+}
+
+function mergeMcpSuggestions(base: ToolpackMcpSuggestion[], extra: ToolpackMcpSuggestion[]): ToolpackMcpSuggestion[] {
+	const out = [...base];
+	for (const item of extra) {
+		if (out.some((x) => x.name === item.name && (x.url || "") === (item.url || ""))) continue;
+		out.push(item);
+	}
+	return out;
+}
+
+function pickBindSuggestion(
+	specs: ToolpackMcpSpec[],
+	suggestions: ToolpackMcpSuggestion[],
+): ToolpackMcpSuggestion | undefined {
+	const primaryIdx = specs.findIndex((s) => s.primary);
+	if (primaryIdx >= 0 && suggestions[primaryIdx]) return suggestions[primaryIdx];
+	return suggestions.find((s) => !s.alreadyBound) ?? suggestions[0];
+}
 
 function parseJsonSafe(raw: string | undefined): Record<string, unknown> {
 	if (!raw) return {};
@@ -603,11 +1139,14 @@ function createHttpInspectTool(workspaceId: string, config: Record<string, unkno
 }
 
 export class ToolpackManager {
-	private getMergedState(workspaceId: string): Map<ToolpackId, { enabled: boolean; config: Record<string, unknown> }> {
+	private getMergedState(
+		workspaceId: string,
+		defs: ResolvedToolpackDefinition[] = resolveToolpackDefinitions(),
+	): Map<ToolpackId, { enabled: boolean; config: Record<string, unknown> }> {
 		const rows = listWorkspaceToolpacks(workspaceId);
 		const rowMap = new Map(rows.map((r) => [r.pack_id, r]));
 		const stateMap = new Map<ToolpackId, { enabled: boolean; config: Record<string, unknown> }>();
-		for (const def of TOOLPACK_DEFS) {
+		for (const def of defs) {
 			const row = rowMap.get(def.id);
 			const enabled = row ? Boolean(row.enabled) : def.defaultEnabled;
 			const config = { ...def.defaultConfig, ...parseJsonSafe(row?.config_json) };
@@ -617,17 +1156,18 @@ export class ToolpackManager {
 	}
 
 	async listWorkspaceToolpacks(workspaceId: string): Promise<ToolpackView[]> {
-		const stateMap = this.getMergedState(workspaceId);
+		const defs = resolveToolpackDefinitions();
+		const stateMap = this.getMergedState(workspaceId, defs);
 		const mcpServers = listMcpServersByWorkspace(workspaceId);
 
 		const views = await Promise.all(
-			TOOLPACK_DEFS.map(async (def): Promise<ToolpackView> => {
+			defs.map(async (def): Promise<ToolpackView> => {
 				const st = stateMap.get(def.id)!;
 				const cfg = st.config;
 				const probes: ToolpackProbeItem[] = [];
 				let ready = true;
 				let statusText = "就绪";
-				let mcpBindSuggestion: ToolpackMcpSuggestion | undefined;
+				let builtinBind: ToolpackMcpSuggestion | undefined;
 
 				if (def.id === "codec-pack") {
 					probes.push({ label: "内置运行时", available: true, detail: "Node Crypto / Zlib / JWT" });
@@ -657,7 +1197,7 @@ export class ToolpackManager {
 								? "已启用并已接入 MCP"
 								: "已启用 (请接入 HTTP MCP)"
 							: "已启用 (等待 WMPF 服务启动)";
-					mcpBindSuggestion = {
+					builtinBind = {
 						name: bindName,
 						transport: "http",
 						url: endpoint,
@@ -688,7 +1228,7 @@ export class ToolpackManager {
 					ready = availCount > 0;
 					statusText = st.enabled ? `已启用 (${availCount}/4 项工具可用)` : `未启用 (${availCount}/4 项工具可用)`;
 					if (idaExists) {
-						mcpBindSuggestion = {
+						builtinBind = {
 							name: bindName,
 							transport: "stdio",
 							command: "node",
@@ -718,7 +1258,43 @@ export class ToolpackManager {
 							: "已启用 (直连模式)";
 				}
 
-				return {
+				// Declarative external probes (also appended to merged builtin metadata).
+				if (def.probeSpecs.length > 0) {
+					const externalProbeResults = await Promise.all(
+						def.probeSpecs.map((spec) => executeProbeSpec(spec, def.packDir, cfg)),
+					);
+					probes.push(...externalProbeResults);
+					if (def.source === "external") {
+						ready = externalProbeResults.some((p) => p.available);
+						statusText = !st.enabled
+							? ready
+								? "未启用 (环境就绪)"
+								: "未启用 (环境未就绪)"
+							: ready
+								? "已启用"
+								: "已启用 (部分工具未就绪)";
+					}
+				} else if (def.source === "external") {
+					ready = true;
+					statusText = st.enabled ? "已启用" : "未启用";
+				}
+
+				const mcpSuggestions: ToolpackMcpSuggestion[] = [];
+				if (builtinBind) mcpSuggestions.push(builtinBind);
+				const externalSuggestions = def.mcpSpecs.map((spec) => toMcpSuggestion(spec, mcpServers));
+				const mergedSuggestions = mergeMcpSuggestions(mcpSuggestions, externalSuggestions);
+
+				let mcpBindSuggestion: ToolpackMcpSuggestion | undefined = builtinBind;
+				if (!mcpBindSuggestion) {
+					mcpBindSuggestion = pickBindSuggestion(def.mcpSpecs, externalSuggestions);
+				} else {
+					const primaryExternalIdx = def.mcpSpecs.findIndex((s) => s.primary);
+					if (primaryExternalIdx >= 0 && externalSuggestions[primaryExternalIdx]) {
+						mcpBindSuggestion = externalSuggestions[primaryExternalIdx];
+					}
+				}
+
+				const view: ToolpackView = {
 					id: def.id,
 					name: def.name,
 					description: def.description,
@@ -730,8 +1306,18 @@ export class ToolpackManager {
 					ready,
 					statusText,
 					tools: def.tools,
-					mcpBindSuggestion,
+					source: def.source,
 				};
+				if (def.packPath) view.packPath = def.packPath;
+				if (def.roleProfileId) view.roleProfileId = def.roleProfileId;
+				if (def.nodeViewHint) view.nodeViewHint = def.nodeViewHint;
+				if (def.skillDirs && def.skillDirs.length > 0) view.skillDirs = def.skillDirs;
+				if (def.skillTags && def.skillTags.length > 0) view.skillTags = def.skillTags;
+				if (def.kbCategories && def.kbCategories.length > 0) view.kbCategories = def.kbCategories;
+				if (def.promptAddon) view.promptAddon = def.promptAddon;
+				if (mergedSuggestions.length > 0) view.mcpSuggestions = mergedSuggestions;
+				if (mcpBindSuggestion) view.mcpBindSuggestion = mcpBindSuggestion;
+				return view;
 			}),
 		);
 
@@ -743,9 +1329,10 @@ export class ToolpackManager {
 		packId: string,
 		patch: { enabled?: boolean; config?: Record<string, unknown> },
 	): Promise<ToolpackView | undefined> {
-		const def = TOOLPACK_DEFS.find((d) => d.id === packId);
+		const defs = resolveToolpackDefinitions();
+		const def = defs.find((d) => d.id === packId);
 		if (!def) return undefined;
-		const stateMap = this.getMergedState(workspaceId);
+		const stateMap = this.getMergedState(workspaceId, defs);
 		const cur = stateMap.get(def.id)!;
 		const nextEnabled = patch.enabled !== undefined ? patch.enabled : cur.enabled;
 		const nextConfig = patch.config ? { ...cur.config, ...patch.config } : cur.config;
@@ -777,7 +1364,9 @@ export class ToolpackManager {
 	}
 
 	getEnabledPromptAddon(workspaceId: string): string {
-		const stateMap = this.getMergedState(workspaceId);
+		const defs = resolveToolpackDefinitions();
+		const stateMap = this.getMergedState(workspaceId, defs);
+		const mcpServers = listMcpServersByWorkspace(workspaceId);
 		const activeNotes: string[] = [];
 		if (stateMap.get("codec-pack")?.enabled) {
 			activeNotes.push("- [codec-pack] 已启用：处理 Base64/Hex/URL/JWT/Gzip/Hash/正则提取时优先使用 codec_* 本地工具。");
@@ -798,7 +1387,45 @@ export class ToolpackManager {
 				`- [http-pack] 已启用：可通过 http_inspect 发送受 scope.json 保护的 HTTP 请求（代理配置：${Boolean(http.config.useProxy) ? String(http.config.proxyUrl || "已启用") : "直连"}）。`,
 			);
 		}
+
+		for (const def of defs) {
+			const st = stateMap.get(def.id);
+			if (!st?.enabled) continue;
+			const isExternal = def.source === "external";
+			const hasExtensionMeta = Boolean(
+				def.promptAddon ||
+					def.mcpSpecs.length > 0 ||
+					(def.skillDirs && def.skillDirs.length > 0) ||
+					(def.kbCategories && def.kbCategories.length > 0) ||
+					def.nodeViewHint,
+			);
+			if (!isExternal && !hasExtensionMeta) continue;
+
+			const parts: string[] = [];
+			if (def.promptAddon) parts.push(def.promptAddon.trim());
+			else if (isExternal) parts.push(`${def.name}${def.description ? `：${def.description}` : ""}`);
+			if (def.roleProfileId) parts.push(`推荐角色预设: ${def.roleProfileId}`);
+			if (def.tools.length > 0) parts.push(`可用工具: ${def.tools.join(", ")}`);
+			const suggestions = def.mcpSpecs.map((spec) => toMcpSuggestion(spec, mcpServers));
+			if (suggestions.length > 0) {
+				parts.push(
+					`MCP 建议: ${suggestions
+						.map((s) => `${s.name}(${s.alreadyBound ? "已绑定" : "未绑定"})`)
+						.join(", ")}`,
+				);
+			}
+			if (def.skillDirs && def.skillDirs.length > 0) parts.push(`技能目录: ${def.skillDirs.join(", ")}`);
+			if (def.kbCategories && def.kbCategories.length > 0) parts.push(`KB 分类: ${def.kbCategories.join(", ")}`);
+			if (def.nodeViewHint) parts.push(`画布提示: ${def.nodeViewHint}`);
+			const prefix = isExternal ? `- [${def.id}] ` : `- [${def.id} 扩展] `;
+			activeNotes.push(prefix + parts.filter(Boolean).join("；"));
+		}
+
 		if (activeNotes.length === 0) return "";
 		return ["<enabled_toolpacks>", ...activeNotes, "</enabled_toolpacks>"].join("\n");
+	}
+
+	buildPromptAddon(workspaceId: string): string {
+		return this.getEnabledPromptAddon(workspaceId);
 	}
 }

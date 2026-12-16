@@ -2,10 +2,11 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { type LoadSkillsResult, type Skill, type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
+import * as yaml from "js-yaml";
 import { Type } from "typebox";
 import { loadSkillBundleStore, recordSkillBundle, saveSkillBundleStore } from "../hanako/lib/skill-bundles/store.js";
 import { parseSkillMetadata } from "../hanako/lib/skills/skill-metadata.js";
-import { DATA_DIR, loadLocalPresets } from "./config.js";
+import { DATA_DIR, getArsenalPaths, loadLocalPresets } from "./config.js";
 import { getEffectiveRoleProfile, type RoleSkillMode } from "./role-profiles.js";
 import {
 	type SkillSourceRow,
@@ -103,20 +104,150 @@ function findSkillDirsRecursive(rootDir: string, maxDepth = 3, depth = 0, out: s
 	return out;
 }
 
+interface SkillFileEntry {
+	filePath: string;
+	baseDir: string;
+	fallbackName: string;
+	isSkillMd: boolean;
+}
+
+const IGNORED_STANDALONE_MD = new Set([
+	"readme.md",
+	"changelog.md",
+	"license.md",
+	"contributing.md",
+	"index.md",
+	"todo.md",
+	"notes.md",
+]);
+
+const SUPPORT_ASSET_DIRS = new Set(["examples", "references", "scripts", "assets", "templates"]);
+
+function isStandaloneSkillMarkdown(name: string): boolean {
+	const lower = name.toLowerCase();
+	if (!lower.endsWith(".md")) return false;
+	if (lower === "skill.md") return false;
+	if (lower.startsWith("_")) return false;
+	if (IGNORED_STANDALONE_MD.has(lower)) return false;
+	return true;
+}
+
+function collectSkillEntriesRecursive(
+	rootDir: string,
+	maxDepth = 6,
+	depth = 0,
+	out: SkillFileEntry[] = [],
+): SkillFileEntry[] {
+	if (!fs.existsSync(rootDir)) return out;
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(rootDir);
+	} catch {
+		return out;
+	}
+	if (!stat.isDirectory()) return out;
+
+	const skillFile = path.join(rootDir, "SKILL.md");
+	try {
+		if (fs.existsSync(skillFile) && fs.statSync(skillFile).isFile()) {
+			out.push({
+				filePath: skillFile,
+				baseDir: rootDir,
+				fallbackName: path.basename(rootDir),
+				isSkillMd: true,
+			});
+			// A skill directory owns its supporting assets (examples/references/scripts).
+			return out;
+		}
+	} catch {
+		/* ignore unreadable SKILL.md and continue scanning */
+	}
+
+	let entries: fs.Dirent[];
+	try {
+		entries = fs.readdirSync(rootDir, { withFileTypes: true });
+	} catch {
+		return out;
+	}
+	entries.sort((a, b) => a.name.localeCompare(b.name));
+
+	for (const entry of entries) {
+		if (entry.isDirectory()) {
+			if (entry.name.startsWith(".") && depth > 0) continue;
+			if (IGNORED_DIRS.has(entry.name)) continue;
+			if (SUPPORT_ASSET_DIRS.has(entry.name.toLowerCase())) continue;
+			if (depth >= maxDepth) continue;
+			collectSkillEntriesRecursive(path.join(rootDir, entry.name), maxDepth, depth + 1, out);
+		} else if (entry.isFile()) {
+			if (!isStandaloneSkillMarkdown(entry.name)) continue;
+			out.push({
+				filePath: path.join(rootDir, entry.name),
+				baseDir: rootDir,
+				fallbackName: entry.name.replace(/\.[^.]+$/, ""),
+				isSkillMd: false,
+			});
+		}
+	}
+	return out;
+}
+
+function parseFrontmatterRecord(raw: string): Record<string, unknown> | undefined {
+	if (!raw.startsWith("---")) return undefined;
+	const match = raw.match(/^---\s*\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+	if (!match) return undefined;
+	try {
+		const parsed = yaml.load(match[1]);
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+			? (parsed as Record<string, unknown>)
+			: undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+function enrichDescriptionFromFrontmatter(raw: string, existingDescription: string, skillName: string): string {
+	if (existingDescription.trim()) return existingDescription;
+	const fm = parseFrontmatterRecord(raw);
+	if (!fm) return "";
+	const parts: string[] = [];
+	const title = typeof fm.title === "string" ? fm.title.trim() : "";
+	if (title && title !== skillName) parts.push(title);
+	const summary =
+		typeof fm.summary === "string"
+			? fm.summary.trim()
+			: typeof fm.description === "string"
+				? fm.description.trim()
+				: "";
+	if (summary) parts.push(summary);
+	const triggers = Array.isArray(fm.triggers)
+		? fm.triggers.map((t) => String(t).trim()).filter(Boolean)
+		: [];
+	if (triggers.length > 0) parts.push(`triggers: ${triggers.join(", ")}`);
+	const tags = Array.isArray(fm.tags) ? fm.tags.map((t) => String(t).trim()).filter(Boolean) : [];
+	if (tags.length > 0) parts.push(`tags: ${tags.join(", ")}`);
+	const category = typeof fm.category === "string" ? fm.category.trim() : "";
+	if (category) parts.push(`category: ${category}`);
+	const requiresBins = Array.isArray(fm.requires_bins)
+		? fm.requires_bins.map((t) => String(t).trim()).filter(Boolean)
+		: [];
+	if (requiresBins.length > 0) parts.push(`requires: ${requiresBins.join(", ")}`);
+	return parts.join(" | ");
+}
+
 function scanSourceSkills(src: SkillSourceRow): Omit<DiscoveredSkillItem, "enabled">[] {
-	const dirs = findSkillDirsRecursive(src.root_path, 3);
+	const entries = collectSkillEntriesRecursive(src.root_path, 6);
 	const items: Omit<DiscoveredSkillItem, "enabled">[] = [];
 	const seenNames = new Set<string>();
 
-	for (const dir of dirs) {
-		const mdPath = path.join(dir, "SKILL.md");
+	for (const entry of entries) {
+		const mdPath = entry.filePath;
 		let raw = "";
 		try {
 			raw = fs.readFileSync(mdPath, "utf8");
 		} catch {
 			continue;
 		}
-		const fallbackName = path.basename(dir);
+		const fallbackName = entry.isSkillMd ? path.basename(entry.baseDir) : entry.fallbackName;
 		const meta = parseSkillMetadata(raw, fallbackName) as {
 			name: string;
 			description: string;
@@ -133,9 +264,9 @@ function scanSourceSkills(src: SkillSourceRow): Omit<DiscoveredSkillItem, "enabl
 
 		items.push({
 			name: skillName,
-			description: meta.description || "",
+			description: enrichDescriptionFromFrontmatter(raw, meta.description || "", skillName),
 			filePath: mdPath,
-			baseDir: dir,
+			baseDir: entry.baseDir,
 			sourceId: src.id,
 			bundleId: src.bundle_id,
 			sourceLabel: src.name,
@@ -156,43 +287,84 @@ export class SkillRegistry {
 		return { hanakoHome: DATA_DIR };
 	}
 
+	private ensureArsenalSkillSource(): void {
+		const { skillsDir } = getArsenalPaths();
+		if (!fs.existsSync(skillsDir)) return;
+		try {
+			if (!fs.statSync(skillsDir).isDirectory()) return;
+		} catch {
+			return;
+		}
+		const resolvedSkillsDir = path.resolve(skillsDir);
+		const existing = listSkillSources();
+		const alreadyRegistered = existing.some((s) => {
+			if (s.bundle_id === "sec-arsenal") return true;
+			const left = path.resolve(s.root_path);
+			const right = resolvedSkillsDir;
+			return process.platform === "win32"
+				? left.toLowerCase() === right.toLowerCase()
+				: left === right;
+		});
+		if (alreadyRegistered) return;
+
+		const row = insertSkillSource({
+			bundle_id: "sec-arsenal",
+			name: "SEC Arsenal Skills",
+			root_path: resolvedSkillsDir,
+			mode: "reference",
+			default_enabled: true,
+			is_builtin: true,
+		});
+		const scanned = this.getSourceItems(row);
+		if (scanned.length > 0) {
+			recordSkillBundle(this.bundleEngine, {
+				name: "sec-arsenal",
+				skillNames: scanned.map((s) => s.name),
+				source: "builtin",
+			});
+		}
+	}
+
 	ensureSeeded(): void {
 		if (this.seeded) return;
 		this.seeded = true;
 
 		const existing = listSkillSources();
-		if (existing.length > 0) return;
+		if (existing.length === 0) {
+			// Read-only curated seed sources loaded from local-presets.json when configured
+			const candidates = loadLocalPresets().skillSeeds;
 
-		// Read-only curated seed sources loaded from local-presets.json when configured
-		const candidates = loadLocalPresets().skillSeeds;
-
-		const byBundle = new Map<string, { name: string; skills: string[] }>();
-		for (const c of candidates) {
-			if (!fs.existsSync(c.rootPath)) continue;
-			const row = insertSkillSource({
-				bundle_id: c.bundleId,
-				name: c.name,
-				root_path: c.rootPath,
-				mode: "reference",
-				default_enabled: c.defaultEnabled,
-				is_builtin: true,
-			});
-			const scanned = this.getSourceItems(row);
-			const group = byBundle.get(c.bundleId) || { name: c.bundleId, skills: [] };
-			for (const s of scanned) group.skills.push(s.name);
-			byBundle.set(c.bundleId, group);
-		}
-
-		// Persist initial bundle manifest via OpenHanako's SkillBundleStore
-		for (const [bundleId, info] of byBundle.entries()) {
-			if (info.skills.length > 0) {
-				recordSkillBundle(this.bundleEngine, {
-					name: bundleId,
-					skillNames: info.skills,
-					source: "builtin",
+			const byBundle = new Map<string, { name: string; skills: string[] }>();
+			for (const c of candidates) {
+				if (!fs.existsSync(c.rootPath)) continue;
+				const row = insertSkillSource({
+					bundle_id: c.bundleId,
+					name: c.name,
+					root_path: c.rootPath,
+					mode: "reference",
+					default_enabled: c.defaultEnabled,
+					is_builtin: true,
 				});
+				const scanned = this.getSourceItems(row);
+				const group = byBundle.get(c.bundleId) || { name: c.bundleId, skills: [] };
+				for (const s of scanned) group.skills.push(s.name);
+				byBundle.set(c.bundleId, group);
+			}
+
+			// Persist initial bundle manifest via OpenHanako's SkillBundleStore
+			for (const [bundleId, info] of byBundle.entries()) {
+				if (info.skills.length > 0) {
+					recordSkillBundle(this.bundleEngine, {
+						name: bundleId,
+						skillNames: info.skills,
+						source: "builtin",
+					});
+				}
 			}
 		}
+
+		// Auto-register read-only external sec-arsenal skills even when local seeds exist.
+		this.ensureArsenalSkillSource();
 	}
 
 	private getSourceItems(src: SkillSourceRow): Omit<DiscoveredSkillItem, "enabled">[] {
@@ -228,6 +400,7 @@ export class SkillRegistry {
 			"oh-core-skills": "OH Core Skills",
 			"hack-skills": "Hack-Skills Security Arsenal",
 			"cve-checks": "AIPentest CVE Checks",
+			"sec-arsenal": "SEC Arsenal Skills",
 		};
 
 		for (const src of sources) {
@@ -471,13 +644,15 @@ export class SkillRegistry {
 				}
 				const clipped = content.length > 24_000 ? `${content.slice(0, 24_000)}\n\n...[truncated]` : content;
 				const extras: string[] = [];
-				try {
-					for (const sub of fs.readdirSync(target.baseDir, { withFileTypes: true })) {
-						if (sub.name === "SKILL.md" || sub.name.startsWith(".")) continue;
-						extras.push(path.join(target.baseDir, sub.name));
+				if (path.basename(target.filePath) === "SKILL.md") {
+					try {
+						for (const sub of fs.readdirSync(target.baseDir, { withFileTypes: true })) {
+							if (sub.name === "SKILL.md" || sub.name.startsWith(".")) continue;
+							extras.push(path.join(target.baseDir, sub.name));
+						}
+					} catch {
+						/* ignore */
 					}
-				} catch {
-					/* ignore */
 				}
 				const header = [
 					`# Skill: ${target.name} (${target.bundleId})`,

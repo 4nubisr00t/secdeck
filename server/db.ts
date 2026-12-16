@@ -3,6 +3,16 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DB_PATH } from "./config.js";
+import type {
+	CapabilityItemRow,
+	CapabilityKind,
+	CapabilityStatus,
+	CoverageFrontierRow,
+	FrontierState,
+	HumanVerdict,
+	NodeHintItem,
+	SubagentSpawnMode,
+} from "./types-canvas.js";
 
 export type ApprovalMode = "supervised" | "auto";
 export type ExecBackendType = "host" | "wsl" | "docker";
@@ -133,6 +143,9 @@ export interface SubagentRunRow {
 	error: string | null;
 	started_at: number;
 	ended_at: number | null;
+	anchor_node_id: string | null;
+	branch_node_id: string | null;
+	spawn_mode: SubagentSpawnMode;
 }
 
 export interface AuditLogRow {
@@ -217,6 +230,13 @@ export interface OpsNodeRow {
 	meta_json: string;
 	created_at: number;
 	updated_at: number;
+	subagent_run_id: string | null;
+	branch_session_id: string | null;
+	group_id: string | null;
+	is_collapsed: number;
+	human_verdict: HumanVerdict;
+	human_hints_json: string;
+	domain_payload_json: string;
 }
 
 export interface OpsEdgeRow {
@@ -276,7 +296,10 @@ db.exec(`
     summary TEXT,
     error TEXT,
     started_at INTEGER NOT NULL,
-    ended_at INTEGER
+    ended_at INTEGER,
+    anchor_node_id TEXT,
+    branch_node_id TEXT,
+    spawn_mode TEXT NOT NULL DEFAULT 'deep_dive'
   );
 
   CREATE TABLE IF NOT EXISTS audit_logs (
@@ -424,7 +447,14 @@ db.exec(`
     body_md TEXT NOT NULL DEFAULT '',
     meta_json TEXT NOT NULL DEFAULT '{}',
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    subagent_run_id TEXT,
+    branch_session_id TEXT,
+    group_id TEXT,
+    is_collapsed INTEGER NOT NULL DEFAULT 0,
+    human_verdict TEXT NOT NULL DEFAULT 'unreviewed',
+    human_hints_json TEXT NOT NULL DEFAULT '[]',
+    domain_payload_json TEXT NOT NULL DEFAULT '{}'
   );
 
   CREATE TABLE IF NOT EXISTS ops_edges (
@@ -448,6 +478,36 @@ db.exec(`
     UNIQUE(workspace_id, pack_id)
   );
 
+  CREATE TABLE IF NOT EXISTS capability_ledger (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    source_node_id TEXT,
+    kind TEXT NOT NULL,
+    holder TEXT NOT NULL DEFAULT '',
+    verb TEXT NOT NULL DEFAULT '',
+    object TEXT NOT NULL DEFAULT '',
+    value_summary TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '',
+    verified INTEGER NOT NULL DEFAULT 0,
+    pinned INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS coverage_frontier (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    surface TEXT NOT NULL,
+    risk_area TEXT NOT NULL,
+    vector TEXT NOT NULL DEFAULT '',
+    actor TEXT NOT NULL DEFAULT '',
+    state TEXT NOT NULL DEFAULT 'untested',
+    linked_node_id TEXT,
+    notes TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS app_settings (
     key TEXT PRIMARY KEY,
     value_json TEXT NOT NULL,
@@ -466,6 +526,9 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_ops_nodes_ws ON ops_nodes(workspace_id, node_type, updated_at DESC);
   CREATE INDEX IF NOT EXISTS idx_ops_edges_ws ON ops_edges(workspace_id);
   CREATE INDEX IF NOT EXISTS idx_toolpacks_ws ON workspace_toolpacks(workspace_id, pack_id);
+  CREATE INDEX IF NOT EXISTS idx_capability_ws ON capability_ledger(workspace_id, updated_at DESC);
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_coverage_frontier_unique ON coverage_frontier(workspace_id, surface, risk_area, vector, actor);
+  CREATE INDEX IF NOT EXISTS idx_coverage_frontier_ws ON coverage_frontier(workspace_id, updated_at DESC);
 `);
 
 function ensureColumn(table: string, column: string, definition: string): void {
@@ -475,14 +538,32 @@ function ensureColumn(table: string, column: string, definition: string): void {
 	}
 }
 
-ensureColumn("workspaces", "target_source_dir", "TEXT NOT NULL DEFAULT ''");
-ensureColumn("workspaces", "exec_backend", "TEXT NOT NULL DEFAULT 'host'");
-ensureColumn("workspaces", "exec_config_json", "TEXT NOT NULL DEFAULT '{}'");
-ensureColumn("mcp_servers", "disabled_tools_json", "TEXT NOT NULL DEFAULT '[]'");
-ensureColumn("sessions", "role_profile", "TEXT NOT NULL DEFAULT 'general'");
-ensureColumn("provider_configs", "headers_json", "TEXT NOT NULL DEFAULT '{}'");
-ensureColumn("enabled_models", "max_tokens", "INTEGER NOT NULL DEFAULT 8192");
-ensureColumn("enabled_models", "vision", "INTEGER NOT NULL DEFAULT 0");
+export function applySchemaMigrations(): void {
+	ensureColumn("workspaces", "target_source_dir", "TEXT NOT NULL DEFAULT ''");
+	ensureColumn("workspaces", "exec_backend", "TEXT NOT NULL DEFAULT 'host'");
+	ensureColumn("workspaces", "exec_config_json", "TEXT NOT NULL DEFAULT '{}'");
+	ensureColumn("mcp_servers", "disabled_tools_json", "TEXT NOT NULL DEFAULT '[]'");
+	ensureColumn("sessions", "role_profile", "TEXT NOT NULL DEFAULT 'general'");
+	ensureColumn("provider_configs", "headers_json", "TEXT NOT NULL DEFAULT '{}'");
+	ensureColumn("enabled_models", "max_tokens", "INTEGER NOT NULL DEFAULT 8192");
+	ensureColumn("enabled_models", "vision", "INTEGER NOT NULL DEFAULT 0");
+
+	// Canvas-First migration: ops_nodes
+	ensureColumn("ops_nodes", "subagent_run_id", "TEXT");
+	ensureColumn("ops_nodes", "branch_session_id", "TEXT");
+	ensureColumn("ops_nodes", "group_id", "TEXT");
+	ensureColumn("ops_nodes", "is_collapsed", "INTEGER NOT NULL DEFAULT 0");
+	ensureColumn("ops_nodes", "human_verdict", "TEXT NOT NULL DEFAULT 'unreviewed'");
+	ensureColumn("ops_nodes", "human_hints_json", "TEXT NOT NULL DEFAULT '[]'");
+	ensureColumn("ops_nodes", "domain_payload_json", "TEXT NOT NULL DEFAULT '{}'");
+
+	// Canvas-First migration: subagent_runs
+	ensureColumn("subagent_runs", "anchor_node_id", "TEXT");
+	ensureColumn("subagent_runs", "branch_node_id", "TEXT");
+	ensureColumn("subagent_runs", "spawn_mode", "TEXT NOT NULL DEFAULT 'deep_dive'");
+}
+
+applySchemaMigrations();
 
 function toPlain<T>(row: unknown): T | undefined {
 	if (!row || typeof row !== "object") return undefined;
@@ -666,12 +747,18 @@ export function insertSubagentRun(input: {
 	provider?: string | null;
 	model?: string | null;
 	session_file?: string | null;
+	anchor_node_id?: string | null;
+	branch_node_id?: string | null;
+	spawn_mode?: SubagentSpawnMode;
 }): SubagentRunRow {
 	const id = input.id || `sub_${crypto.randomUUID().slice(0, 10)}`;
 	const now = Date.now();
 	db.prepare(`
-    INSERT INTO subagent_runs (id, workspace_id, parent_session_id, role, task, provider, model, status, session_file, started_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?)
+    INSERT INTO subagent_runs (
+      id, workspace_id, parent_session_id, role, task, provider, model, status, session_file,
+      anchor_node_id, branch_node_id, spawn_mode, started_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)
   `).run(
 		id,
 		input.workspace_id,
@@ -681,6 +768,9 @@ export function insertSubagentRun(input: {
 		input.provider ?? null,
 		input.model ?? null,
 		input.session_file ?? null,
+		input.anchor_node_id ?? null,
+		input.branch_node_id ?? null,
+		input.spawn_mode ?? "deep_dive",
 		now,
 	);
 	return getSubagentRunById(id)!;
@@ -692,13 +782,28 @@ export function getSubagentRunById(id: string): SubagentRunRow | undefined {
 
 export function updateSubagentRun(
 	id: string,
-	patch: Partial<Pick<SubagentRunRow, "status" | "session_file" | "summary" | "error" | "ended_at" | "provider" | "model">>,
+	patch: Partial<
+		Pick<
+			SubagentRunRow,
+			| "status"
+			| "session_file"
+			| "summary"
+			| "error"
+			| "ended_at"
+			| "provider"
+			| "model"
+			| "anchor_node_id"
+			| "branch_node_id"
+			| "spawn_mode"
+		>
+	>,
 ): SubagentRunRow | undefined {
 	const cur = getSubagentRunById(id);
 	if (!cur) return undefined;
 	db.prepare(`
     UPDATE subagent_runs
-    SET status = ?, session_file = ?, summary = ?, error = ?, ended_at = ?, provider = ?, model = ?
+    SET status = ?, session_file = ?, summary = ?, error = ?, ended_at = ?, provider = ?, model = ?,
+        anchor_node_id = ?, branch_node_id = ?, spawn_mode = ?
     WHERE id = ?
   `).run(
 		patch.status ?? cur.status,
@@ -708,6 +813,9 @@ export function updateSubagentRun(
 		patch.ended_at !== undefined ? patch.ended_at : cur.ended_at,
 		patch.provider !== undefined ? patch.provider : cur.provider,
 		patch.model !== undefined ? patch.model : cur.model,
+		patch.anchor_node_id !== undefined ? patch.anchor_node_id : cur.anchor_node_id,
+		patch.branch_node_id !== undefined ? patch.branch_node_id : cur.branch_node_id,
+		patch.spawn_mode ?? cur.spawn_mode ?? "deep_dive",
 		id,
 	);
 	return getSubagentRunById(id);
@@ -1304,6 +1412,13 @@ export function upsertOpsNode(input: {
 	summary?: string;
 	body_md?: string;
 	meta?: Record<string, unknown>;
+	subagent_run_id?: string | null;
+	branch_session_id?: string | null;
+	group_id?: string | null;
+	is_collapsed?: boolean | number;
+	human_verdict?: HumanVerdict;
+	human_hints_json?: string;
+	domain_payload_json?: string;
 }): OpsNodeRow {
 	const now = Date.now();
 	const cur = getOpsNodeById(input.id);
@@ -1311,11 +1426,15 @@ export function upsertOpsNode(input: {
 		cur && !input.meta
 			? cur.meta_json
 			: JSON.stringify({ ...(cur ? JSON.parse(cur.meta_json || "{}") : {}), ...(input.meta || {}) });
+	const isCollapsed =
+		input.is_collapsed !== undefined ? (input.is_collapsed ? 1 : 0) : (cur?.is_collapsed ?? 0);
 	db.prepare(`
     INSERT INTO ops_nodes (
-      id, workspace_id, node_type, subtype, label, status, severity, priority, summary, body_md, meta_json, created_at, updated_at
+      id, workspace_id, node_type, subtype, label, status, severity, priority, summary, body_md, meta_json,
+      subagent_run_id, branch_session_id, group_id, is_collapsed, human_verdict, human_hints_json, domain_payload_json,
+      created_at, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       node_type = excluded.node_type,
       subtype = excluded.subtype,
@@ -1326,6 +1445,13 @@ export function upsertOpsNode(input: {
       summary = excluded.summary,
       body_md = excluded.body_md,
       meta_json = excluded.meta_json,
+      subagent_run_id = excluded.subagent_run_id,
+      branch_session_id = excluded.branch_session_id,
+      group_id = excluded.group_id,
+      is_collapsed = excluded.is_collapsed,
+      human_verdict = excluded.human_verdict,
+      human_hints_json = excluded.human_hints_json,
+      domain_payload_json = excluded.domain_payload_json,
       updated_at = excluded.updated_at
   `).run(
 		input.id,
@@ -1339,6 +1465,13 @@ export function upsertOpsNode(input: {
 		input.summary !== undefined ? input.summary : (cur?.summary ?? ""),
 		input.body_md !== undefined ? input.body_md : (cur?.body_md ?? ""),
 		mergedMeta,
+		input.subagent_run_id !== undefined ? input.subagent_run_id : (cur?.subagent_run_id ?? null),
+		input.branch_session_id !== undefined ? input.branch_session_id : (cur?.branch_session_id ?? null),
+		input.group_id !== undefined ? input.group_id : (cur?.group_id ?? null),
+		isCollapsed,
+		input.human_verdict ?? cur?.human_verdict ?? "unreviewed",
+		input.human_hints_json !== undefined ? input.human_hints_json : (cur?.human_hints_json ?? "[]"),
+		input.domain_payload_json !== undefined ? input.domain_payload_json : (cur?.domain_payload_json ?? "{}"),
 		cur?.created_at ?? now,
 		now,
 	);
@@ -1347,13 +1480,34 @@ export function upsertOpsNode(input: {
 
 export function updateOpsNodeRow(
 	id: string,
-	patch: Partial<Pick<OpsNodeRow, "label" | "subtype" | "status" | "severity" | "priority" | "summary" | "body_md" | "meta_json">>,
+	patch: Partial<
+		Pick<
+			OpsNodeRow,
+			| "label"
+			| "subtype"
+			| "status"
+			| "severity"
+			| "priority"
+			| "summary"
+			| "body_md"
+			| "meta_json"
+			| "subagent_run_id"
+			| "branch_session_id"
+			| "group_id"
+			| "is_collapsed"
+			| "human_verdict"
+			| "human_hints_json"
+			| "domain_payload_json"
+		>
+	>,
 ): OpsNodeRow | undefined {
 	const cur = getOpsNodeById(id);
 	if (!cur) return undefined;
 	db.prepare(`
     UPDATE ops_nodes
-    SET label = ?, subtype = ?, status = ?, severity = ?, priority = ?, summary = ?, body_md = ?, meta_json = ?, updated_at = ?
+    SET label = ?, subtype = ?, status = ?, severity = ?, priority = ?, summary = ?, body_md = ?, meta_json = ?,
+        subagent_run_id = ?, branch_session_id = ?, group_id = ?, is_collapsed = ?, human_verdict = ?,
+        human_hints_json = ?, domain_payload_json = ?, updated_at = ?
     WHERE id = ?
   `).run(
 		patch.label ?? cur.label,
@@ -1364,6 +1518,13 @@ export function updateOpsNodeRow(
 		patch.summary ?? cur.summary,
 		patch.body_md ?? cur.body_md,
 		patch.meta_json ?? cur.meta_json,
+		patch.subagent_run_id !== undefined ? patch.subagent_run_id : cur.subagent_run_id,
+		patch.branch_session_id !== undefined ? patch.branch_session_id : cur.branch_session_id,
+		patch.group_id !== undefined ? patch.group_id : cur.group_id,
+		patch.is_collapsed ?? cur.is_collapsed,
+		patch.human_verdict ?? cur.human_verdict,
+		patch.human_hints_json ?? cur.human_hints_json,
+		patch.domain_payload_json ?? cur.domain_payload_json,
 		Date.now(),
 		id,
 	);
@@ -1405,6 +1566,324 @@ export function upsertOpsEdge(input: {
 export function deleteOpsEdgeRow(id: string): boolean {
 	const info = db.prepare("DELETE FROM ops_edges WHERE id = ?").run(id);
 	return Number(info.changes) > 0;
+}
+
+// ── Canvas Node Annotations (Hints / Verdicts / Grouping) ──
+
+export function appendOpsNodeHint(
+	nodeId: string,
+	hint: { text: string; author: "human" | "planner" },
+): OpsNodeRow | undefined {
+	const cur = getOpsNodeById(nodeId);
+	if (!cur) return undefined;
+	let hints: NodeHintItem[] = [];
+	try {
+		const parsed = JSON.parse(cur.human_hints_json || "[]");
+		if (Array.isArray(parsed)) hints = parsed as NodeHintItem[];
+	} catch {
+		hints = [];
+	}
+	const item: NodeHintItem = {
+		id: `hint_${crypto.randomUUID().slice(0, 10)}`,
+		text: hint.text,
+		author: hint.author === "planner" ? "planner" : "human",
+		created_at: Date.now(),
+		active: true,
+	};
+	hints.push(item);
+	db.prepare("UPDATE ops_nodes SET human_hints_json = ?, updated_at = ? WHERE id = ?").run(
+		JSON.stringify(hints),
+		Date.now(),
+		nodeId,
+	);
+	return getOpsNodeById(nodeId);
+}
+
+export function setOpsNodeVerdict(nodeId: string, verdict: HumanVerdict): OpsNodeRow | undefined {
+	const cur = getOpsNodeById(nodeId);
+	if (!cur) return undefined;
+	db.prepare("UPDATE ops_nodes SET human_verdict = ?, updated_at = ? WHERE id = ?").run(verdict, Date.now(), nodeId);
+	return getOpsNodeById(nodeId);
+}
+
+export function setOpsNodeGroup(nodeIds: string[], groupId: string | null): OpsNodeRow[] {
+	const uniqueIds = [...new Set(nodeIds.map((id) => String(id).trim()).filter(Boolean))];
+	const now = Date.now();
+	const updated: OpsNodeRow[] = [];
+	for (const nodeId of uniqueIds) {
+		const cur = getOpsNodeById(nodeId);
+		if (!cur) continue;
+		db.prepare("UPDATE ops_nodes SET group_id = ?, updated_at = ? WHERE id = ?").run(groupId, now, nodeId);
+		const row = getOpsNodeById(nodeId);
+		if (row) updated.push(row);
+	}
+	return updated;
+}
+
+export function setOpsGroupCollapsed(groupNodeId: string, collapsed: boolean): OpsNodeRow | undefined {
+	const cur = getOpsNodeById(groupNodeId);
+	if (!cur) return undefined;
+	db.prepare("UPDATE ops_nodes SET is_collapsed = ?, updated_at = ? WHERE id = ?").run(
+		collapsed ? 1 : 0,
+		Date.now(),
+		groupNodeId,
+	);
+	return getOpsNodeById(groupNodeId);
+}
+
+// ── Capability Ledger ──
+
+export function getCapabilityItemById(id: string): CapabilityItemRow | undefined {
+	return toPlain<CapabilityItemRow>(db.prepare("SELECT * FROM capability_ledger WHERE id = ?").get(id));
+}
+
+export function upsertCapabilityItem(input: {
+	id?: string;
+	workspace_id: string;
+	source_node_id?: string | null;
+	kind: CapabilityKind;
+	holder: string;
+	verb: string;
+	object: string;
+	value_summary?: string;
+	evidence?: string;
+	verified?: boolean | number;
+	pinned?: boolean | number;
+	status?: CapabilityStatus;
+}): CapabilityItemRow {
+	const now = Date.now();
+	const id =
+		input.id ||
+		`cap_${crypto
+			.createHash("sha1")
+			.update(`${input.workspace_id}:${input.kind}:${input.holder}:${input.verb}:${input.object}`)
+			.digest("hex")
+			.slice(0, 14)}`;
+	const cur = getCapabilityItemById(id);
+	const merged: CapabilityItemRow = {
+		id,
+		workspace_id: input.workspace_id,
+		source_node_id:
+			input.source_node_id !== undefined ? input.source_node_id : (cur?.source_node_id ?? null),
+		kind: input.kind ?? cur?.kind ?? "other",
+		holder: input.holder ?? cur?.holder ?? "",
+		verb: input.verb ?? cur?.verb ?? "",
+		object: input.object ?? cur?.object ?? "",
+		value_summary: input.value_summary !== undefined ? input.value_summary : (cur?.value_summary ?? ""),
+		evidence: input.evidence !== undefined ? input.evidence : (cur?.evidence ?? ""),
+		verified: input.verified !== undefined ? (input.verified ? 1 : 0) : (cur?.verified ?? 0),
+		pinned: input.pinned !== undefined ? (input.pinned ? 1 : 0) : (cur?.pinned ?? 0),
+		status: input.status ?? cur?.status ?? "active",
+		created_at: cur?.created_at ?? now,
+		updated_at: now,
+	};
+	db.prepare(`
+    INSERT INTO capability_ledger (
+      id, workspace_id, source_node_id, kind, holder, verb, object, value_summary, evidence,
+      verified, pinned, status, created_at, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      workspace_id = excluded.workspace_id,
+      source_node_id = excluded.source_node_id,
+      kind = excluded.kind,
+      holder = excluded.holder,
+      verb = excluded.verb,
+      object = excluded.object,
+      value_summary = excluded.value_summary,
+      evidence = excluded.evidence,
+      verified = excluded.verified,
+      pinned = excluded.pinned,
+      status = excluded.status,
+      updated_at = excluded.updated_at
+  `).run(
+		merged.id,
+		merged.workspace_id,
+		merged.source_node_id,
+		merged.kind,
+		merged.holder,
+		merged.verb,
+		merged.object,
+		merged.value_summary,
+		merged.evidence,
+		merged.verified,
+		merged.pinned,
+		merged.status,
+		merged.created_at,
+		merged.updated_at,
+	);
+	return getCapabilityItemById(id)!;
+}
+
+export function listCapabilitiesByWorkspace(workspaceId: string): CapabilityItemRow[] {
+	return toPlainList<CapabilityItemRow>(
+		db.prepare(
+			"SELECT * FROM capability_ledger WHERE workspace_id = ? ORDER BY pinned DESC, updated_at DESC",
+		).all(workspaceId),
+	);
+}
+
+export interface CapabilityItemPatch {
+	source_node_id?: string | null;
+	kind?: CapabilityKind;
+	holder?: string;
+	verb?: string;
+	object?: string;
+	value_summary?: string;
+	evidence?: string;
+	verified?: boolean | number;
+	pinned?: boolean | number;
+	status?: CapabilityStatus;
+}
+
+export function updateCapabilityItem(id: string, patch: CapabilityItemPatch): CapabilityItemRow | undefined {
+	const cur = getCapabilityItemById(id);
+	if (!cur) return undefined;
+	db.prepare(`
+    UPDATE capability_ledger
+    SET source_node_id = ?, kind = ?, holder = ?, verb = ?, object = ?, value_summary = ?, evidence = ?,
+        verified = ?, pinned = ?, status = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+		patch.source_node_id !== undefined ? patch.source_node_id : cur.source_node_id,
+		patch.kind ?? cur.kind,
+		patch.holder ?? cur.holder,
+		patch.verb ?? cur.verb,
+		patch.object ?? cur.object,
+		patch.value_summary !== undefined ? patch.value_summary : cur.value_summary,
+		patch.evidence !== undefined ? patch.evidence : cur.evidence,
+		patch.verified !== undefined ? (patch.verified ? 1 : 0) : cur.verified,
+		patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : cur.pinned,
+		patch.status ?? cur.status,
+		Date.now(),
+		id,
+	);
+	return getCapabilityItemById(id);
+}
+
+export function deleteCapabilityItem(id: string): boolean {
+	const info = db.prepare("DELETE FROM capability_ledger WHERE id = ?").run(id);
+	return Number(info.changes) > 0;
+}
+
+// ── Coverage Frontier Matrix ──
+
+export function getFrontierCellById(id: string): CoverageFrontierRow | undefined {
+	return toPlain<CoverageFrontierRow>(db.prepare("SELECT * FROM coverage_frontier WHERE id = ?").get(id));
+}
+
+function getFrontierCellByKey(
+	workspaceId: string,
+	surface: string,
+	riskArea: string,
+	vector: string,
+	actor: string,
+): CoverageFrontierRow | undefined {
+	return toPlain<CoverageFrontierRow>(
+		db
+			.prepare(
+				"SELECT * FROM coverage_frontier WHERE workspace_id = ? AND surface = ? AND risk_area = ? AND vector = ? AND actor = ?",
+			)
+			.get(workspaceId, surface, riskArea, vector, actor),
+	);
+}
+
+export function upsertFrontierCell(input: {
+	id?: string;
+	workspace_id: string;
+	surface: string;
+	risk_area: string;
+	vector?: string;
+	actor?: string;
+	state?: FrontierState;
+	linked_node_id?: string | null;
+	notes?: string;
+}): CoverageFrontierRow {
+	const now = Date.now();
+	const vector = input.vector ?? "";
+	const actor = input.actor ?? "";
+	const cur = getFrontierCellByKey(input.workspace_id, input.surface, input.risk_area, vector, actor);
+	const id =
+		cur?.id ||
+		input.id ||
+		`fr_${crypto
+			.createHash("sha1")
+			.update(`${input.workspace_id}:${input.surface}:${input.risk_area}:${vector}:${actor}`)
+			.digest("hex")
+			.slice(0, 14)}`;
+	const merged = {
+		state: input.state ?? cur?.state ?? "untested",
+		linked_node_id: input.linked_node_id !== undefined ? input.linked_node_id : (cur?.linked_node_id ?? null),
+		notes: input.notes !== undefined ? input.notes : (cur?.notes ?? ""),
+	};
+	if (cur) {
+		db.prepare(
+			"UPDATE coverage_frontier SET state = ?, linked_node_id = ?, notes = ?, updated_at = ? WHERE id = ?",
+		).run(merged.state, merged.linked_node_id, merged.notes, now, cur.id);
+		return getFrontierCellById(cur.id)!;
+	}
+	db.prepare(`
+    INSERT INTO coverage_frontier (
+      id, workspace_id, surface, risk_area, vector, actor, state, linked_node_id, notes, updated_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+		id,
+		input.workspace_id,
+		input.surface,
+		input.risk_area,
+		vector,
+		actor,
+		merged.state,
+		merged.linked_node_id,
+		merged.notes,
+		now,
+	);
+	return getFrontierCellById(id)!;
+}
+
+export function listFrontierByWorkspace(workspaceId: string): CoverageFrontierRow[] {
+	return toPlainList<CoverageFrontierRow>(
+		db
+			.prepare(
+				"SELECT * FROM coverage_frontier WHERE workspace_id = ? ORDER BY surface ASC, risk_area ASC, vector ASC, actor ASC",
+			)
+			.all(workspaceId),
+	);
+}
+
+export interface CoverageFrontierPatch {
+	surface?: string;
+	risk_area?: string;
+	vector?: string;
+	actor?: string;
+	state?: FrontierState;
+	linked_node_id?: string | null;
+	notes?: string;
+}
+
+export function updateFrontierCell(
+	id: string,
+	patch: CoverageFrontierPatch,
+): CoverageFrontierRow | undefined {
+	const cur = getFrontierCellById(id);
+	if (!cur) return undefined;
+	db.prepare(`
+    UPDATE coverage_frontier
+    SET surface = ?, risk_area = ?, vector = ?, actor = ?, state = ?, linked_node_id = ?, notes = ?, updated_at = ?
+    WHERE id = ?
+  `).run(
+		patch.surface ?? cur.surface,
+		patch.risk_area ?? cur.risk_area,
+		patch.vector ?? cur.vector,
+		patch.actor ?? cur.actor,
+		patch.state ?? cur.state,
+		patch.linked_node_id !== undefined ? patch.linked_node_id : cur.linked_node_id,
+		patch.notes !== undefined ? patch.notes : cur.notes,
+		Date.now(),
+		id,
+	);
+	return getFrontierCellById(id);
 }
 
 // ── Workspace Toolpacks & App Settings ──

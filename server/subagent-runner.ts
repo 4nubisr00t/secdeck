@@ -1,7 +1,9 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import {
 	SessionManager,
+	type AgentSessionEvent,
 	type ToolDefinition,
 	defineTool,
 } from "@mariozechner/pi-coding-agent";
@@ -9,44 +11,152 @@ import { Type } from "typebox";
 import { createLimiter } from "../hanako/lib/workflow/concurrency.js";
 import type { AgentSessionFactory } from "./agent-factory.js";
 import {
+	type OpsNodeRow,
+	type SubagentRunRow,
 	type WorkspaceRow,
+	appendOpsNodeHint,
+	db,
+	getOpsNodeById,
 	getSubagentRunById,
 	getWorkspaceById,
 	insertSubagentRun,
 	listSubagentRunsBySession,
+	updateOpsNodeRow,
 	updateSubagentRun,
+	upsertOpsEdge,
+	upsertOpsNode,
 } from "./db.js";
 import type { DeferredResultCoordinator } from "./deferred-coordinator.js";
+import {
+	buildBranchProjection,
+	renderBranchProjectionPrompt,
+} from "./graph-projection.js";
+import { OpsGraphManager } from "./ops-graph.js";
 import { getEffectiveRoleProfile } from "./role-profiles.js";
+import type { SubagentSpawnMode } from "./types-canvas.js";
 import { getWorkspaceSubagentsDir } from "./workspace-manager.js";
+
+export interface SubagentRunnerDeps {
+	workspaceId: string;
+	parentSessionId: string;
+	agentFactory: AgentSessionFactory;
+	deferredCoordinator: DeferredResultCoordinator;
+	emitToParent: (event: unknown) => void;
+	/** Broadcast an event to every live WebSocket subscriber of the workspace (canvas / node sub-windows). */
+	broadcastWorkspaceEvent?: (workspaceId: string, event: unknown) => void;
+}
 
 interface ActiveSubagent {
 	runId: string;
+	nodeId: string | null;
+	parentSessionId: string;
+	workspaceId: string;
 	aborted: boolean;
 	abort: () => Promise<void>;
 	steer: (message: string) => Promise<void>;
+	emitWorkspace?: (event: unknown) => void;
 }
 
 const DEFAULT_SUBAGENT_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_CONCURRENT_SUBAGENTS = 3;
+const BRANCH_NODE_PLACEHOLDER_SUMMARY = "子代理分支运行中…";
+
+const VALID_SPAWN_MODES: SubagentSpawnMode[] = ["deep_dive", "verify", "parallel_explore"];
 
 const activeSubagents = new Map<string, ActiveSubagent>();
 const subagentLimiter = createLimiter({
 	maxConcurrent: MAX_CONCURRENT_SUBAGENTS,
 	maxTotal: Number.MAX_SAFE_INTEGER,
 });
+const opsGraphManager = new OpsGraphManager();
 
-export async function abortSubagentRun(runId: string): Promise<boolean> {
-	const active = activeSubagents.get(runId);
-	if (!active) return false;
-	active.aborted = true;
-	await active.abort();
-	const updated = updateSubagentRun(runId, {
-		status: "aborted",
-		error: "Aborted by operator",
-		ended_at: Date.now(),
-	});
-	return Boolean(updated);
+function normalizeSpawnMode(raw: unknown): SubagentSpawnMode {
+	return VALID_SPAWN_MODES.includes(raw as SubagentSpawnMode) ? (raw as SubagentSpawnMode) : "deep_dive";
+}
+
+function buildGraphSnapshot(workspaceId: string): unknown {
+	try {
+		return opsGraphManager.getWorkspaceGraph(workspaceId);
+	} catch {
+		return undefined;
+	}
+}
+
+function emitWorkspaceEvent(deps: SubagentRunnerDeps, workspaceId: string, event: unknown): void {
+	if (deps.broadcastWorkspaceEvent) {
+		try {
+			deps.broadcastWorkspaceEvent(workspaceId, event);
+			return;
+		} catch {
+			/* fall through to parent emit */
+		}
+	}
+	try {
+		deps.emitToParent(event);
+	} catch {
+		/* ignore listener error */
+	}
+}
+
+function emitGraphUpdated(deps: SubagentRunnerDeps, workspaceId: string): void {
+	const graph = buildGraphSnapshot(workspaceId);
+	const event = graph
+		? { type: "ops_graph_updated", workspaceId, graph }
+		: { type: "ops_graph_updated", workspaceId };
+	emitWorkspaceEvent(deps, workspaceId, event);
+}
+
+function toPlainRows<T>(rows: unknown): T[] {
+	if (!Array.isArray(rows)) return [];
+	return rows.map((row) => ({ ...(row as Record<string, unknown>) }) as unknown as T);
+}
+
+function querySubagentRunsByNode(node: OpsNodeRow): SubagentRunRow[] {
+	try {
+		const rows = db
+			.prepare(
+				"SELECT * FROM subagent_runs WHERE workspace_id = ? AND (branch_node_id = ? OR id = ?) ORDER BY started_at DESC",
+			)
+			.all(node.workspace_id, node.id, node.subagent_run_id ?? "__none__");
+		return toPlainRows<SubagentRunRow>(rows);
+	} catch {
+		return [];
+	}
+}
+
+function truncateSingleLine(value: string, maxLen: number): string {
+	const compact = value.replace(/\s+/g, " ").trim();
+	return compact.length > maxLen ? compact.slice(0, maxLen) : compact;
+}
+
+function isPlaceholderNodeSummary(summary: string | null | undefined): boolean {
+	const compact = (summary ?? "").trim();
+	return compact === "" || compact === BRANCH_NODE_PLACEHOLDER_SUMMARY;
+}
+
+function nodeStatusForRunStatus(runStatus: string): string {
+	if (runStatus === "completed") return "completed";
+	if (runStatus === "aborted") return "dead_end";
+	return "failed";
+}
+
+function finalizeBoundNode(
+	workspaceId: string,
+	nodeId: string | null,
+	runStatus: string,
+	summaryText: string,
+): void {
+	if (!nodeId) return;
+	const node = getOpsNodeById(nodeId);
+	if (!node || node.workspace_id !== workspaceId) return;
+	const patch: Partial<Pick<OpsNodeRow, "status" | "summary">> = {
+		status: nodeStatusForRunStatus(runStatus),
+	};
+	const compactSummary = summaryText.replace(/\s+$/, "");
+	if (isPlaceholderNodeSummary(node.summary) && compactSummary) {
+		patch.summary = compactSummary.length > 2000 ? `${compactSummary.slice(0, 1997)}...` : compactSummary;
+	}
+	updateOpsNodeRow(nodeId, patch);
 }
 
 function extractLastAssistantText(messages: ReadonlyArray<{ role?: string; content?: unknown }>): string {
@@ -65,13 +175,927 @@ function extractLastAssistantText(messages: ReadonlyArray<{ role?: string; conte
 	return "(no assistant output)";
 }
 
-export function createSubagentTools(deps: {
+function contentToText(content: unknown): string {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return content === null || content === undefined ? "" : String(content);
+	const parts: string[] = [];
+	for (const rawPart of content) {
+		if (typeof rawPart === "string") {
+			parts.push(rawPart);
+			continue;
+		}
+		if (!rawPart || typeof rawPart !== "object") continue;
+		const part = rawPart as Record<string, unknown>;
+		const type = typeof part.type === "string" ? part.type : "";
+		if (type === "text" && typeof part.text === "string") {
+			parts.push(part.text);
+		} else if (type === "thinking" && typeof part.thinking === "string") {
+			parts.push(`[thinking] ${part.thinking}`);
+		} else if (type === "toolCall" || type === "tool_use") {
+			const name = typeof part.name === "string" ? part.name : "tool";
+			const args = part.arguments ?? part.input;
+			const argText = args === undefined ? "" : typeof args === "string" ? args : JSON.stringify(args);
+			parts.push(`[tool_call ${name}] ${argText}`);
+		} else if (type === "image") {
+			parts.push("[image]");
+		} else if (typeof part.text === "string") {
+			parts.push(part.text);
+		}
+	}
+	return parts.join("\n").trim();
+}
+
+function buildBranchStreamEvent(
+	workspaceId: string,
+	nodeId: string | null,
+	runId: string,
+	ev: AgentSessionEvent,
+): Record<string, unknown> | null {
+	if (ev.type === "message_update") {
+		const ame = ev.assistantMessageEvent as unknown as { type?: string; delta?: string } | undefined;
+		if (!ame || typeof ame.delta !== "string" || ame.delta.length === 0) return null;
+		const event: Record<string, unknown> = {
+			type: "branch_stream_event",
+			workspaceId,
+			nodeId,
+			runId,
+			eventType: ev.type,
+			deltaText: ame.delta,
+			timestamp: Date.now(),
+		};
+		if (typeof ame.type === "string") event.deltaKind = ame.type;
+		return event;
+	}
+	if (ev.type === "tool_execution_update") return null;
+
+	const event: Record<string, unknown> = {
+		type: "branch_stream_event",
+		workspaceId,
+		nodeId,
+		runId,
+		eventType: ev.type,
+		timestamp: Date.now(),
+	};
+	if (ev.type === "tool_execution_start" || ev.type === "tool_execution_end") {
+		const toolName = ev.toolName || "";
+		event.toolName = toolName;
+		event.message = ev.type === "tool_execution_start" ? `调用工具 ${toolName}` : `工具 ${toolName} 执行结束`;
+	} else if (ev.type === "message_end") {
+		const message = ev.message as unknown as { content?: unknown };
+		const text = contentToText(message?.content);
+		if (text) event.message = text.length > 2000 ? `${text.slice(0, 1997)}...` : text;
+	} else if (ev.type === "agent_start") {
+		event.message = "子代理开始执行";
+	} else if (ev.type === "agent_end") {
+		event.message = "子代理本轮输出结束";
+	} else if (ev.type === "turn_start") {
+		event.message = "开始新一轮推理";
+	} else if (ev.type === "turn_end") {
+		event.message = "本轮推理结束";
+	} else if (ev.type === "message_start") {
+		const message = ev.message as unknown as { role?: string } | undefined;
+		if (typeof message?.role === "string") event.message = `消息开始 (${message.role})`;
+	}
+	return event;
+}
+
+export async function abortSubagentRun(runId: string): Promise<boolean> {
+	const active = activeSubagents.get(runId);
+	if (!active) return false;
+	active.aborted = true;
+	await active.abort();
+	const updated = updateSubagentRun(runId, {
+		status: "aborted",
+		error: "Aborted by operator",
+		ended_at: Date.now(),
+	});
+	if (updated) {
+		finalizeBoundNode(active.workspaceId, active.nodeId, "aborted", "子代理已中止");
+		if (active.nodeId && active.emitWorkspace) {
+			active.emitWorkspace({
+				type: "branch_event",
+				action: "aborted",
+				workspaceId: active.workspaceId,
+				nodeId: active.nodeId,
+				runId,
+				role: updated.role,
+				run: updated,
+			});
+			const graph = buildGraphSnapshot(active.workspaceId);
+			active.emitWorkspace(
+				graph
+					? { type: "ops_graph_updated", workspaceId: active.workspaceId, graph }
+					: { type: "ops_graph_updated", workspaceId: active.workspaceId },
+			);
+		}
+	}
+	return Boolean(updated);
+}
+
+interface RunChildSessionOptions {
+	deps: SubagentRunnerDeps;
+	ws: WorkspaceRow;
+	runRow: SubagentRunRow;
+	nodeId: string | null;
+	role: string;
+	parentSessionId: string;
+	sessionManager: SessionManager;
+	initialPrompt: string;
+	roleProfileId: string;
+	provider?: string;
+	model?: string;
+	thinkingLevel?: string;
+	readOnly?: boolean;
+	timeoutMs: number;
+	signal?: AbortSignal;
+	deferredTaskId?: string | null;
+}
+
+interface RunChildSessionResult {
+	ok: boolean;
+	runId: string;
+	role: string;
+	status: string;
+	error: string;
+	summary: string;
+}
+
+async function runSubagentSession(options: RunChildSessionOptions): Promise<RunChildSessionResult> {
+	const { deps, ws, runRow, nodeId, role, sessionManager } = options;
+	return (await subagentLimiter.run(async (): Promise<RunChildSessionResult> => {
+		const { session: childSession } = await deps.agentFactory.createSession({
+			mode: "subagent",
+			workspace: ws,
+			sessionId: options.parentSessionId,
+			subagentRunId: runRow.id,
+			sessionManager,
+			emit: deps.emitToParent,
+			roleProfileId: options.roleProfileId,
+			provider: options.provider,
+			modelId: options.model,
+			thinkingLevel: options.thinkingLevel as ThinkingLevel | undefined,
+			readOnly: options.readOnly,
+		});
+
+		const emitWorkspace = (event: unknown) => emitWorkspaceEvent(deps, ws.id, event);
+		const activeHandle: ActiveSubagent = {
+			runId: runRow.id,
+			nodeId,
+			parentSessionId: options.parentSessionId,
+			workspaceId: ws.id,
+			aborted: false,
+			abort: () => childSession.abort(),
+			steer: (message: string) => childSession.prompt(message, { streamingBehavior: "steer" }),
+			emitWorkspace,
+		};
+		activeSubagents.set(runRow.id, activeHandle);
+
+		const unsubProgress = childSession.subscribe((ev) => {
+			if (ev.type === "tool_execution_start" || ev.type === "tool_execution_end") {
+				deps.emitToParent({
+					type: "subagent_progress",
+					runId: runRow.id,
+					role,
+					eventType: ev.type,
+					toolName: (ev as { toolName?: string }).toolName || "",
+				});
+			}
+			const streamEvent = buildBranchStreamEvent(ws.id, nodeId, runRow.id, ev);
+			if (streamEvent) emitWorkspace(streamEvent);
+		});
+
+		let timedOut = false;
+		const timeoutTimer = setTimeout(() => {
+			timedOut = true;
+			activeHandle.aborted = true;
+			childSession.abort().catch(() => {});
+		}, options.timeoutMs);
+
+		const onAbortSignal = () => {
+			activeHandle.aborted = true;
+			childSession.abort().catch(() => {});
+		};
+		if (options.signal) {
+			options.signal.addEventListener("abort", onAbortSignal, { once: true });
+		}
+
+		try {
+			await childSession.prompt(options.initialPrompt);
+
+			if (timedOut) {
+				throw new Error(`Subagent timed out after ${Math.round(options.timeoutMs / 1000)}s`);
+			}
+
+			const summary = extractLastAssistantText(
+				childSession.messages as Array<{ role?: string; content?: unknown }>,
+			);
+			const finalStatus = activeHandle.aborted ? "aborted" : "completed";
+			const updated = updateSubagentRun(runRow.id, {
+				status: finalStatus,
+				summary,
+				provider: childSession.model?.provider ?? runRow.provider,
+				model: childSession.model?.id ?? runRow.model,
+				ended_at: Date.now(),
+			});
+			finalizeBoundNode(ws.id, nodeId, finalStatus, summary);
+			deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
+			if (nodeId) {
+				emitWorkspace({
+					type: "branch_event",
+					action: finalStatus,
+					workspaceId: ws.id,
+					nodeId,
+					runId: runRow.id,
+					role,
+					run: updated,
+				});
+			}
+			emitGraphUpdated(deps, ws.id);
+
+			if (options.deferredTaskId) {
+				const doneTask = await deps.deferredCoordinator.completeTask(options.deferredTaskId, summary);
+				deps.emitToParent({ type: "deferred_task_event", task: doneTask });
+			}
+
+			return {
+				ok: finalStatus === "completed",
+				runId: runRow.id,
+				role,
+				status: finalStatus,
+				error: "",
+				summary,
+			};
+		} catch (err) {
+			const errMsg = err instanceof Error ? err.message : String(err);
+			const finalStatus = activeHandle.aborted && !timedOut ? "aborted" : "failed";
+			const updated = updateSubagentRun(runRow.id, {
+				status: finalStatus,
+				error: errMsg,
+				provider: childSession.model?.provider ?? runRow.provider,
+				model: childSession.model?.id ?? runRow.model,
+				ended_at: Date.now(),
+			});
+			finalizeBoundNode(
+				ws.id,
+				nodeId,
+				finalStatus,
+				finalStatus === "failed" ? `子代理失败：${errMsg}` : "子代理已中止",
+			);
+			deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
+			if (nodeId) {
+				emitWorkspace({
+					type: "branch_event",
+					action: finalStatus,
+					workspaceId: ws.id,
+					nodeId,
+					runId: runRow.id,
+					role,
+					run: updated,
+				});
+			}
+			emitGraphUpdated(deps, ws.id);
+
+			if (options.deferredTaskId) {
+				const failTask = await deps.deferredCoordinator.failTask(
+					options.deferredTaskId,
+					errMsg,
+					finalStatus === "aborted",
+				);
+				deps.emitToParent({ type: "deferred_task_event", task: failTask });
+			}
+
+			return {
+				ok: false,
+				runId: runRow.id,
+				role,
+				status: finalStatus,
+				error: errMsg,
+				summary: "",
+			};
+		} finally {
+			clearTimeout(timeoutTimer);
+			if (options.signal) {
+				options.signal.removeEventListener("abort", onAbortSignal);
+			}
+			unsubProgress();
+			activeSubagents.delete(runRow.id);
+			childSession.dispose();
+		}
+	})) as RunChildSessionResult;
+}
+
+export interface LaunchNodeBranchParams {
+	role: string;
+	task: string;
+	provider?: string;
+	model?: string;
+	thinkingLevel?: string;
+	roleProfile?: string;
+	readOnly?: boolean;
+	timeoutSeconds?: number;
+	async?: boolean;
+	anchorNodeId?: string | null;
+	branchTitle?: string;
+	spawnMode?: SubagentSpawnMode | string;
+	reuseNodeId?: string | null;
+	signal?: AbortSignal;
+	deferNotifyParent?: boolean;
+}
+
+export interface LaunchNodeBranchResult {
+	ok: boolean;
+	runId: string;
+	branchNodeId: string | null;
+	anchorNodeId: string | null;
+	role: string;
+	status: string;
+	error: string;
+	summary: string;
+	deferredTaskId: string | null;
+	roleProfile: string;
+	spawnMode: SubagentSpawnMode;
+}
+
+export async function launchNodeBranchSubagent(
+	deps: SubagentRunnerDeps,
+	params: LaunchNodeBranchParams,
+): Promise<LaunchNodeBranchResult> {
+	const ws = getWorkspaceById(deps.workspaceId);
+	const spawnMode = normalizeSpawnMode(params.spawnMode);
+	const role = params.role.trim() || (spawnMode === "verify" ? "verifier" : "subagent");
+	const task = params.task;
+	if (!ws) {
+		return {
+			ok: false,
+			runId: "",
+			branchNodeId: null,
+			anchorNodeId: params.anchorNodeId?.trim() || null,
+			role,
+			status: "failed",
+			error: "Workspace not found.",
+			summary: "",
+			deferredTaskId: null,
+			roleProfile: spawnMode === "verify" ? "verifier" : "general",
+			spawnMode,
+		};
+	}
+
+	const profileId = params.roleProfile?.trim() || (spawnMode === "verify" ? "verifier" : "general");
+	const profile = getEffectiveRoleProfile(profileId);
+	const readOnly = spawnMode === "verify" ? (params.readOnly ?? true) : params.readOnly;
+
+	const rawAnchorNodeId = params.anchorNodeId?.trim() || null;
+	let anchorNode: OpsNodeRow | undefined = rawAnchorNodeId ? getOpsNodeById(rawAnchorNodeId) : undefined;
+	if (anchorNode && anchorNode.workspace_id !== ws.id) anchorNode = undefined;
+	const effectiveAnchorNodeId = anchorNode ? anchorNode.id : rawAnchorNodeId;
+
+	const reuseNodeId = params.reuseNodeId?.trim() || null;
+	const existingReuseNode = reuseNodeId ? getOpsNodeById(reuseNodeId) : undefined;
+	if (existingReuseNode && existingReuseNode.workspace_id !== ws.id) {
+		return {
+			ok: false,
+			runId: "",
+			branchNodeId: reuseNodeId,
+			anchorNodeId: effectiveAnchorNodeId,
+			role,
+			status: "failed",
+			error: "reuseNodeId belongs to another workspace.",
+			summary: "",
+			deferredTaskId: null,
+			roleProfile: profile.id,
+			spawnMode,
+		};
+	}
+	const reuseValid = existingReuseNode;
+	const branchNodeId = reuseNodeId ?? `branch_${crypto.randomUUID().slice(0, 10)}`;
+
+	// Build the projection BEFORE inserting the new run so this branch is not listed as its own sibling.
+	const projectionAnchor = effectiveAnchorNodeId ?? reuseNodeId;
+	const projection = buildBranchProjection(ws.id, projectionAnchor);
+	const projectionPrompt = renderBranchProjectionPrompt(projection);
+
+	const subagentsDir = getWorkspaceSubagentsDir(ws);
+	fs.mkdirSync(subagentsDir, { recursive: true });
+	const sessionManager = SessionManager.create(ws.root_dir, subagentsDir);
+	const sessionFile = sessionManager.getSessionFile() ?? null;
+
+	const runRow = insertSubagentRun({
+		workspace_id: ws.id,
+		parent_session_id: deps.parentSessionId,
+		role,
+		task,
+		provider: params.provider ?? ws.default_provider ?? null,
+		model: params.model ?? ws.default_model ?? null,
+		session_file: sessionFile,
+		anchor_node_id: effectiveAnchorNodeId,
+		branch_node_id: branchNodeId,
+		spawn_mode: spawnMode,
+	});
+
+	const branchTitle = params.branchTitle?.trim();
+	const defaultLabel = `${role}: ${truncateSingleLine(task, 40)}`;
+	const nodeType = spawnMode === "verify" ? "step" : "intent";
+
+	if (reuseValid) {
+		updateOpsNodeRow(reuseValid.id, {
+			status: "in_progress",
+			subagent_run_id: runRow.id,
+			branch_session_id: runRow.id,
+			...(branchTitle ? { label: branchTitle } : {}),
+		});
+	} else {
+		upsertOpsNode({
+			id: branchNodeId,
+			workspace_id: ws.id,
+			node_type: nodeType,
+			subtype: spawnMode,
+			label: branchTitle || defaultLabel,
+			status: "in_progress",
+			summary: BRANCH_NODE_PLACEHOLDER_SUMMARY,
+			body_md: "",
+			subagent_run_id: runRow.id,
+			branch_session_id: runRow.id,
+			meta: {
+				branch: true,
+				spawnMode,
+				role,
+				runId: runRow.id,
+				anchorNodeId: effectiveAnchorNodeId,
+			},
+		});
+		if (anchorNode && anchorNode.id !== branchNodeId) {
+			upsertOpsEdge({
+				workspace_id: ws.id,
+				source_id: anchorNode.id,
+				target_id: branchNodeId,
+				relation: "spawns",
+				label: role,
+			});
+		}
+	}
+
+	// Immediate graph + branch events so the canvas reflects the new branch instantaneously.
+	emitGraphUpdated(deps, ws.id);
+	emitWorkspaceEvent(deps, ws.id, {
+		type: "branch_event",
+		action: "started",
+		workspaceId: ws.id,
+		nodeId: branchNodeId,
+		anchorNodeId: effectiveAnchorNodeId,
+		runId: runRow.id,
+		role,
+		spawnMode,
+		run: runRow,
+	});
+
+	const isAsync = Boolean(params.async);
+	let deferredTaskId: string | null = null;
+	if (isAsync && params.deferNotifyParent !== false) {
+		const deferredTask = deps.deferredCoordinator.createTask({
+			workspaceId: ws.id,
+			parentSessionId: deps.parentSessionId,
+			kind: "subagent",
+			label: `${role} (${runRow.id})`,
+			triggerParentTurn: true,
+		});
+		deferredTaskId = deferredTask.id;
+		deps.emitToParent({ type: "deferred_task_event", task: deferredTask });
+	}
+
+	const timeoutMs = Math.min(
+		Math.max(10_000, Math.floor((params.timeoutSeconds ?? DEFAULT_SUBAGENT_TIMEOUT_MS / 1000) * 1000)),
+		30 * 60 * 1000,
+	);
+
+	const systemHint = [
+		`You are a focused subagent (${role}) operating inside workspace "${ws.name}".`,
+		`Spawn mode: ${spawnMode}.`,
+		`You are bound to Ops Graph branch node: ${branchNodeId}.`,
+		`Attach key milestone results under this branch node with canvas_upsert_node / canvas_group_nodes / canvas_record_capability using parent_ids: ["${branchNodeId}"] so the canvas subtree stays coherent.`,
+		`Return a concise, factual summary of what you observed, exact file/line or request/response evidence, and any Ops Graph updates performed.`,
+	].join("\n");
+	const initialPrompt = `${systemHint}\n\n${projectionPrompt}\n\nTask:\n${task}`;
+
+	const executeChild = (): Promise<RunChildSessionResult> =>
+		runSubagentSession({
+			deps,
+			ws,
+			runRow,
+			nodeId: branchNodeId,
+			role,
+			parentSessionId: deps.parentSessionId,
+			sessionManager,
+			initialPrompt,
+			roleProfileId: profile.id,
+			provider: params.provider,
+			model: params.model,
+			thinkingLevel: params.thinkingLevel,
+			readOnly,
+			timeoutMs,
+			signal: params.signal,
+			deferredTaskId,
+		});
+
+	if (isAsync) {
+		executeChild().catch(() => {});
+		return {
+			ok: true,
+			runId: runRow.id,
+			branchNodeId,
+			anchorNodeId: effectiveAnchorNodeId,
+			role,
+			status: "running",
+			error: "",
+			summary: "",
+			deferredTaskId,
+			roleProfile: profile.id,
+			spawnMode,
+		};
+	}
+
+	const result = await executeChild();
+	return {
+		ok: result.ok,
+		runId: runRow.id,
+		branchNodeId,
+		anchorNodeId: effectiveAnchorNodeId,
+		role,
+		status: result.status,
+		error: result.error,
+		summary: result.summary,
+		deferredTaskId,
+		roleProfile: profile.id,
+		spawnMode,
+	};
+}
+
+export interface SteerNodeSubagentResult {
+	steered: boolean;
+	live: boolean;
+	runId: string | null;
+	nodeId: string | null;
+}
+
+function findLiveSubagentForNode(nodeId: string): ActiveSubagent | undefined {
+	const node = getOpsNodeById(nodeId);
+	if (node?.subagent_run_id) {
+		const byRun = activeSubagents.get(node.subagent_run_id);
+		if (byRun && byRun.nodeId === nodeId) return byRun;
+	}
+	for (const active of activeSubagents.values()) {
+		if (active.nodeId === nodeId) return active;
+	}
+	return undefined;
+}
+
+export async function steerNodeSubagent(
+	targetNodeIdOrRunId: string,
+	message: string,
+	opts?: { recordHint?: boolean; author?: "human" | "planner" },
+): Promise<SteerNodeSubagentResult> {
+	const target = targetNodeIdOrRunId.trim();
+	let active: ActiveSubagent | undefined;
+	let runId: string | null = null;
+	let nodeId: string | null = null;
+
+	// 1. Resolve by runId first.
+	active = activeSubagents.get(target);
+	if (active) {
+		runId = active.runId;
+		nodeId = active.nodeId;
+	} else {
+		// 2. Resolve by nodeId through ops_nodes.subagent_run_id (or any live handle bound to the node).
+		const node = getOpsNodeById(target);
+		if (node) {
+			nodeId = node.id;
+			const candidateRunId = node.subagent_run_id;
+			if (candidateRunId) {
+				runId = candidateRunId;
+				const byRun = activeSubagents.get(candidateRunId);
+				if (byRun) active = byRun;
+			}
+			if (!active) {
+				for (const candidate of activeSubagents.values()) {
+					if (candidate.nodeId === node.id) {
+						active = candidate;
+						runId = candidate.runId;
+						break;
+					}
+				}
+			}
+			if (!runId) {
+				const runs = querySubagentRunsByNode(node);
+				if (runs.length > 0) runId = runs[0].id;
+			}
+		} else {
+			const run = getSubagentRunById(target);
+			if (run) {
+				runId = run.id;
+				nodeId = run.branch_node_id ?? null;
+			}
+		}
+	}
+
+	if (!nodeId && runId) {
+		const run = getSubagentRunById(runId);
+		if (run?.branch_node_id) nodeId = run.branch_node_id;
+	}
+
+	const author: "human" | "planner" = opts?.author === "planner" ? "planner" : "human";
+	if (opts?.recordHint !== false && nodeId) {
+		const targetNodeId = nodeId;
+		const node = getOpsNodeById(targetNodeId);
+		if (node) {
+			appendOpsNodeHint(targetNodeId, { text: message, author });
+			const emit =
+				active?.emitWorkspace ??
+				(() => {
+					const live = findLiveSubagentForNode(targetNodeId);
+					return live?.emitWorkspace;
+				})();
+			if (emit) {
+				const graph = buildGraphSnapshot(node.workspace_id);
+				try {
+					emit(
+						graph
+							? { type: "ops_graph_updated", workspaceId: node.workspace_id, graph }
+							: { type: "ops_graph_updated", workspaceId: node.workspace_id },
+					);
+				} catch {
+					/* ignore broadcast error */
+				}
+			}
+		}
+	}
+
+	if (active) {
+		try {
+			await active.steer(message);
+			return { steered: true, live: true, runId: active.runId, nodeId: active.nodeId ?? nodeId };
+		} catch {
+			return { steered: false, live: true, runId: active.runId, nodeId: active.nodeId ?? nodeId };
+		}
+	}
+	return { steered: false, live: false, runId, nodeId };
+}
+
+export interface ContinueNodeSubSessionOptions {
 	workspaceId: string;
 	parentSessionId: string;
-	agentFactory: AgentSessionFactory;
-	deferredCoordinator: DeferredResultCoordinator;
-	emitToParent: (event: unknown) => void;
-}): ToolDefinition[] {
+	nodeId: string;
+	message: string;
+	roleProfile?: string;
+	provider?: string;
+	model?: string;
+	thinkingLevel?: string;
+}
+
+export interface ContinueNodeSubSessionResult {
+	ok: boolean;
+	mode: "steered" | "continued" | "error";
+	steered: boolean;
+	live: boolean;
+	runId: string | null;
+	branchNodeId: string;
+	status: string;
+	error?: string;
+}
+
+export async function continueNodeSubSession(
+	deps: SubagentRunnerDeps,
+	opts: ContinueNodeSubSessionOptions,
+): Promise<ContinueNodeSubSessionResult> {
+	const ws = getWorkspaceById(opts.workspaceId);
+	if (!ws) throw new Error("Workspace not found");
+	const node = getOpsNodeById(opts.nodeId);
+	if (!node || node.workspace_id !== ws.id) throw new Error(`Node not found: ${opts.nodeId}`);
+	const message = opts.message.trim();
+	if (!message) throw new Error("message is required");
+
+	// 1. If a subagent is already live on this node, steer it in-flight.
+	const liveHandle = findLiveSubagentForNode(node.id);
+	if (liveHandle) {
+		const steered = await steerNodeSubagent(node.id, message, { recordHint: true, author: "human" });
+		return {
+			ok: true,
+			mode: "steered",
+			steered: steered.steered,
+			live: true,
+			runId: steered.runId ?? liveHandle.runId,
+			branchNodeId: node.id,
+			status: "running",
+		};
+	}
+
+	// 2. Resume the persisted JSONL session if available, otherwise create a new persistent one.
+	const subagentsDir = getWorkspaceSubagentsDir(ws);
+	fs.mkdirSync(subagentsDir, { recursive: true });
+	const previousRuns = querySubagentRunsByNode(node);
+	let latestRun: SubagentRunRow | undefined = previousRuns[0];
+	if (!latestRun && node.subagent_run_id) latestRun = getSubagentRunById(node.subagent_run_id);
+	const sessionFileCandidates: string[] = [];
+	if (latestRun?.session_file) sessionFileCandidates.push(latestRun.session_file);
+	for (const run of previousRuns) {
+		if (run.session_file && !sessionFileCandidates.includes(run.session_file)) {
+			sessionFileCandidates.push(run.session_file);
+		}
+	}
+	const resumeFile = sessionFileCandidates.find((file) => fs.existsSync(file)) ?? null;
+	let sessionManager: SessionManager;
+	let resuming = false;
+	if (resumeFile) {
+		sessionManager = SessionManager.open(resumeFile, subagentsDir, ws.root_dir);
+		resuming = true;
+	} else {
+		sessionManager = SessionManager.create(ws.root_dir, subagentsDir);
+	}
+	const sessionFile = sessionManager.getSessionFile() ?? resumeFile;
+
+	// 3. Persist the human follow-up as a node hint before building the prompt.
+	appendOpsNodeHint(node.id, { text: message, author: "human" });
+
+	const role = opts.roleProfile?.trim() || latestRun?.role || "branch-followup";
+	const profileId =
+		opts.roleProfile?.trim() || (node.node_type === "step" ? "verifier" : "general");
+	const profile = getEffectiveRoleProfile(profileId);
+
+	const runRow = insertSubagentRun({
+		workspace_id: ws.id,
+		parent_session_id: opts.parentSessionId,
+		role,
+		task: message,
+		provider: opts.provider ?? latestRun?.provider ?? ws.default_provider ?? null,
+		model: opts.model ?? latestRun?.model ?? ws.default_model ?? null,
+		session_file: sessionFile,
+		anchor_node_id: latestRun?.anchor_node_id ?? null,
+		branch_node_id: node.id,
+		spawn_mode: (latestRun?.spawn_mode ?? "deep_dive") as SubagentSpawnMode,
+	});
+
+	updateOpsNodeRow(node.id, {
+		status: "in_progress",
+		subagent_run_id: runRow.id,
+		branch_session_id: runRow.id,
+	});
+
+	emitGraphUpdated(deps, ws.id);
+	emitWorkspaceEvent(deps, ws.id, {
+		type: "branch_event",
+		action: "continued",
+		workspaceId: ws.id,
+		nodeId: node.id,
+		anchorNodeId: latestRun?.anchor_node_id ?? null,
+		runId: runRow.id,
+		role,
+		run: runRow,
+	});
+
+	const systemHint = [
+		`You are continuing a persistent branch sub-session (${role}) bound to Ops Graph node ${node.id} in workspace "${ws.name}".`,
+		`Use canvas_upsert_node / canvas_group_nodes / canvas_record_capability with parent_ids: ["${node.id}"] to attach milestone results.`,
+		`Return a concise factual update with evidence and any Ops Graph updates performed.`,
+	].join("\n");
+
+	let initialPrompt: string;
+	if (resuming) {
+		initialPrompt = `${systemHint}\n\nOperator follow-up:\n${message}`;
+	} else {
+		const projection = buildBranchProjection(ws.id, node.id);
+		const projectionPrompt = renderBranchProjectionPrompt(projection);
+		initialPrompt = `${systemHint}\n\n${projectionPrompt}\n\nOperator follow-up:\n${message}`;
+	}
+
+	// 4. Run the deep follow-up round in the background, bound to this node.
+	runSubagentSession({
+		deps,
+		ws,
+		runRow,
+		nodeId: node.id,
+		role,
+		parentSessionId: opts.parentSessionId,
+		sessionManager,
+		initialPrompt,
+		roleProfileId: profile.id,
+		provider: opts.provider,
+		model: opts.model,
+		thinkingLevel: opts.thinkingLevel,
+		timeoutMs: DEFAULT_SUBAGENT_TIMEOUT_MS,
+	}).catch(() => {});
+
+	return {
+		ok: true,
+		mode: "continued",
+		steered: false,
+		live: false,
+		runId: runRow.id,
+		branchNodeId: node.id,
+		status: "running",
+	};
+}
+
+export interface NodeSubSessionMessage {
+	role: string;
+	content: string;
+	timestamp: number | string | null;
+	toolName?: string;
+	isError?: boolean;
+	entryType?: string;
+}
+
+export interface NodeSubSessionHistory {
+	node: OpsNodeRow | null;
+	activeRun: SubagentRunRow | null;
+	runs: SubagentRunRow[];
+	messages: NodeSubSessionMessage[];
+	isLive: boolean;
+}
+
+function parseSessionFileMessages(sessionFile: string): NodeSubSessionMessage[] {
+	const messages: NodeSubSessionMessage[] = [];
+	let raw: string;
+	try {
+		raw = fs.readFileSync(sessionFile, "utf8");
+	} catch {
+		return messages;
+	}
+	for (const line of raw.split(/\r?\n/)) {
+		const trimmed = line.trim();
+		if (!trimmed) continue;
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(trimmed);
+		} catch {
+			continue;
+		}
+		if (!parsed || typeof parsed !== "object") continue;
+		const entry = parsed as Record<string, unknown>;
+		const entryTimestamp =
+			typeof entry.timestamp === "string" || typeof entry.timestamp === "number" ? entry.timestamp : null;
+		const rawMessage =
+			entry.type === "message" && entry.message && typeof entry.message === "object"
+				? (entry.message as Record<string, unknown>)
+				: typeof entry.role === "string" && (entry.content !== undefined || entry.message !== undefined)
+					? entry
+					: null;
+		if (rawMessage) {
+			const role = typeof rawMessage.role === "string" ? rawMessage.role : "unknown";
+			const timestamp =
+				typeof rawMessage.timestamp === "number" || typeof rawMessage.timestamp === "string"
+					? rawMessage.timestamp
+					: entryTimestamp;
+			const item: NodeSubSessionMessage = {
+				role,
+				content: contentToText(rawMessage.content),
+				timestamp,
+			};
+			if (role === "toolResult") {
+				if (typeof rawMessage.toolName === "string") item.toolName = rawMessage.toolName;
+				if (typeof rawMessage.isError === "boolean") item.isError = rawMessage.isError;
+			}
+			messages.push(item);
+		} else if (entry.type === "custom_message") {
+			messages.push({
+				role: "system",
+				content: contentToText(entry.content),
+				timestamp: entryTimestamp,
+				entryType: "custom_message",
+			});
+		}
+	}
+	return messages;
+}
+
+export function getNodeSubSessionHistory(nodeId: string): NodeSubSessionHistory {
+	const node = getOpsNodeById(nodeId);
+	if (!node) {
+		return { node: null, activeRun: null, runs: [], messages: [], isLive: false };
+	}
+	const runs = querySubagentRunsByNode(node);
+	const liveHandle = findLiveSubagentForNode(node.id);
+	let activeRun: SubagentRunRow | null = null;
+	if (liveHandle) {
+		activeRun =
+			getSubagentRunById(liveHandle.runId) ?? runs.find((run) => run.id === liveHandle.runId) ?? null;
+	}
+	if (!activeRun) {
+		activeRun = runs.find((run) => run.status === "running") ?? null;
+	}
+	const isLive = Boolean(liveHandle) || activeRun?.status === "running";
+
+	const sessionFileCandidates: string[] = [];
+	if (activeRun?.session_file) sessionFileCandidates.push(activeRun.session_file);
+	for (const run of runs) {
+		if (run.session_file && !sessionFileCandidates.includes(run.session_file)) {
+			sessionFileCandidates.push(run.session_file);
+		}
+	}
+	const existingFile = sessionFileCandidates.find((file) => fs.existsSync(file)) ?? null;
+	const messages = existingFile ? parseSessionFileMessages(existingFile) : [];
+
+	return { node, activeRun, runs, messages, isLive };
+}
+
+export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] {
 	const spawnTool = defineTool({
 		name: "spawn_subagent",
 		label: "Spawn Subagent",
@@ -110,220 +1134,117 @@ export function createSubagentTools(deps: {
 					description: "If true, run in background and auto-wake the parent session when completed.",
 				}),
 			),
+			anchorNodeId: Type.Optional(
+				Type.String({
+					description: "Ops Graph node ID to anchor this spawned branch under (creates a child branch node + spawns edge).",
+				}),
+			),
+			branchTitle: Type.Optional(
+				Type.String({
+					description: "Branch node title (defaults to '<role>: <first 40 chars of task>').",
+				}),
+			),
+			spawnMode: Type.Optional(
+				Type.String({
+					description: "Branch spawn mode: deep_dive | verify | parallel_explore.",
+				}),
+			),
 		}),
 		async execute(_toolCallId, params, signal) {
-			const ws: WorkspaceRow | undefined = getWorkspaceById(deps.workspaceId);
-			if (!ws) {
+			const res = await launchNodeBranchSubagent(deps, {
+				role: params.role,
+				task: params.task,
+				provider: params.provider,
+				model: params.model,
+				thinkingLevel: params.thinkingLevel,
+				roleProfile: params.roleProfile,
+				readOnly: params.readOnly,
+				timeoutSeconds: params.timeoutSeconds,
+				async: params.async,
+				anchorNodeId: params.anchorNodeId,
+				branchTitle: params.branchTitle,
+				spawnMode: params.spawnMode,
+				signal,
+			});
+
+			if (!res.ok && res.status === "failed" && !res.runId) {
 				return {
-					content: [{ type: "text", text: "Workspace not found." }],
-					details: { ok: false, runId: "", role: params.role, status: "failed", error: "Workspace not found." },
+					content: [{ type: "text" as const, text: res.error || "Failed to spawn subagent." }],
+					details: {
+						ok: false,
+						runId: "",
+						role: params.role,
+						status: "failed",
+						error: res.error || "Failed to spawn subagent.",
+						branchNodeId: res.branchNodeId,
+						anchorNodeId: res.anchorNodeId,
+						spawnMode: res.spawnMode,
+					},
 					isError: true,
 				};
 			}
 
-			const profile = params.roleProfile ? getEffectiveRoleProfile(params.roleProfile) : null;
-			const subagentsDir = getWorkspaceSubagentsDir(ws);
-			fs.mkdirSync(subagentsDir, { recursive: true });
-			const sessionManager = SessionManager.create(ws.root_dir, subagentsDir);
-			const sessionFile = sessionManager.getSessionFile() ?? null;
-
-			const runRow = insertSubagentRun({
-				workspace_id: ws.id,
-				parent_session_id: deps.parentSessionId,
-				role: params.role,
-				task: params.task,
-				provider: params.provider ?? ws.default_provider ?? null,
-				model: params.model ?? ws.default_model ?? null,
-				session_file: sessionFile,
-			});
-
-			deps.emitToParent({ type: "subagent_event", action: "started", run: runRow });
-
-			const deferredTask = params.async
-				? deps.deferredCoordinator.createTask({
-						workspaceId: ws.id,
-						parentSessionId: deps.parentSessionId,
-						kind: "subagent",
-						label: `${params.role} (${runRow.id})`,
-						triggerParentTurn: true,
-					})
-				: null;
-
-			if (deferredTask) {
-				deps.emitToParent({ type: "deferred_task_event", task: deferredTask });
-			}
-
-			const timeoutMs = Math.min(
-				Math.max(10_000, Math.floor((params.timeoutSeconds ?? DEFAULT_SUBAGENT_TIMEOUT_MS / 1000) * 1000)),
-				30 * 60 * 1000,
-			);
-
-			interface SubagentToolResult {
-				content: Array<{ type: "text"; text: string }>;
-				details: { ok: boolean; runId: string; role: string; status: string; error: string };
-				isError?: boolean;
-			}
-
-			const executeChild = async (): Promise<SubagentToolResult> => {
-				return (await subagentLimiter.run(async (): Promise<SubagentToolResult> => {
-					const { session: childSession } = await deps.agentFactory.createSession({
-						mode: "subagent",
-						workspace: ws,
-						sessionId: deps.parentSessionId,
-						subagentRunId: runRow.id,
-						sessionManager,
-						emit: deps.emitToParent,
-						roleProfileId: profile?.id ?? "general",
-						provider: params.provider,
-						modelId: params.model,
-						thinkingLevel: params.thinkingLevel as ThinkingLevel | undefined,
-						readOnly: params.readOnly,
-					});
-
-					const activeHandle: ActiveSubagent = {
-						runId: runRow.id,
-						aborted: false,
-						abort: () => childSession.abort(),
-						steer: (message: string) =>
-							childSession.prompt(message, { streamingBehavior: "steer" }),
-					};
-					activeSubagents.set(runRow.id, activeHandle);
-
-					const unsubProgress = childSession.subscribe((ev) => {
-						if (ev.type === "tool_execution_start" || ev.type === "tool_execution_end") {
-							deps.emitToParent({
-								type: "subagent_progress",
-								runId: runRow.id,
-								role: params.role,
-								eventType: ev.type,
-								toolName: (ev as { toolName?: string }).toolName || "",
-							});
-						}
-					});
-
-					let timedOut = false;
-					const timeoutTimer = setTimeout(() => {
-						timedOut = true;
-						activeHandle.aborted = true;
-						childSession.abort().catch(() => {});
-					}, timeoutMs);
-
-					const onAbortSignal = () => {
-						activeHandle.aborted = true;
-						childSession.abort().catch(() => {});
-					};
-					if (!params.async) {
-						signal?.addEventListener("abort", onAbortSignal, { once: true });
-					}
-
-					try {
-						const systemHint = [
-							`You are a focused subagent (${params.role}) operating inside workspace "${ws.name}".`,
-							`Return a concise, factual summary of what you observed, exact file/line or request/response evidence, and any Ops Graph updates performed.`,
-						].join("\n");
-
-						await childSession.prompt(`${systemHint}\n\nTask:\n${params.task}`);
-
-						if (timedOut) {
-							throw new Error(`Subagent timed out after ${Math.round(timeoutMs / 1000)}s`);
-						}
-
-						const summary = extractLastAssistantText(
-							childSession.messages as Array<{ role?: string; content?: unknown }>,
-						);
-						const finalStatus = activeHandle.aborted ? "aborted" : "completed";
-						const updated = updateSubagentRun(runRow.id, {
-							status: finalStatus,
-							summary,
-							provider: childSession.model?.provider ?? runRow.provider,
-							model: childSession.model?.id ?? runRow.model,
-							ended_at: Date.now(),
-						});
-						deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
-
-						if (deferredTask) {
-							const doneTask = await deps.deferredCoordinator.completeTask(deferredTask.id, summary);
-							deps.emitToParent({ type: "deferred_task_event", task: doneTask });
-						}
-
-						return {
-							content: [
-								{
-									type: "text" as const,
-									text: `[subagent ${runRow.id} | ${params.role} | ${finalStatus}]\n${summary}`,
-								},
-							],
-							details: {
-								ok: finalStatus === "completed",
-								runId: runRow.id,
-								role: params.role,
-								status: finalStatus,
-								error: "",
-							},
-						};
-					} catch (err) {
-						const errMsg = err instanceof Error ? err.message : String(err);
-						const finalStatus = activeHandle.aborted && !timedOut ? "aborted" : "failed";
-						const updated = updateSubagentRun(runRow.id, {
-							status: finalStatus,
-							error: errMsg,
-							provider: childSession.model?.provider ?? runRow.provider,
-							model: childSession.model?.id ?? runRow.model,
-							ended_at: Date.now(),
-						});
-						deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
-
-						if (deferredTask) {
-							const failTask = await deps.deferredCoordinator.failTask(
-								deferredTask.id,
-								errMsg,
-								finalStatus === "aborted",
-							);
-							deps.emitToParent({ type: "deferred_task_event", task: failTask });
-						}
-
-						return {
-							content: [
-								{
-									type: "text" as const,
-									text: `[subagent ${runRow.id} | ${params.role} | ${finalStatus}] ${errMsg}`,
-								},
-							],
-							details: {
-								ok: false,
-								runId: runRow.id,
-								role: params.role,
-								status: finalStatus,
-								error: errMsg,
-							},
-							isError: true,
-						};
-					} finally {
-						clearTimeout(timeoutTimer);
-						if (!params.async) {
-							signal?.removeEventListener("abort", onAbortSignal);
-						}
-						unsubProgress();
-						activeSubagents.delete(runRow.id);
-						childSession.dispose();
-					}
-				})) as SubagentToolResult;
-			};
-
 			if (params.async) {
-				executeChild().catch(() => {});
 				return {
 					content: [
 						{
-							type: "text",
-							text: `Started background subagent ${runRow.id} (role=${params.role}, task=${deferredTask?.id}). Parent session will be notified automatically upon completion.`,
+							type: "text" as const,
+							text: `Started background subagent ${res.runId} (role=${params.role}, branch=${res.branchNodeId}, task=${res.deferredTaskId}). Parent session will be notified automatically upon completion.`,
 						},
 					],
-					details: { ok: true, runId: runRow.id, role: params.role, status: "running", error: "" },
+					details: {
+						ok: res.ok,
+						runId: res.runId,
+						role: params.role,
+						status: res.status,
+						error: res.error,
+						branchNodeId: res.branchNodeId,
+						anchorNodeId: res.anchorNodeId,
+						spawnMode: res.spawnMode,
+					},
 				};
 			}
 
-			return executeChild();
+			if (!res.ok) {
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text: `[subagent ${res.runId} | ${params.role} | ${res.status}] ${res.error}`,
+						},
+					],
+					details: {
+						ok: false,
+						runId: res.runId,
+						role: params.role,
+						status: res.status,
+						error: res.error,
+						branchNodeId: res.branchNodeId,
+						anchorNodeId: res.anchorNodeId,
+						spawnMode: res.spawnMode,
+					},
+					isError: true,
+				};
+			}
+
+			return {
+				content: [
+					{
+						type: "text" as const,
+						text: `[subagent ${res.runId} | ${params.role} | ${res.status}]\n${res.summary}`,
+					},
+				],
+				details: {
+					ok: true,
+					runId: res.runId,
+					role: params.role,
+					status: res.status,
+					error: "",
+					branchNodeId: res.branchNodeId,
+					anchorNodeId: res.anchorNodeId,
+					spawnMode: res.spawnMode,
+				},
+			};
 		},
 	});
 
@@ -342,7 +1263,8 @@ export function createSubagentTools(deps: {
 			}
 			const lines = runs.map((r) => {
 				const dur = r.ended_at ? `${((r.ended_at - r.started_at) / 1000).toFixed(1)}s` : "running";
-				return `${r.id} | role=${r.role} | status=${r.status} | model=${r.provider ?? "-"}/${r.model ?? "-"} | ${dur}`;
+				const branch = r.branch_node_id ? ` branch=${r.branch_node_id}` : "";
+				return `${r.id} | role=${r.role} | status=${r.status} | model=${r.provider ?? "-"}/${r.model ?? "-"} | ${dur}${branch}`;
 			});
 			return {
 				content: [{ type: "text", text: lines.join("\n") }],

@@ -3,6 +3,7 @@ import { api } from "../api";
 import type {
 	ApprovalRequest,
 	AuditLog,
+	BranchLiveEvent,
 	BrowserState,
 	ChatTurnItem,
 	Checkpoint,
@@ -37,10 +38,19 @@ import type {
 import { applyStreamEventToTurns, messagesToTurns } from "./chat-helpers";
 
 export type PreviewTab = "browser" | "terminal" | "editor";
-export type OpsViewMode = "all" | "recon" | "campaign" | "manage";
+export type OpsViewMode = "all" | "recon" | "campaign" | "manage" | "reverse" | "hot_only";
 export type RightWorkspaceTab = "files" | "checkpoints";
 export type FloatingPanelId = "activity" | "workflows" | "skills" | "mcp" | "kb" | "toolpacks" | null;
 export type SettingsTab = "workspace" | "assistants" | "providers" | "security" | "mcp" | "kb" | "browser" | "general";
+
+export interface BranchLiveStream {
+	runId: string;
+	isLive: boolean;
+	activeTool: string;
+	streamingText: string;
+	events: BranchLiveEvent[];
+	updatedAt: number;
+}
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let workspaceLoadSeq = 0;
@@ -59,6 +69,9 @@ export interface WorkbenchState {
 	opsWidth: number;
 	opsViewMode: OpsViewMode;
 	selectedOpsNodeId: string | null;
+	openNodeWindows: string[];
+	activeNodeWindowId: string | null;
+	ledgerDrawerOpen: boolean;
 	pendingComposerDraft: string | null;
 	rightWorkspaceTab: RightWorkspaceTab;
 	memoryDrawerOpen: boolean;
@@ -119,6 +132,7 @@ export interface WorkbenchState {
 	pendingApprovals: ApprovalRequest[];
 	subagents: SubagentRun[];
 	subagentProgress: Record<string, { role: string; toolName: string; eventType: string }>;
+	branchLiveStreams: Record<string, BranchLiveStream>;
 	deferredTasks: DeferredTask[];
 
 	// UI Actions
@@ -137,6 +151,12 @@ export interface WorkbenchState {
 	setOpsWidth: (w: number) => void;
 	setOpsViewMode: (mode: OpsViewMode) => void;
 	setSelectedOpsNodeId: (nodeId: string | null) => void;
+	openNodeWindow: (nodeId: string) => void;
+	closeNodeWindow: (nodeId: string) => void;
+	focusNodeWindow: (nodeId: string) => void;
+	setLedgerDrawerOpen: (open: boolean) => void;
+	ingestBranchStreamEvent: (ev: BranchLiveEvent) => void;
+	clearBranchStream: (nodeId: string) => void;
 	queueComposerDraft: (text: string) => void;
 	consumeComposerDraft: () => string | null;
 	setRightWorkspaceTab: (tab: RightWorkspaceTab) => void;
@@ -209,6 +229,9 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	opsWidth: 600,
 	opsViewMode: "all",
 	selectedOpsNodeId: null,
+	openNodeWindows: [],
+	activeNodeWindowId: null,
+	ledgerDrawerOpen: false,
 	pendingComposerDraft: null,
 	rightWorkspaceTab: "files",
 	memoryDrawerOpen: false,
@@ -269,6 +292,7 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	pendingApprovals: [],
 	subagents: [],
 	subagentProgress: {},
+	branchLiveStreams: {},
 	deferredTasks: [],
 
 	// UI Actions
@@ -336,6 +360,85 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	setOpsWidth: (w) => set({ opsWidth: w }),
 	setOpsViewMode: (mode) => set({ opsViewMode: mode }),
 	setSelectedOpsNodeId: (nodeId) => set({ selectedOpsNodeId: nodeId }),
+	openNodeWindow: (nodeId) =>
+		set((s) => {
+			if (!nodeId) return {};
+			if (s.openNodeWindows.includes(nodeId)) {
+				return { activeNodeWindowId: nodeId };
+			}
+			const next = [...s.openNodeWindows, nodeId].slice(-3);
+			return { openNodeWindows: next, activeNodeWindowId: nodeId };
+		}),
+	closeNodeWindow: (nodeId) =>
+		set((s) => {
+			if (!s.openNodeWindows.includes(nodeId)) return {};
+			const next = s.openNodeWindows.filter((id) => id !== nodeId);
+			const active = s.activeNodeWindowId === nodeId ? next[next.length - 1] ?? null : s.activeNodeWindowId;
+			return { openNodeWindows: next, activeNodeWindowId: active };
+		}),
+	focusNodeWindow: (nodeId) =>
+		set((s) => {
+			if (!nodeId) return {};
+			if (s.openNodeWindows.includes(nodeId)) return { activeNodeWindowId: nodeId };
+			const next = [...s.openNodeWindows, nodeId].slice(-3);
+			return { openNodeWindows: next, activeNodeWindowId: nodeId };
+		}),
+	setLedgerDrawerOpen: (open) => set({ ledgerDrawerOpen: open }),
+	ingestBranchStreamEvent: (ev) => {
+		const nodeId = ev.nodeId;
+		if (!nodeId) return;
+		set((s) => {
+			const prev = s.branchLiveStreams[nodeId];
+			const base = prev && prev.runId === ev.runId ? prev : null;
+			const eventType = String(ev.eventType || "");
+			const isTerminal =
+				eventType === "agent_end" ||
+				eventType === "completed" ||
+				eventType === "failed" ||
+				eventType === "aborted";
+			let activeTool = base?.activeTool || "";
+			if (eventType === "tool_execution_start" || eventType === "tool_start") {
+				activeTool = ev.toolName || activeTool || "tool";
+			} else if (eventType === "tool_execution_end" || eventType === "tool_end") {
+				if (!ev.toolName || ev.toolName === activeTool) activeTool = "";
+			} else if (isTerminal) {
+				activeTool = "";
+			}
+			const streamingText = base
+				? typeof ev.deltaText === "string" && ev.deltaText.length > 0
+					? `${base.streamingText}${ev.deltaText}`
+					: base.streamingText
+				: typeof ev.deltaText === "string"
+					? ev.deltaText
+					: "";
+			const events = [...(base?.events || []), ev].slice(-60);
+			const isLive = isTerminal
+				? false
+				: eventType === "agent_start"
+					? true
+					: base
+						? base.isLive
+						: true;
+			const updatedAt =
+				typeof ev.ts === "number" && Number.isFinite(ev.ts) ? ev.ts : Date.now();
+			const entry: BranchLiveStream = {
+				runId: ev.runId || base?.runId || "",
+				isLive,
+				activeTool,
+				streamingText,
+				events,
+				updatedAt,
+			};
+			return { branchLiveStreams: { ...s.branchLiveStreams, [nodeId]: entry } };
+		});
+	},
+	clearBranchStream: (nodeId) =>
+		set((s) => {
+			if (!(nodeId in s.branchLiveStreams)) return {};
+			const next = { ...s.branchLiveStreams };
+			delete next[nodeId];
+			return { branchLiveStreams: next };
+		}),
 	queueComposerDraft: (text) => set({ pendingComposerDraft: text }),
 	consumeComposerDraft: () => {
 		const txt = get().pendingComposerDraft;
@@ -408,7 +511,19 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 	},
 
 	selectWorkspace: (wsId) => {
-		set({ activeSessionId: null, activeWsId: wsId, browserState: null });
+		const switched = get().activeWsId !== wsId;
+		set({
+			activeSessionId: null,
+			activeWsId: wsId,
+			browserState: null,
+			...(switched
+				? {
+						openNodeWindows: [],
+						activeNodeWindowId: null,
+						branchLiveStreams: {},
+					}
+				: {}),
+		});
 		get().loadWorkspaceResources(wsId).catch((err) => {
 			get().showToast(`加载失败：${err instanceof Error ? err.message : String(err)}`);
 		});
@@ -487,7 +602,14 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 			set({ activeSessionId: sessionId });
 			return;
 		}
-		set({ activeWsId: wsId, activeSessionId: sessionId, browserState: null });
+		set({
+			activeWsId: wsId,
+			activeSessionId: sessionId,
+			browserState: null,
+			openNodeWindows: [],
+			activeNodeWindowId: null,
+			branchLiveStreams: {},
+		});
 		try {
 			await get().loadWorkspaceResources(wsId);
 			if (get().activeWsId === wsId) {
@@ -677,6 +799,84 @@ export const useWorkbenchStore = create<WorkbenchState>((set, get) => ({
 					contextUsage: (msg.contextUsage as ContextUsageInfo | null) ?? null,
 					sessionStats: (msg.stats as SessionUsageStats | null) ?? null,
 				});
+				break;
+			}
+			case "branch_stream_event": {
+				const nodeId = typeof msg.nodeId === "string" ? msg.nodeId : "";
+				if (!nodeId) break;
+				const wsId = typeof msg.workspaceId === "string" ? msg.workspaceId : "";
+				if (wsId && get().activeWsId && wsId !== get().activeWsId) break;
+				const ts =
+					typeof msg.ts === "number"
+						? msg.ts
+						: typeof msg.timestamp === "number"
+							? msg.timestamp
+							: Date.now();
+				get().ingestBranchStreamEvent({
+					ts,
+					workspaceId: wsId || get().activeWsId || "",
+					nodeId,
+					runId: typeof msg.runId === "string" ? msg.runId : "",
+					eventType: typeof msg.eventType === "string" ? msg.eventType : "",
+					...(typeof msg.toolName === "string" ? { toolName: msg.toolName } : {}),
+					...(typeof msg.deltaText === "string" ? { deltaText: msg.deltaText } : {}),
+					...(typeof msg.message === "string" ? { message: msg.message } : {}),
+					...(typeof msg.deltaKind === "string" ? { deltaKind: msg.deltaKind } : {}),
+				});
+				break;
+			}
+			case "branch_event": {
+				const wsId = typeof msg.workspaceId === "string" ? msg.workspaceId : get().activeWsId;
+				if (!wsId || wsId !== get().activeWsId) break;
+				const action = typeof msg.action === "string" ? msg.action : "";
+				const nodeId = typeof msg.nodeId === "string" ? msg.nodeId : "";
+				const runId = typeof msg.runId === "string" ? msg.runId : "";
+				if (nodeId && (action === "started" || action === "continued" || action === "completed" || action === "failed" || action === "aborted")) {
+					const isTerminal = action === "completed" || action === "failed" || action === "aborted";
+					set((s) => {
+						const prev = s.branchLiveStreams[nodeId];
+						if (isTerminal) {
+							if (!prev) return {};
+							if (runId && prev.runId && prev.runId !== runId) return {};
+							return {
+								branchLiveStreams: {
+									...s.branchLiveStreams,
+									[nodeId]: {
+										...prev,
+										isLive: false,
+										activeTool: "",
+										updatedAt: Date.now(),
+									},
+								},
+							};
+						}
+						const sameRun = Boolean(prev && (!runId || prev.runId === runId));
+						return {
+							branchLiveStreams: {
+								...s.branchLiveStreams,
+								[nodeId]: {
+									runId: runId || prev?.runId || "",
+									isLive: true,
+									activeTool: "",
+									streamingText: sameRun && prev ? prev.streamingText : "",
+									events: sameRun && prev ? prev.events : [],
+									updatedAt: Date.now(),
+								},
+							},
+						};
+					});
+				}
+				if (msg.graph && typeof msg.graph === "object") {
+					set({ opsGraph: msg.graph as OpsGraphSnapshot });
+				} else {
+					api.getOpsGraph(wsId)
+						.then((res) => {
+							if (get().activeWsId === wsId && res.graph) {
+								set({ opsGraph: res.graph });
+							}
+						})
+						.catch(() => {});
+				}
 				break;
 			}
 			case "ops_graph_updated": {

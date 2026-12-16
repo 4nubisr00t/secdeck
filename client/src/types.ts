@@ -427,8 +427,96 @@ export interface ChatTurnItem {
 	timestamp?: number;
 }
 
-export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report";
+export type OpsNodeType =
+	| "scope"
+	| "asset"
+	| "intent"
+	| "step"
+	| "finding"
+	| "report"
+	| "group"
+	| "analysis";
 export type PentestPhase = "recon" | "attack_surface" | "exploitation" | "verification" | "reporting";
+
+export type HumanVerdict = "unreviewed" | "confirmed" | "refuted" | "waived";
+
+export interface NodeHintItem {
+	id: string;
+	text: string;
+	author: "human" | "planner";
+	created_at: number;
+	active: boolean;
+}
+
+export interface ReverseDomainPayload {
+	original_name?: string;
+	semantic_name?: string;
+	address?: string;
+	raw_pseudocode?: string;
+	cleaned_code?: string;
+	raw_asm?: string;
+	extracted_data?: Record<string, unknown> | Array<unknown> | string;
+}
+
+export type NodeDomainPayload = ReverseDomainPayload & {
+	repro_cmd?: string;
+	http_exchange?: string;
+	source_ref?: string;
+	capability_gained?: string;
+	[key: string]: unknown;
+};
+
+export type CapabilityKind =
+	| "credential"
+	| "session"
+	| "key"
+	| "offset"
+	| "primitive"
+	| "endpoint"
+	| "symbol"
+	| "other";
+
+export type CapabilityStatus = "active" | "revoked";
+
+export interface CapabilityItem {
+	id: string;
+	workspace_id: string;
+	source_node_id: string | null;
+	kind: CapabilityKind;
+	holder: string;
+	verb: string;
+	object: string;
+	value_summary: string;
+	evidence: string;
+	verified: number;
+	pinned: number;
+	status: CapabilityStatus;
+	created_at: number;
+	updated_at: number;
+}
+
+export type FrontierState =
+	| "untested"
+	| "running"
+	| "verified_clean"
+	| "vulnerable"
+	| "out_of_scope"
+	| "waived";
+
+export interface CoverageFrontierCell {
+	id: string;
+	workspace_id: string;
+	surface: string;
+	risk_area: string;
+	vector: string;
+	actor: string;
+	state: FrontierState;
+	linked_node_id: string | null;
+	notes: string;
+	updated_at: number;
+}
+
+export type SubagentSpawnMode = "deep_dive" | "verify" | "parallel_explore";
 
 export interface OpsNode {
 	id: string;
@@ -444,6 +532,13 @@ export interface OpsNode {
 	meta_json: string;
 	created_at: number;
 	updated_at: number;
+	subagent_run_id?: string | null;
+	branch_session_id?: string | null;
+	group_id?: string | null;
+	is_collapsed?: number;
+	human_verdict?: HumanVerdict;
+	human_hints_json?: string;
+	domain_payload_json?: string;
 }
 
 export interface OpsEdge {
@@ -475,6 +570,10 @@ export interface OpsGraphStats {
 	findingsConfirmed: number;
 	findingsHypothesis: number;
 	reportsTotal: number;
+	groupsTotal?: number;
+	capabilitiesActive?: number;
+	frontierOpen?: number;
+	humanConfirmed?: number;
 }
 
 export interface OpsGraphSnapshot {
@@ -483,6 +582,39 @@ export interface OpsGraphSnapshot {
 	nodes: OpsNode[];
 	edges: OpsEdge[];
 	stats: OpsGraphStats;
+	capabilities?: CapabilityItem[];
+	frontier?: CoverageFrontierCell[];
+}
+
+export interface NodeSubSessionMessage {
+	role: string;
+	text: string;
+	timestamp?: number;
+	toolName?: string;
+	isError?: boolean;
+	content?: string;
+	entryType?: string;
+}
+
+export interface NodeSubSessionData {
+	node: OpsNode;
+	activeRun: SubagentRun | null;
+	runs: SubagentRun[];
+	messages: NodeSubSessionMessage[];
+	isLive: boolean;
+	projection?: Record<string, unknown>;
+}
+
+export interface BranchLiveEvent {
+	ts: number;
+	workspaceId: string;
+	nodeId: string;
+	runId: string;
+	eventType: string;
+	toolName?: string;
+	deltaText?: string;
+	message?: string;
+	deltaKind?: string;
 }
 
 export interface ToolpackProbeItem {
@@ -505,7 +637,7 @@ export interface ToolpackView {
 	id: string;
 	name: string;
 	description: string;
-	category: "codec" | "miniprogram" | "mobile" | "http";
+	category: string;
 	enabled: boolean;
 	defaultEnabled: boolean;
 	config: Record<string, unknown>;
@@ -514,6 +646,15 @@ export interface ToolpackView {
 	statusText: string;
 	tools: string[];
 	mcpBindSuggestion?: ToolpackMcpSuggestion;
+	source?: "builtin" | "external";
+	packPath?: string;
+	roleProfileId?: string;
+	nodeViewHint?: string;
+	skillDirs?: string[];
+	skillTags?: string[];
+	kbCategories?: string[];
+	promptAddon?: string;
+	mcpSuggestions?: ToolpackMcpSuggestion[];
 }
 
 export type ModelTier = "inherit" | "reasoning" | "fast";

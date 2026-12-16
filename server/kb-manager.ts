@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
 import * as yaml from "js-yaml";
 import { Type } from "typebox";
-import { loadLocalPresets } from "./config.js";
+import { getArsenalPaths, loadLocalPresets } from "./config.js";
 import {
 	type KbSourceRow,
 	deleteKbSourceRow,
@@ -45,6 +45,14 @@ export interface KbSearchHit {
 
 const KB_EXTENSIONS = new Set([".md", ".markdown", ".yaml", ".yml", ".txt"]);
 const SKIP_DIRS = new Set(["node_modules", ".git", "_rag", "__pycache__", "index", "models"]);
+const SEC_ARSENAL_KB_SOURCE_ID = "kb_sec_arsenal";
+const SEC_ARSENAL_KB_NAME = "SEC Arsenal KB";
+
+function sameFsPath(a: string, b: string): boolean {
+	const left = path.resolve(a);
+	const right = path.resolve(b);
+	return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
 
 function collectKbFiles(rootDir: string, relBase = "", out: KbFileMeta[] = [], sourceId = "", sourceName = ""): KbFileMeta[] {
 	if (!fs.existsSync(rootDir)) return out;
@@ -122,25 +130,62 @@ export class KbManager {
 		}));
 	}
 
-	ensureDefaultSources(workspaceId: string): KbSourceRow[] {
-		const existing = listKbSourcesByWorkspace(workspaceId);
-		if (existing.length > 0) return existing;
-
-		const defaultSeeds = loadLocalPresets().kbPresets.slice(0, 3);
-		for (const p of defaultSeeds) {
-			if (!fs.existsSync(p.rootPath)) continue;
-			const files = collectKbFiles(p.rootPath, "", [], "", p.name);
-			insertKbSource({
-				workspace_id: workspaceId,
-				name: p.name,
-				root_path: p.rootPath,
-				kind: p.kind,
-				enabled: false,
-				file_count: files.length,
-				indexed_at: Date.now(),
-			});
+	private getArsenalKbDir(): string | undefined {
+		const { kbDir } = getArsenalPaths();
+		if (!fs.existsSync(kbDir)) return undefined;
+		try {
+			if (!fs.statSync(kbDir).isDirectory()) return undefined;
+		} catch {
+			return undefined;
 		}
-		return listKbSourcesByWorkspace(workspaceId);
+		return path.resolve(kbDir);
+	}
+
+	private buildArsenalVirtualSource(workspaceId: string, kbDir: string): KbSourceRow {
+		return {
+			id: SEC_ARSENAL_KB_SOURCE_ID,
+			workspace_id: workspaceId,
+			name: SEC_ARSENAL_KB_NAME,
+			root_path: kbDir,
+			kind: "arsenal",
+			enabled: 1,
+			file_count: 0,
+			indexed_at: Date.now(),
+			created_at: 0,
+		};
+	}
+
+	private getArsenalVirtualSource(workspaceId: string, existingRows: KbSourceRow[]): KbSourceRow | undefined {
+		const kbDir = this.getArsenalKbDir();
+		if (!kbDir) return undefined;
+		// Never shadow or duplicate a KB source the user already mounted at the same path.
+		if (existingRows.some((row) => sameFsPath(row.root_path, kbDir))) return undefined;
+		const base = this.buildArsenalVirtualSource(workspaceId, kbDir);
+		const files = this.getSourceIndex(base);
+		return { ...base, file_count: files.length };
+	}
+
+	ensureDefaultSources(workspaceId: string): KbSourceRow[] {
+		let existing = listKbSourcesByWorkspace(workspaceId);
+		if (existing.length === 0) {
+			const defaultSeeds = loadLocalPresets().kbPresets.slice(0, 3);
+			for (const p of defaultSeeds) {
+				if (!fs.existsSync(p.rootPath)) continue;
+				const files = collectKbFiles(p.rootPath, "", [], "", p.name);
+				insertKbSource({
+					workspace_id: workspaceId,
+					name: p.name,
+					root_path: p.rootPath,
+					kind: p.kind,
+					enabled: false,
+					file_count: files.length,
+					indexed_at: Date.now(),
+				});
+			}
+			existing = listKbSourcesByWorkspace(workspaceId);
+		}
+		const virtual = this.getArsenalVirtualSource(workspaceId, existing);
+		return virtual ? [...existing, virtual] : existing;
 	}
 
 	private getSourceIndex(src: KbSourceRow): KbFileMeta[] {
@@ -148,7 +193,8 @@ export class KbManager {
 		if (cached) return cached;
 		const items = collectKbFiles(src.root_path, "", [], src.id, src.name);
 		this.indexCache.set(src.id, items);
-		if (items.length !== src.file_count) {
+		// Virtual external source is never written back into the SQLite KB table.
+		if (src.id !== SEC_ARSENAL_KB_SOURCE_ID && items.length !== src.file_count) {
 			updateKbSource(src.id, { file_count: items.length, indexed_at: Date.now() });
 		}
 		return items;
@@ -190,6 +236,7 @@ export class KbManager {
 	}
 
 	toggleSource(sourceId: string, enabled: boolean): KbSourceRow | undefined {
+		if (sourceId === SEC_ARSENAL_KB_SOURCE_ID) return undefined;
 		const row = getKbSourceById(sourceId);
 		if (!row) return undefined;
 		const updated = updateKbSource(sourceId, { enabled: enabled ? 1 : 0 });
@@ -200,6 +247,7 @@ export class KbManager {
 	}
 
 	removeSource(sourceId: string): boolean {
+		if (sourceId === SEC_ARSENAL_KB_SOURCE_ID) return false;
 		this.indexCache.delete(sourceId);
 		return deleteKbSourceRow(sourceId);
 	}
@@ -285,7 +333,13 @@ export class KbManager {
 		content: string;
 		totalLines: number;
 	} {
-		const src = getKbSourceById(sourceId);
+		let src = getKbSourceById(sourceId);
+		if (!src && sourceId === SEC_ARSENAL_KB_SOURCE_ID) {
+			const kbDir = this.getArsenalKbDir();
+			if (kbDir) {
+				src = this.buildArsenalVirtualSource("", kbDir);
+			}
+		}
 		if (!src) throw new Error(`KB source not found: ${sourceId}`);
 		const root = path.resolve(src.root_path);
 		const target = path.resolve(root, relPath);
@@ -314,7 +368,7 @@ export class KbManager {
 			description: "List knowledge base sources mounted and enabled in the current workspace.",
 			parameters: Type.Object({}),
 			async execute() {
-				const sources = listKbSourcesByWorkspace(workspaceId);
+				const sources = self.listSources(workspaceId);
 				if (sources.length === 0) {
 					return { content: [{ type: "text", text: "No KB sources mounted." }], details: { count: 0 } };
 				}

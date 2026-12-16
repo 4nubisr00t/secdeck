@@ -293,6 +293,7 @@ export class SessionRuntimeManager {
 				agentFactory: this.agentFactory,
 				deferredCoordinator: this.deferredCoordinator,
 				emitToParent: emit,
+				broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
 			}),
 			this.workflowEngine.createWorkflowTool({
 				workspaceId: ws.id,

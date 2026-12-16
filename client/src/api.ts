@@ -2,11 +2,16 @@ import type {
 	ApprovalMode,
 	AuditLog,
 	BrowserState,
+	CapabilityItem,
+	CapabilityKind,
 	Checkpoint,
+	CoverageFrontierCell,
 	DeferredTask,
 	ExecBackendConfig,
 	ExecBackendType,
 	ExecutionEnvProbe,
+	FrontierState,
+	HumanVerdict,
 	KbPreset,
 	KbSearchHit,
 	KbSource,
@@ -15,7 +20,10 @@ import type {
 	MemoryItem,
 	ModelInfo,
 	ModelTierRouting,
+	NodeSubSessionData,
+	NodeSubSessionMessage,
 	OpsGraphSnapshot,
+	OpsNode,
 	OpsNodeType,
 	OpsScopeConfig,
 	PentestPhase,
@@ -29,6 +37,7 @@ import type {
 	SkillInfo,
 	SkillSource,
 	SubagentRun,
+	SubagentSpawnMode,
 	ToolpackView,
 	WorkflowRun,
 	Workspace,
@@ -476,6 +485,222 @@ export const api = {
 	exportOpsReport: (wsId: string, format: "markdown" | "html" | "sarif") =>
 		req<{ format: string; filename: string; content: string }>(
 			`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/export?format=${format}`,
+		),
+
+	// ── Canvas-First Ops API (node sub-sessions, hints, verdicts, groups, ledger, frontier) ──
+	getOpsNodeSession: async (workspaceId: string, nodeId: string): Promise<NodeSubSessionData> => {
+		const raw = await req<{
+			node: OpsNode;
+			activeRun: SubagentRun | null;
+			runs?: SubagentRun[];
+			messages?: Array<Record<string, unknown>>;
+			isLive?: boolean;
+			projection?: Record<string, unknown>;
+			branchProjection?: Record<string, unknown>;
+		}>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/session`,
+		);
+		const messages: NodeSubSessionMessage[] = (raw.messages || []).map((m) => {
+			const timestamp =
+				typeof m.timestamp === "number"
+					? m.timestamp
+					: typeof m.timestamp === "string"
+						? Date.parse(m.timestamp) || undefined
+						: undefined;
+			const text =
+				typeof m.text === "string"
+					? m.text
+					: typeof m.content === "string"
+						? m.content
+						: "";
+			return {
+				role: typeof m.role === "string" ? m.role : "assistant",
+				text,
+				...(timestamp !== undefined ? { timestamp } : {}),
+				...(typeof m.toolName === "string" ? { toolName: m.toolName } : {}),
+				...(typeof m.isError === "boolean" ? { isError: m.isError } : {}),
+				...(typeof m.entryType === "string" ? { entryType: m.entryType } : {}),
+			};
+		});
+		return {
+			node: raw.node,
+			activeRun: raw.activeRun ?? null,
+			runs: raw.runs ?? [],
+			messages,
+			isLive: Boolean(raw.isLive),
+			projection: raw.projection ?? raw.branchProjection,
+		};
+	},
+	spawnOpsNodeSubagent: (
+		workspaceId: string,
+		nodeId: string,
+		payload: {
+			roleProfile?: string;
+			role?: string;
+			task: string;
+			branchTitle?: string;
+			spawnMode?: SubagentSpawnMode;
+			provider?: string;
+			model?: string;
+			thinkingLevel?: string;
+			readOnly?: boolean;
+			async?: boolean;
+		},
+	) =>
+		req<{
+			ok: boolean;
+			runId: string;
+			branchNodeId: string;
+			anchorNodeId?: string;
+			role?: string;
+			status?: string;
+			spawnMode?: string;
+		}>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/spawn`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		),
+	sendOpsNodeMessage: (
+		workspaceId: string,
+		nodeId: string,
+		payload: {
+			message: string;
+			roleProfile?: string;
+			provider?: string;
+			model?: string;
+			thinkingLevel?: string;
+		},
+	) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/message`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		),
+	addOpsNodeHint: (
+		workspaceId: string,
+		nodeId: string,
+		payload: { text: string; steerIfRunning?: boolean },
+	) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/hints`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		),
+	setOpsNodeVerdict: (workspaceId: string, nodeId: string, verdict: HumanVerdict) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/verdict`,
+			{
+				method: "PATCH",
+				body: JSON.stringify({ verdict }),
+			},
+		),
+	createOpsGroup: (
+		workspaceId: string,
+		payload: { label: string; summary?: string; nodeIds: string[]; collapsed?: boolean },
+	) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/groups`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		),
+	toggleOpsGroupCollapse: (workspaceId: string, groupId: string, collapsed: boolean) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/groups/${encodeURIComponent(groupId)}/collapse`,
+			{
+				method: "PATCH",
+				body: JSON.stringify({ collapsed }),
+			},
+		),
+	coldFoldOpsGraph: (workspaceId: string) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/cold-fold`,
+			{ method: "POST" },
+		),
+	listOpsCapabilities: (workspaceId: string) =>
+		req<{ capabilities: CapabilityItem[] }>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/capabilities`,
+		),
+	upsertOpsCapability: (
+		workspaceId: string,
+		payload: Omit<Partial<CapabilityItem>, "verified" | "pinned"> & {
+			kind: CapabilityKind;
+			holder: string;
+			verb: string;
+			object: string;
+			value_summary: string;
+			verified?: boolean | number;
+			pinned?: boolean | number;
+		},
+	) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/capabilities`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		),
+	updateOpsCapability: (
+		workspaceId: string,
+		capId: string,
+		patch: Omit<Partial<CapabilityItem>, "verified" | "pinned"> & {
+			verified?: boolean | number;
+			pinned?: boolean | number;
+		},
+	) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/capabilities/${encodeURIComponent(capId)}`,
+			{
+				method: "PATCH",
+				body: JSON.stringify(patch),
+			},
+		),
+	deleteOpsCapability: (workspaceId: string, capId: string) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/capabilities/${encodeURIComponent(capId)}`,
+			{ method: "DELETE" },
+		),
+	listOpsFrontier: (workspaceId: string) =>
+		req<{ frontier: CoverageFrontierCell[] }>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/frontier`,
+		),
+	upsertOpsFrontier: (
+		workspaceId: string,
+		payload: {
+			surface: string;
+			risk_area: string;
+			vector?: string;
+			actor?: string;
+			state?: FrontierState;
+			linked_node_id?: string | null;
+			notes?: string;
+		},
+	) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/frontier`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		),
+	updateOpsFrontier: (
+		workspaceId: string,
+		cellId: string,
+		patch: Partial<CoverageFrontierCell>,
+	) =>
+		req<Record<string, unknown>>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/frontier/${encodeURIComponent(cellId)}`,
+			{
+				method: "PATCH",
+				body: JSON.stringify(patch),
+			},
 		),
 
 	listToolpacks: (wsId: string) =>
