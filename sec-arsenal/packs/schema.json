@@ -1,0 +1,273 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://handler.local/schemas/sec-arsenal-pack.schema.json",
+  "title": "Security Arsenal Pack",
+  "description": "Handler / sec-arsenal 能力包清单的统一结构。每个 pack.json 描述一组技能、知识库分类、本机探测项、MCP 服务与操作提示。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "version",
+    "name",
+    "description",
+    "category",
+    "defaultEnabled",
+    "roleProfileId",
+    "nodeViewHint",
+    "skills",
+    "kbCategories",
+    "probes",
+    "mcpServers",
+    "builtinTools",
+    "promptAddon"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "description": "能力包唯一标识，使用小写字母、数字与连字符。"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d+\\.\\d+\\.\\d+$",
+      "description": "能力包语义化版本号。"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "面向操作者的能力包名称。"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "description": "能力包覆盖范围与适用场景。"
+    },
+    "category": {
+      "type": "string",
+      "enum": [
+        "binary-re",
+        "pwn",
+        "web",
+        "mobile",
+        "crypto-ai",
+        "codec",
+        "recon"
+      ],
+      "description": "能力包主分类。"
+    },
+    "defaultEnabled": {
+      "type": "boolean",
+      "description": "宿主默认是否启用该能力包。"
+    },
+    "roleProfileId": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[a-z0-9][a-z0-9-]*$",
+      "description": "对应的角色配置标识。"
+    },
+    "nodeViewHint": {
+      "type": "string",
+      "enum": [
+        "binary-re",
+        "pwn",
+        "web",
+        "mobile",
+        "whitebox",
+        "generic"
+      ],
+      "description": "宿主画布/节点视图的默认呈现提示。"
+    },
+    "skills": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dirs",
+        "tags"
+      ],
+      "properties": {
+        "dirs": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "相对 skills/ 的真实目录名，例如 builtin/re-triage-static-dynamic 或 pwn-re/elf-triage。"
+        },
+        "tags": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "用于检索与展示的能力标签。"
+        }
+      }
+    },
+    "kbCategories": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "对应 kb/ 下真实存在的分类目录名，例如 01-Web、02-Pwn、03-Reverse。"
+    },
+    "probes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "label",
+          "kind",
+          "target"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]*$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cli",
+              "path",
+              "tcp",
+              "http"
+            ]
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "optional": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
+      "description": "本机环境探测项；已安装工具优先填写真实绝对路径。"
+    },
+    "mcpServers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "transport",
+          "description"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "transport": {
+            "type": "string",
+            "enum": [
+              "stdio",
+              "http"
+            ]
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "url": {
+            "type": "string",
+            "minLength": 1
+          },
+          "env": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1
+          },
+          "optional": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "transport": {
+                  "const": "stdio"
+                }
+              },
+              "required": [
+                "transport"
+              ]
+            },
+            "then": {
+              "required": [
+                "command"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "transport": {
+                  "const": "http"
+                }
+              },
+              "required": [
+                "transport"
+              ]
+            },
+            "then": {
+              "required": [
+                "url"
+              ]
+            }
+          }
+        ]
+      },
+      "description": "MCP 服务连接模板；严禁写入 API Key、AuthToken 或密码。"
+    },
+    "builtinTools": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "该能力包建议暴露的宿主内置工具名。"
+    },
+    "promptAddon": {
+      "type": "string",
+      "minLength": 20,
+      "description": "精简、软约束风格的操作指引，并包含画布沉淀提示。"
+    }
+  }
+}

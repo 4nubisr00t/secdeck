@@ -1,0 +1,240 @@
+{
+  "id": "pwn-pack",
+  "version": "1.0.0",
+  "name": "Pwn 利用 Pack",
+  "description": "面向栈/堆/格式化字符串/SECCOMP/内核/跨架构与 VM/JIT 题目的利用开发：环境分诊、保护面复核、原语构造、偏移实测、利用链稳定化与可复现 PoC。",
+  "category": "pwn",
+  "defaultEnabled": true,
+  "roleProfileId": "pwn",
+  "nodeViewHint": "pwn",
+  "skills": {
+    "dirs": [
+      "builtin/pwn-env-triage-patch",
+      "builtin/pwn-stack-rop-ret2libc",
+      "builtin/pwn-fmtstr-exploitation",
+      "builtin/pwn-shellcode-seccomp-orw",
+      "builtin/pwn-srop-dlresolve-advanced",
+      "builtin/pwn-heap-tcache-fastbin",
+      "builtin/pwn-heap-unsorted-largebin",
+      "builtin/pwn-heap-fsop-iofile",
+      "builtin/pwn-cross-arch-mips-arm",
+      "builtin/pwn-kernel-lpe-basics",
+      "builtin/pwn-vm-jit-interpreter",
+      "builtin/pwn-exploit-stabilize-debug",
+      "builtin/re-to-pwn-handoff",
+      "builtin/elf-got-plt-triage",
+      "builtin/heap-tcache-check",
+      "builtin/rop-gadget-chain",
+      "pwn-re/elf-triage"
+    ],
+    "tags": [
+      "pwn",
+      "栈溢出",
+      "堆利用",
+      "ROP",
+      "ret2libc",
+      "ret2dlresolve",
+      "SROP",
+      "格式化字符串",
+      "shellcode",
+      "seccomp",
+      "kernel",
+      "跨架构",
+      "QEMU",
+      "pwndbg",
+      "GDB"
+    ]
+  },
+  "kbCategories": [
+    "02-Pwn",
+    "03-Reverse"
+  ],
+  "probes": [
+    {
+      "id": "tool-python",
+      "label": "Python 3.11",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE"
+    },
+    {
+      "id": "tool-checksec",
+      "label": "checksec",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\Scripts\\checksec.EXE"
+    },
+    {
+      "id": "tool-readelf",
+      "label": "LLVM-MinGW readelf",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Microsoft\\WinGet\\Packages\\MartinStorsjo.LLVM-MinGW.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\\llvm-mingw-20261020-ucrt-x86_64\\bin\\readelf.EXE"
+    },
+    {
+      "id": "tool-strings",
+      "label": "LLVM-MinGW strings",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Microsoft\\WinGet\\Packages\\MartinStorsjo.LLVM-MinGW.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\\llvm-mingw-20261020-ucrt-x86_64\\bin\\strings.EXE"
+    },
+    {
+      "id": "tool-wsl",
+      "label": "WSL2 (kali-linux)",
+      "kind": "path",
+      "target": "C:\\Windows\\system32\\wsl.exe"
+    },
+    {
+      "id": "tool-docker",
+      "label": "Docker CLI（守护进程可能未启动）",
+      "kind": "path",
+      "target": "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.EXE",
+      "optional": true
+    },
+    {
+      "id": "tool-gdb",
+      "label": "gdb (PATH / WSL)",
+      "kind": "cli",
+      "target": "gdb",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-pwndbg",
+      "label": "pwndbg (PATH / WSL)",
+      "kind": "cli",
+      "target": "pwndbg",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-ropgadget",
+      "label": "ROPgadget",
+      "kind": "cli",
+      "target": "ROPgadget",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-one-gadget",
+      "label": "one_gadget",
+      "kind": "cli",
+      "target": "one_gadget",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-patchelf",
+      "label": "patchelf",
+      "kind": "cli",
+      "target": "patchelf",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-qemu-aarch64",
+      "label": "qemu-aarch64",
+      "kind": "cli",
+      "target": "qemu-aarch64",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-gdb-multiarch",
+      "label": "gdb-multiarch",
+      "kind": "cli",
+      "target": "gdb-multiarch",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "x64dbg-mcp-endpoint",
+      "label": "x64dbg-mcp SSE 端口（Windows 目标调试）",
+      "kind": "tcp",
+      "target": "127.0.0.1:9094",
+      "optional": true
+    }
+  ],
+  "mcpServers": [
+    {
+      "name": "pwndbg-mcp",
+      "transport": "stdio",
+      "command": "C:\\Windows\\system32\\wsl.exe",
+      "args": [
+        "-d",
+        "kali-linux",
+        "--",
+        "/usr/local/bin/pwndbg-mcp"
+      ],
+      "description": "luantq0/pwndbg-mcp：PTY 驱动 WSL2 Kali 中的 GDB+pwndbg，支持 breakpoint、attach、telescope、vmmap、heap、canary、cyclic 偏移实测与 gdb-multiarch。"
+    },
+    {
+      "name": "kali-mcp",
+      "transport": "stdio",
+      "command": "builtin://kali_mcp",
+      "args": [],
+      "description": "Handler 内置 Rust 原生 Kali 工具总线，提供二进制分诊、反汇编、GDB 与利用辅助能力。",
+      "optional": true
+    },
+    {
+      "name": "re-mcp",
+      "transport": "stdio",
+      "command": "~\\.local\\bin\\ida-pro-mcp.exe",
+      "args": [],
+      "description": "mrexodia/ida-pro-mcp，用于在编写利用链前反编译目标、确认原语与调用路径。",
+      "optional": true
+    },
+    {
+      "name": "ghidra-reva-mcp",
+      "transport": "stdio",
+      "command": "~\\.local\\bin\\mcp-reva.exe",
+      "args": [],
+      "env": {
+        "GHIDRA_INSTALL_DIR": "F:\\ctf_tools\\reversing\\ghidra_12.2_DEV"
+      },
+      "description": "CyberKaida ReVa 无头 Ghidra 12 MCP，作为 IDA 不可用时的反编译与调用链备选。",
+      "optional": true
+    },
+    {
+      "name": "x64dbg-mcp",
+      "transport": "http",
+      "url": "http://127.0.0.1:9094/sse",
+      "args": [],
+      "description": "duty1g/x64dbg-mcp-server 原生插件，用于 Windows 目标动态调试；认证令牌由宿主运行时从同目录 mcp_config.json 读取，此处不保存任何令牌。",
+      "optional": true
+    }
+  ],
+  "builtinTools": [
+    "Read",
+    "Write",
+    "Edit",
+    "Glob",
+    "Grep",
+    "run_shell",
+    "start_background_task",
+    "check_background_task",
+    "stop_background_task",
+    "Skill",
+    "kb_search",
+    "kb_read",
+    "kb_list_tree",
+    "memory_search",
+    "mcp_call_server",
+    "mcp_discover_tools",
+    "canvas_upsert_node",
+    "canvas_group_nodes",
+    "canvas_record_capability",
+    "report_finding"
+  ],
+  "promptAddon": "偏移优先以 cyclic/pattern 实测，保护面以 ELF/PE 结构或 checksec 为准，seccomp 以 dump 为准，避免直接按源码长度估算。建议先用 pwndbg-mcp 复核偏移、内存布局与 libc 身份，再写最小 PoC 并连续复现 3 次；长时调试放在后台任务中。把原语链、关键地址/偏移、libc 版本与利用阶段用 canvas_upsert_node 记为节点并按调用/利用关系连线，成簇后用 canvas_group_nodes 收敛；稳定利用、可复用原语或环境缺口用 canvas_record_capability 沉淀。"
+}

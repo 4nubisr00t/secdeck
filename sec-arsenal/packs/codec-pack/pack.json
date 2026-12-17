@@ -1,0 +1,147 @@
+{
+  "id": "codec-pack",
+  "version": "1.0.0",
+  "name": "编码与取证 Pack",
+  "description": "面向 CTF misc/编码解码/流量取证与自定义加密还原：CyberChef/随波逐流编码工具、PCAP 协议取证、CSPRNG/填充 Oracle 核查、自定义算法恢复与可复现 PoC 脚本固化。",
+  "category": "codec",
+  "defaultEnabled": true,
+  "roleProfileId": "codec",
+  "nodeViewHint": "generic",
+  "skills": {
+    "dirs": [
+      "builtin/re-crypto-algo-recovery",
+      "builtin/weak-prng-seed-audit",
+      "builtin/padding-oracle-probe",
+      "builtin/pcap-protocol-forensics",
+      "builtin/ctf-fast-triage",
+      "builtin/poc-script-hardening"
+    ],
+    "tags": [
+      "codec",
+      "编码解码",
+      "CyberChef",
+      "PCAP",
+      "tshark",
+      "流量取证",
+      "misc",
+      "密码学",
+      "Oracle",
+      "算法还原",
+      "脚本固化"
+    ]
+  },
+  "kbCategories": [
+    "04-Crypto",
+    "03-Reverse",
+    "01-Web"
+  ],
+  "probes": [
+    {
+      "id": "tool-python",
+      "label": "Python 3.11",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE"
+    },
+    {
+      "id": "tool-node",
+      "label": "Node.js",
+      "kind": "path",
+      "target": "D:\\nodejs\\node.EXE"
+    },
+    {
+      "id": "tool-java",
+      "label": "Eclipse Adoptium JDK 25",
+      "kind": "path",
+      "target": "C:\\Program Files\\Eclipse Adoptium\\jdk-25.0.2.10-hotspot\\bin\\java.EXE"
+    },
+    {
+      "id": "tool-curl",
+      "label": "curl",
+      "kind": "path",
+      "target": "C:\\Windows\\system32\\curl.EXE"
+    },
+    {
+      "id": "tool-tshark",
+      "label": "Wireshark tshark",
+      "kind": "path",
+      "target": "D:\\Wireshark\\tshark.exe"
+    },
+    {
+      "id": "tool-wireshark",
+      "label": "Wireshark GUI",
+      "kind": "path",
+      "target": "D:\\Wireshark\\Wireshark.exe",
+      "optional": true
+    },
+    {
+      "id": "tool-cyberchef-html",
+      "label": "CyberChef v11 本地离线页面",
+      "kind": "path",
+      "target": "F:\\ctf_tools\\codec\\CyberChef_v11.0.0\\CyberChef_v11.0.0.html"
+    },
+    {
+      "id": "tool-suisui-codec",
+      "label": "随波逐流 CTF 编码工具 V6.0",
+      "kind": "path",
+      "target": "F:\\ctf_tools\\codec\\[随波逐流]CTF编码工具 V6.0 20240708.exe",
+      "optional": true
+    },
+    {
+      "id": "tool-openssl",
+      "label": "openssl (PATH)",
+      "kind": "cli",
+      "target": "openssl",
+      "args": [
+        "version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-hashcat",
+      "label": "hashcat (PATH)",
+      "kind": "cli",
+      "target": "hashcat",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    }
+  ],
+  "mcpServers": [
+    {
+      "name": "cyberchef-mcp",
+      "transport": "stdio",
+      "command": "builtin://cyberchef",
+      "args": [],
+      "description": "Handler 原生 Rust CyberChef 引擎（零依赖，Magic/Bake/JWT/Hash）；支持按需切换 Docker 全量版 CyberChef MCP v4（23 项完整配方工具）。"
+    },
+    {
+      "name": "kali-mcp",
+      "transport": "stdio",
+      "command": "builtin://kali_mcp",
+      "args": [],
+      "description": "Handler 内置 Rust 原生 Kali 工具总线，提供取证、二进制分诊与脚本执行辅助。",
+      "optional": true
+    }
+  ],
+  "builtinTools": [
+    "Read",
+    "Write",
+    "Edit",
+    "Glob",
+    "Grep",
+    "run_shell",
+    "Skill",
+    "kb_search",
+    "kb_read",
+    "kb_list_tree",
+    "memory_search",
+    "mcp_call_server",
+    "mcp_discover_tools",
+    "canvas_upsert_node",
+    "canvas_group_nodes",
+    "canvas_record_capability",
+    "report_finding"
+  ],
+  "promptAddon": "编码/解码先用小样本验证配方再批量处理，保留原始字节与中间态；流量样例先分层解析（会话、DNS/HTTP、证书、文件对象）再做内容解码，避免直接把原始二进制块丢进大模型上下文。建议把解码链、算法参数、密钥/偏移、提取对象与校验摘要用 canvas_upsert_node 沉淀，按 extracts/decrypts/leads_to 等语义边连接，成簇后用 canvas_group_nodes 收敛；可复用的配方、解码脚本或工具缺口用 canvas_record_capability 记录。"
+}

@@ -1,0 +1,144 @@
+{
+  "schema": "packs/schema.json",
+  "manifestVersion": "1.0.0",
+  "name": "sec-arsenal",
+  "description": "Handler 安全资产能力包仓库：汇总本地 Skills、知识库与 6 个可按需启用的能力包（逆向、Pwn、Web 渗透、移动端 Mini、密码学与 AI 安全、编码与取证）。",
+  "inventory": {
+    "rawProbe": "inventory/raw-probe.json",
+    "scannedAt": "2026-12-16T13:10:00.959514+00:00",
+    "os": "Windows-10-10.0.26300-SP0"
+  },
+  "statistics": {
+    "skillFiles": 296,
+    "skillDirectories": 76,
+    "registryEntries": 72,
+    "kbFiles": 65,
+    "kbMarkdownFiles": 62,
+    "kbCategories": 6,
+    "kbCategoryCounts": {
+      "01-Web": 12,
+      "02-Pwn": 25,
+      "03-Reverse": 17,
+      "04-Crypto": 1,
+      "07-Mobile": 6,
+      "11-AI": 1
+    },
+    "packs": 6,
+    "packSkillAssignments": 78,
+    "uniqueSkillDirectoriesCovered": 64,
+    "unassignedSkillDirectories": 12
+  },
+  "packs": [
+    {
+      "id": "re-binary-pack",
+      "path": "packs/re-binary-pack/pack.json",
+      "version": "1.0.0",
+      "name": "二进制逆向 Pack",
+      "category": "binary-re",
+      "defaultEnabled": true,
+      "roleProfileId": "re-binary",
+      "nodeViewHint": "binary-re",
+      "skillDirs": 18,
+      "kbCategories": [
+        "03-Reverse",
+        "02-Pwn",
+        "04-Crypto",
+        "07-Mobile"
+      ],
+      "probeCount": 16,
+      "mcpServerCount": 4
+    },
+    {
+      "id": "pwn-pack",
+      "path": "packs/pwn-pack/pack.json",
+      "version": "1.0.0",
+      "name": "Pwn 利用 Pack",
+      "category": "pwn",
+      "defaultEnabled": true,
+      "roleProfileId": "pwn",
+      "nodeViewHint": "pwn",
+      "skillDirs": 17,
+      "kbCategories": [
+        "02-Pwn",
+        "03-Reverse"
+      ],
+      "probeCount": 14,
+      "mcpServerCount": 5
+    },
+    {
+      "id": "web-pentest-pack",
+      "path": "packs/web-pentest-pack/pack.json",
+      "version": "1.0.0",
+      "name": "Web 渗透 Pack",
+      "category": "web",
+      "defaultEnabled": true,
+      "roleProfileId": "web-pentest",
+      "nodeViewHint": "web",
+      "skillDirs": 26,
+      "kbCategories": [
+        "01-Web",
+        "03-Reverse"
+      ],
+      "probeCount": 15,
+      "mcpServerCount": 5
+    },
+    {
+      "id": "mobile-mini-pack",
+      "path": "packs/mobile-mini-pack/pack.json",
+      "version": "1.0.0",
+      "name": "移动端 Mini Pack",
+      "category": "mobile",
+      "defaultEnabled": false,
+      "roleProfileId": "mobile-mini",
+      "nodeViewHint": "mobile",
+      "skillDirs": 3,
+      "kbCategories": [
+        "07-Mobile",
+        "03-Reverse"
+      ],
+      "probeCount": 12,
+      "mcpServerCount": 4
+    },
+    {
+      "id": "crypto-ai-pack",
+      "path": "packs/crypto-ai-pack/pack.json",
+      "version": "1.0.0",
+      "name": "密码学与 AI 安全 Pack",
+      "category": "crypto-ai",
+      "defaultEnabled": true,
+      "roleProfileId": "crypto-ai",
+      "nodeViewHint": "generic",
+      "skillDirs": 8,
+      "kbCategories": [
+        "04-Crypto",
+        "11-AI",
+        "03-Reverse"
+      ],
+      "probeCount": 11,
+      "mcpServerCount": 6
+    },
+    {
+      "id": "codec-pack",
+      "path": "packs/codec-pack/pack.json",
+      "version": "1.0.0",
+      "name": "编码与取证 Pack",
+      "category": "codec",
+      "defaultEnabled": true,
+      "roleProfileId": "codec",
+      "nodeViewHint": "generic",
+      "skillDirs": 6,
+      "kbCategories": [
+        "04-Crypto",
+        "03-Reverse",
+        "01-Web"
+      ],
+      "probeCount": 10,
+      "mcpServerCount": 2
+    }
+  ],
+  "securityNotes": [
+    "probes 与 mcpServers 仅包含连接方式与本机路径，不包含任何 API Key、AuthToken 或密码。",
+    "x64dbg-mcp 的 AuthToken 由宿主在运行时从同目录 mcp_config.json 读取。",
+    "skills.dirs 均对应 skills/ 下真实存在的相对目录；kbCategories 均对应 kb/ 下真实存在的分类目录。"
+  ]
+}

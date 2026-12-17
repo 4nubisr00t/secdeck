@@ -36,11 +36,13 @@ loadDotEnv(path.join(ROOT_DIR, ".env"));
 
 export const PROJECT_ROOT = ROOT_DIR;
 
-// External decoupled asset library (skills / kb / declarative toolpacks).
-// Resolution order: SEC_ARSENAL_DIR env -> sibling `sec-arsenal` of project root.
+// Asset library (skills / kb / declarative toolpacks).
+// Resolution order: SEC_ARSENAL_DIR env -> in-repo `sec-arsenal/` -> sibling `../sec-arsenal`.
 // Even when the directory does not exist yet we keep the resolved path so runtime
 // scanners can decide gracefully without throwing.
-const defaultArsenalDir = path.resolve(PROJECT_ROOT, "..", "sec-arsenal");
+const bundledArsenalDir = path.join(PROJECT_ROOT, "sec-arsenal");
+const siblingArsenalDir = path.resolve(PROJECT_ROOT, "..", "sec-arsenal");
+const defaultArsenalDir = fs.existsSync(bundledArsenalDir) ? bundledArsenalDir : siblingArsenalDir;
 export const SEC_ARSENAL_DIR = path.resolve((process.env.SEC_ARSENAL_DIR || "").trim() || defaultArsenalDir);
 
 export interface ArsenalPaths {

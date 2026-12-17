@@ -1,0 +1,203 @@
+{
+  "id": "crypto-ai-pack",
+  "version": "1.0.0",
+  "name": "密码学与 AI 安全 Pack",
+  "description": "面向密码学实现审计与 AI 系统安全：弱随机数/令牌、CBC Padding Oracle 与流密码复用、JWT 密码学攻击、二进制算法恢复，以及大模型提示词注入、RAG 防护、AI 基础设施指纹与 MCP/Skill 意图一致性审计。",
+  "category": "crypto-ai",
+  "defaultEnabled": true,
+  "roleProfileId": "crypto-ai",
+  "nodeViewHint": "generic",
+  "skills": {
+    "dirs": [
+      "builtin/weak-prng-seed-audit",
+      "builtin/padding-oracle-probe",
+      "builtin/jwt-key-audit",
+      "web/jwt-crypto-attack",
+      "builtin/re-crypto-algo-recovery",
+      "builtin/llm-prompt-injection-eval",
+      "builtin/ai-infra-fingerprint-audit",
+      "builtin/mcp-skill-intent-audit"
+    ],
+    "tags": [
+      "crypto",
+      "密码学",
+      "PRNG",
+      "Padding Oracle",
+      "JWT",
+      "算法恢复",
+      "AI 安全",
+      "Prompt Injection",
+      "RAG",
+      "AI 基础设施",
+      "MCP",
+      "Skill 审计"
+    ]
+  },
+  "kbCategories": [
+    "04-Crypto",
+    "11-AI",
+    "03-Reverse"
+  ],
+  "probes": [
+    {
+      "id": "tool-python",
+      "label": "Python 3.11",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE"
+    },
+    {
+      "id": "tool-curl",
+      "label": "curl",
+      "kind": "path",
+      "target": "C:\\Windows\\system32\\curl.EXE"
+    },
+    {
+      "id": "tool-node",
+      "label": "Node.js",
+      "kind": "path",
+      "target": "D:\\nodejs\\node.EXE"
+    },
+    {
+      "id": "tool-java",
+      "label": "Eclipse Adoptium JDK 25",
+      "kind": "path",
+      "target": "C:\\Program Files\\Eclipse Adoptium\\jdk-25.0.2.10-hotspot\\bin\\java.EXE",
+      "optional": true
+    },
+    {
+      "id": "tool-httpx",
+      "label": "httpx (Python)",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\Scripts\\httpx.EXE",
+      "optional": true
+    },
+    {
+      "id": "tool-docker",
+      "label": "Docker CLI（守护进程可能未启动）",
+      "kind": "path",
+      "target": "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.EXE",
+      "optional": true
+    },
+    {
+      "id": "tool-openssl",
+      "label": "openssl (PATH)",
+      "kind": "cli",
+      "target": "openssl",
+      "args": [
+        "version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-hashcat",
+      "label": "hashcat (PATH)",
+      "kind": "cli",
+      "target": "hashcat",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-john",
+      "label": "john (PATH)",
+      "kind": "cli",
+      "target": "john",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-ollama",
+      "label": "ollama (PATH)",
+      "kind": "cli",
+      "target": "ollama",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "local-ollama",
+      "label": "本地 Ollama API",
+      "kind": "http",
+      "target": "http://127.0.0.1:11434/api/tags",
+      "optional": true
+    }
+  ],
+  "mcpServers": [
+    {
+      "name": "aig-mcp-scan",
+      "transport": "stdio",
+      "command": "builtin://aig",
+      "args": [],
+      "description": "Handler 原生 Rust A.I.G 引擎：MCP 配置投毒审计、SKILL.md 意图一致性检查、提示词注入检测、AI 基础设施端口探测与密钥泄露扫描。"
+    },
+    {
+      "name": "cyberchef-mcp",
+      "transport": "stdio",
+      "command": "builtin://cyberchef",
+      "args": [],
+      "description": "Handler 原生 Rust CyberChef 引擎，用于编码/哈希/JWT 解析与密码学辅助计算。",
+      "optional": true
+    },
+    {
+      "name": "kali-mcp",
+      "transport": "stdio",
+      "command": "builtin://kali_mcp",
+      "args": [],
+      "description": "Handler 内置 Rust 原生 Kali 工具总线，提供密码学实验与 Web 验证所需的环境执行能力。",
+      "optional": true
+    },
+    {
+      "name": "re-mcp",
+      "transport": "stdio",
+      "command": "~\\.local\\bin\\ida-pro-mcp.exe",
+      "args": [],
+      "description": "ida-pro-mcp，用于在二进制中定位自定义加密算法、常量表与输入输出关系。",
+      "optional": true
+    },
+    {
+      "name": "ghidra-reva-mcp",
+      "transport": "stdio",
+      "command": "~\\.local\\bin\\mcp-reva.exe",
+      "args": [],
+      "env": {
+        "GHIDRA_INSTALL_DIR": "F:\\ctf_tools\\reversing\\ghidra_12.2_DEV"
+      },
+      "description": "ReVa 无头 Ghidra 12 MCP，作为算法恢复与自定义密码识别的反编译备选。",
+      "optional": true
+    },
+    {
+      "name": "x64dbg-mcp",
+      "transport": "http",
+      "url": "http://127.0.0.1:9094/sse",
+      "args": [],
+      "description": "x64dbg-mcp 原生插件，用于动态验证加密常量与中间状态；认证令牌由宿主运行时读取，此处不保存任何令牌。",
+      "optional": true
+    }
+  ],
+  "builtinTools": [
+    "Read",
+    "Write",
+    "Edit",
+    "Glob",
+    "Grep",
+    "run_shell",
+    "Skill",
+    "kb_search",
+    "kb_read",
+    "kb_list_tree",
+    "memory_search",
+    "cve_search",
+    "cve_lookup",
+    "mcp_call_server",
+    "mcp_discover_tools",
+    "canvas_upsert_node",
+    "canvas_group_nodes",
+    "canvas_record_capability",
+    "report_finding"
+  ],
+  "promptAddon": "密码学结论尽量落到可复核原语：算法、模式、密钥/IV/Nonce 来源、可观测 oracle 或二进制常量表；AI 安全测试建议用隔离标记与最小权限账号验证，避免把真实密钥、令牌或隐私数据写进证据。建议把加密常量/表、Oracle 行为、Prompt 注入向量、AI 服务指纹与 MCP/Skill 审计发现用 canvas_upsert_node 建节点，按 decrypts/extracts/enables/verifies 等语义边连接，成簇后用 canvas_group_nodes 收敛；可复用的解码/破解原语与工具缺口用 canvas_record_capability 沉淀。"
+}

@@ -10,3 +10,4 @@ data/
 *.db-shm
 *.db-wal
 qa-reports/
+sec-arsenal/inventory/

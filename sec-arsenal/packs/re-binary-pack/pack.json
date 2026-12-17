@@ -1,0 +1,226 @@
+{
+  "id": "re-binary-pack",
+  "version": "1.0.0",
+  "name": "二进制逆向 Pack",
+  "description": "面向 ELF/PE、.NET/Unity、Go/Rust/WASM、Python 打包产物与 Android JNI 的静态/动态逆向：快速分诊、反编译、脱壳抗调试、混淆与 VM 还原、算法恢复，以及逆向转 Pwn 的原语交接。",
+  "category": "binary-re",
+  "defaultEnabled": true,
+  "roleProfileId": "re-binary",
+  "nodeViewHint": "binary-re",
+  "skills": {
+    "dirs": [
+      "builtin/re-triage-static-dynamic",
+      "builtin/re-unpack-antidebug",
+      "builtin/re-obfuscation-mba",
+      "builtin/re-vm-bytecode",
+      "builtin/re-emulation-sidechannel",
+      "builtin/re-crypto-algo-recovery",
+      "builtin/re-dotnet-unity-game",
+      "builtin/re-go-rust-wasm",
+      "builtin/re-python-pyc-packer",
+      "builtin/re-patch-hook-bypass",
+      "builtin/re-to-pwn-handoff",
+      "builtin/re-android-apk-jni",
+      "builtin/elf-got-plt-triage",
+      "builtin/pe-import-audit",
+      "builtin/heap-tcache-check",
+      "builtin/rop-gadget-chain",
+      "builtin/ctf-fast-triage",
+      "pwn-re/elf-triage"
+    ],
+    "tags": [
+      "逆向",
+      "binary-re",
+      "ELF",
+      "PE",
+      "IDA",
+      "Ghidra",
+      "x64dbg",
+      "脱壳",
+      "反调试",
+      "混淆还原",
+      "VM 字节码",
+      "算法恢复",
+      "ROP",
+      "原语交接"
+    ]
+  },
+  "kbCategories": [
+    "03-Reverse",
+    "02-Pwn",
+    "04-Crypto",
+    "07-Mobile"
+  ],
+  "probes": [
+    {
+      "id": "tool-ida",
+      "label": "IDA Pro 9.3 (ida.exe)",
+      "kind": "path",
+      "target": "F:\\ctf_tools\\reversing\\IDA\\ida.exe"
+    },
+    {
+      "id": "tool-idat",
+      "label": "IDA Pro 9.3 无头分析器 (idat.exe)",
+      "kind": "path",
+      "target": "F:\\ctf_tools\\reversing\\IDA\\idat.exe"
+    },
+    {
+      "id": "tool-ghidra",
+      "label": "Ghidra 12.2 DEV (ghidraRun.bat)",
+      "kind": "path",
+      "target": "F:\\ctf_tools\\reversing\\ghidra_12.2_DEV\\ghidraRun.bat"
+    },
+    {
+      "id": "tool-ida-pro-mcp",
+      "label": "ida-pro-mcp 可执行文件",
+      "kind": "path",
+      "target": "~\\.local\\bin\\ida-pro-mcp.exe"
+    },
+    {
+      "id": "tool-idalib-mcp",
+      "label": "idalib-mcp 可执行文件",
+      "kind": "path",
+      "target": "~\\.local\\bin\\idalib-mcp.exe",
+      "optional": true
+    },
+    {
+      "id": "tool-mcp-reva",
+      "label": "ReVa (Ghidra) MCP 可执行文件",
+      "kind": "path",
+      "target": "~\\.local\\bin\\mcp-reva.exe"
+    },
+    {
+      "id": "tool-x64dbg",
+      "label": "x64dbg (x64)",
+      "kind": "path",
+      "target": "F:\\ctf_tools\\reversing\\x64dbg\\release\\x64\\x64dbg.exe",
+      "optional": true
+    },
+    {
+      "id": "tool-readelf",
+      "label": "LLVM-MinGW readelf",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Microsoft\\WinGet\\Packages\\MartinStorsjo.LLVM-MinGW.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\\llvm-mingw-20261020-ucrt-x86_64\\bin\\readelf.EXE"
+    },
+    {
+      "id": "tool-strings",
+      "label": "LLVM-MinGW strings",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Microsoft\\WinGet\\Packages\\MartinStorsjo.LLVM-MinGW.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\\llvm-mingw-20261020-ucrt-x86_64\\bin\\strings.EXE"
+    },
+    {
+      "id": "tool-checksec",
+      "label": "checksec",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\Scripts\\checksec.EXE"
+    },
+    {
+      "id": "tool-python",
+      "label": "Python 3.11",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE"
+    },
+    {
+      "id": "tool-wsl",
+      "label": "WSL2 (kali-linux)",
+      "kind": "path",
+      "target": "C:\\Windows\\system32\\wsl.exe"
+    },
+    {
+      "id": "tool-r2",
+      "label": "radare2 (PATH)",
+      "kind": "cli",
+      "target": "r2",
+      "args": [
+        "-v"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-gdb",
+      "label": "gdb (PATH / WSL)",
+      "kind": "cli",
+      "target": "gdb",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-objdump",
+      "label": "objdump (PATH / WSL)",
+      "kind": "cli",
+      "target": "objdump",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "x64dbg-mcp-endpoint",
+      "label": "x64dbg-mcp SSE 端口",
+      "kind": "tcp",
+      "target": "127.0.0.1:9094",
+      "optional": true
+    }
+  ],
+  "mcpServers": [
+    {
+      "name": "re-mcp",
+      "transport": "stdio",
+      "command": "~\\.local\\bin\\ida-pro-mcp.exe",
+      "args": [],
+      "description": "mrexodia/ida-pro-mcp v1.4.0，桥接本地 IDA Pro 9.x，提供反编译、交叉引用、符号/类型重命名与调试控制；沿用 mcp_bus 的 ida-pro-mcp stdio 模板并指向本机真实可执行文件。"
+    },
+    {
+      "name": "ghidra-reva-mcp",
+      "transport": "stdio",
+      "command": "~\\.local\\bin\\mcp-reva.exe",
+      "args": [],
+      "env": {
+        "GHIDRA_INSTALL_DIR": "F:\\ctf_tools\\reversing\\ghidra_12.2_DEV"
+      },
+      "description": "CyberKaida ReVa 无头 Ghidra 12 MCP 服务，提供反编译、XREF、符号/类型重命名、调用链与脚本分析；自动注入 GHIDRA_INSTALL_DIR。",
+      "optional": true
+    },
+    {
+      "name": "x64dbg-mcp",
+      "transport": "http",
+      "url": "http://127.0.0.1:9094/sse",
+      "args": [],
+      "description": "duty1g/x64dbg-mcp-server v1.9 原生插件（默认 127.0.0.1:9094 SSE，x32 为 9095）；认证令牌由宿主在运行时从同目录 mcp_config.json 读取，此处不保存任何令牌。",
+      "optional": true
+    },
+    {
+      "name": "kali-mcp",
+      "transport": "stdio",
+      "command": "builtin://kali_mcp",
+      "args": [],
+      "description": "Handler 内置 Rust 原生 Kali 工具总线，提供二进制分诊、反汇编、GDB 等能力，绑定 HostExecContext 与 PermissionCeiling。",
+      "optional": true
+    }
+  ],
+  "builtinTools": [
+    "Read",
+    "Write",
+    "Edit",
+    "Glob",
+    "Grep",
+    "run_shell",
+    "start_background_task",
+    "check_background_task",
+    "stop_background_task",
+    "Skill",
+    "kb_search",
+    "kb_read",
+    "kb_list_tree",
+    "memory_search",
+    "mcp_call_server",
+    "mcp_discover_tools",
+    "canvas_upsert_node",
+    "canvas_group_nodes",
+    "canvas_record_capability",
+    "report_finding"
+  ],
+  "promptAddon": "优先用可复核的结构事实（readelf/checksec/导入表/交叉引用）而不是猜测；先做 30 秒画像，再只追 2~3 层关键调用链。静态分析卡在间接调用或运行时数据时，再切 x64dbg-mcp 或 gdb 验证猜想，并为每次动态调试保留断点清单。建议把关键函数以原始符号名+语义名双轨记录，伪代码/汇编/提取常量用 canvas_upsert_node 沉淀，成簇后用 canvas_group_nodes 收敛为宏节点；发现可复用原语、工具缺口或可交付结论时用 canvas_record_capability 记录。进入利用阶段前可加载 re-to-pwn-handoff，并交接四件凭据：原语地址、实测偏移、保护面、最小复现输入。"
+}

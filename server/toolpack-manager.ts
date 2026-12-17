@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
@@ -543,6 +544,17 @@ function resolveToolpackDefinitions(): ResolvedToolpackDefinition[] {
 	return defs;
 }
 
+function expandHomePath(value: string): string {
+	const home = os.homedir();
+	if (!home || !value) return value;
+	let out = value.replace(/%USERPROFILE%/gi, home).replace(/\$HOME\b/g, home);
+	if (out === "~") return home;
+	if (out.startsWith("~/") || out.startsWith("~\\")) {
+		out = path.join(home, out.slice(2));
+	}
+	return out;
+}
+
 async function executeProbeSpec(
 	spec: ToolpackProbeSpec,
 	packDir: string | undefined,
@@ -550,12 +562,12 @@ async function executeProbeSpec(
 ): Promise<ToolpackProbeItem> {
 	const baseDir = packDir || getArsenalPaths().root;
 	if (spec.type === "cli") {
-		const rawCommand = spec.target ? interpolateConfigString(spec.target, cfg).trim() : "";
+		const rawCommand = spec.target ? expandHomePath(interpolateConfigString(spec.target, cfg).trim()) : "";
 		if (!rawCommand) {
 			return { label: spec.label || "CLI 探针", available: false, detail: "未声明命令" };
 		}
 		let cmd = rawCommand;
-		let args = (spec.args ?? []).map((a) => interpolateConfigString(a, cfg));
+		let args = (spec.args ?? []).map((a) => expandHomePath(interpolateConfigString(a, cfg)));
 		if (args.length === 0 && /\s/.test(rawCommand)) {
 			const parts = rawCommand.split(/\s+/);
 			cmd = parts[0];
@@ -565,7 +577,7 @@ async function executeProbeSpec(
 		return { label: spec.label || cmd, available: result.available, detail: result.detail };
 	}
 	if (spec.type === "path") {
-		const rawPath = spec.path ? interpolateConfigString(spec.path, cfg).trim() : "";
+		const rawPath = spec.path ? expandHomePath(interpolateConfigString(spec.path, cfg).trim()) : "";
 		const label = spec.label || (rawPath ? path.basename(rawPath) : "路径探针");
 		if (!rawPath) {
 			return { label, available: false, detail: "未声明路径" };
@@ -624,8 +636,8 @@ function toMcpSuggestion(
 		alreadyBound,
 	};
 	if (spec.url) suggestion.url = spec.url;
-	if (spec.command) suggestion.command = spec.command;
-	if (spec.args) suggestion.args = spec.args;
+	if (spec.command) suggestion.command = expandHomePath(spec.command);
+	if (spec.args) suggestion.args = spec.args.map((a) => expandHomePath(a));
 	if (spec.headers) suggestion.headers = spec.headers;
 	return suggestion;
 }

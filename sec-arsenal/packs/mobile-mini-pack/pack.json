@@ -1,0 +1,189 @@
+{
+  "id": "mobile-mini-pack",
+  "version": "1.0.0",
+  "name": "移动端 Mini Pack",
+  "description": "轻量移动端审计能力：Android Manifest 组件与 DeepLink、iOS URL Scheme/ATS/Keychain、APK/JNI 与 so 逆向，配合 Frida/JADX/ADB 做授权范围内的动态验证。",
+  "category": "mobile",
+  "defaultEnabled": false,
+  "roleProfileId": "mobile-mini",
+  "nodeViewHint": "mobile",
+  "skills": {
+    "dirs": [
+      "builtin/apk-manifest-deeplink",
+      "builtin/ios-keychain-audit",
+      "builtin/re-android-apk-jni"
+    ],
+    "tags": [
+      "mobile",
+      "Android",
+      "iOS",
+      "APK",
+      "Manifest",
+      "DeepLink",
+      "Keychain",
+      "JNI",
+      "Frida",
+      "JADX"
+    ]
+  },
+  "kbCategories": [
+    "07-Mobile",
+    "03-Reverse"
+  ],
+  "probes": [
+    {
+      "id": "tool-frida",
+      "label": "Frida CLI",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\Scripts\\frida.EXE"
+    },
+    {
+      "id": "tool-frida-ps",
+      "label": "frida-ps",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\Scripts\\frida-ps.EXE"
+    },
+    {
+      "id": "tool-python",
+      "label": "Python 3.11",
+      "kind": "path",
+      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE"
+    },
+    {
+      "id": "tool-java",
+      "label": "Eclipse Adoptium JDK 25",
+      "kind": "path",
+      "target": "C:\\Program Files\\Eclipse Adoptium\\jdk-25.0.2.10-hotspot\\bin\\java.EXE"
+    },
+    {
+      "id": "tool-adb",
+      "label": "adb (PATH)",
+      "kind": "cli",
+      "target": "adb",
+      "args": [
+        "version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-apktool",
+      "label": "apktool (PATH)",
+      "kind": "cli",
+      "target": "apktool",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-jadx",
+      "label": "jadx (PATH / WSL)",
+      "kind": "cli",
+      "target": "jadx",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-jadx-gui",
+      "label": "jadx-gui (PATH)",
+      "kind": "cli",
+      "target": "jadx-gui",
+      "args": [
+        "--version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-objection",
+      "label": "objection (PATH)",
+      "kind": "cli",
+      "target": "objection",
+      "args": [
+        "version"
+      ],
+      "optional": true
+    },
+    {
+      "id": "tool-keytool",
+      "label": "keytool (JDK)",
+      "kind": "cli",
+      "target": "keytool",
+      "args": [
+        "-help"
+      ],
+      "optional": true
+    },
+    {
+      "id": "adb-server",
+      "label": "本地 ADB Server 端口",
+      "kind": "tcp",
+      "target": "127.0.0.1:5037",
+      "optional": true
+    },
+    {
+      "id": "frida-server",
+      "label": "Frida Server 默认端口",
+      "kind": "tcp",
+      "target": "127.0.0.1:27042",
+      "optional": true
+    }
+  ],
+  "mcpServers": [
+    {
+      "name": "jadx-mcp",
+      "transport": "stdio",
+      "command": "builtin://jadx",
+      "args": [],
+      "description": "Handler 内置 JADX 无头反编译服务，直接调用本机或 WSL2 Kali 的 JADX 执行 APK/DEX 反编译、AndroidManifest.xml 分析与源码正则检索。"
+    },
+    {
+      "name": "kali-mcp",
+      "transport": "stdio",
+      "command": "builtin://kali_mcp",
+      "args": [],
+      "description": "Handler 内置 Rust 原生 Kali 工具总线，作为移动端工具缺失时的 WSL2 备选执行通道。",
+      "optional": true
+    },
+    {
+      "name": "re-mcp",
+      "transport": "stdio",
+      "command": "~\\.local\\bin\\ida-pro-mcp.exe",
+      "args": [],
+      "description": "ida-pro-mcp，用于对 APK 内 native .so 与 JNI 库做反编译、交叉引用和符号分析。",
+      "optional": true
+    },
+    {
+      "name": "ghidra-reva-mcp",
+      "transport": "stdio",
+      "command": "~\\.local\\bin\\mcp-reva.exe",
+      "args": [],
+      "env": {
+        "GHIDRA_INSTALL_DIR": "F:\\ctf_tools\\reversing\\ghidra_12.2_DEV"
+      },
+      "description": "ReVa 无头 Ghidra 12 MCP，作为 native .so/JNI 反编译的备选通道。",
+      "optional": true
+    }
+  ],
+  "builtinTools": [
+    "Read",
+    "Write",
+    "Edit",
+    "Glob",
+    "Grep",
+    "run_shell",
+    "Skill",
+    "kb_search",
+    "kb_read",
+    "kb_list_tree",
+    "memory_search",
+    "mcp_call_server",
+    "mcp_discover_tools",
+    "canvas_upsert_node",
+    "canvas_group_nodes",
+    "canvas_record_capability",
+    "report_finding"
+  ],
+  "promptAddon": "先做静态基线（Manifest/Info.plist、导出组件、DeepLink、ATS/Keychain、so 导入与 JNI_OnLoad），再在授权测试设备或模拟器上用 Frida/ADB 做最小动态验证；避免把测试设备上的真实账号凭据写入证据。建议把组件、权限、DeepLink、接口与 JNI 原语用 canvas_upsert_node 记录，并按调用/导出/校验关系连线，成簇后用 canvas_group_nodes 收敛；可复用的 hook 点、脱壳或绕过结论用 canvas_record_capability 沉淀。"
+}
