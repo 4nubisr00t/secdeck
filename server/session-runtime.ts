@@ -43,7 +43,8 @@ import {
 import { acquireSessionLock } from "./session-lock.js";
 import { SkillRegistry } from "./skill-registry.js";
 import { SessionStreamStore } from "./stream-store.js";
-import { createSubagentTools } from "./subagent-runner.js";
+import { abortAllActiveSubagents, createSubagentTools } from "./subagent-runner.js";
+import { disposeAllWorkspaceTerminals } from "./terminal-manager.js";
 import { extractLatestTodosFromMessages } from "./todo-tool.js";
 import { ToolpackManager } from "./toolpack-manager.js";
 import { WorkflowEngine } from "./workflow-engine.js";
@@ -741,6 +742,26 @@ export class SessionRuntimeManager {
 		entry.subscribers.clear();
 		entry.agentSession.dispose();
 		this.active.delete(sessionId);
+	}
+
+	async shutdown(): Promise<void> {
+		this.deferredCoordinator.stop();
+		for (const sessionId of Array.from(this.retryAbortControllers.keys())) {
+			this.cancelPendingRetry(sessionId);
+		}
+		await Promise.allSettled([
+			abortAllActiveSubagents("Interrupted by server shutdown"),
+			this.workflowEngine.abortAll("Interrupted by server shutdown"),
+		]);
+		for (const sessionId of Array.from(this.active.keys())) {
+			this.disposeSession(sessionId);
+		}
+		this.loading.clear();
+		disposeAllWorkspaceTerminals();
+		await Promise.allSettled([
+			this.browserManager.closeAll(),
+			this.mcpManager.disconnectAll(),
+		]);
 	}
 
 	deleteSession(sessionId: string): boolean {

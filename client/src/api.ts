@@ -51,15 +51,77 @@ import type {
 	WorkspaceFileEntry,
 } from "./types";
 
-async function req<T>(url: string, init?: RequestInit): Promise<T> {
+let cachedAuthToken: string | null = null;
+let pendingAuthBootstrap: Promise<string | null> | null = null;
+
+function readMetaAuthToken(): string | null {
+	if (typeof document === "undefined") return null;
+	const el = document.querySelector('meta[name="secdeck-token"]');
+	const val = el?.getAttribute("content")?.trim();
+	return val || null;
+}
+
+export function getClientAuthToken(): string | null {
+	if (cachedAuthToken) return cachedAuthToken;
+	const fromMeta = readMetaAuthToken();
+	if (fromMeta) {
+		cachedAuthToken = fromMeta;
+		return fromMeta;
+	}
+	return null;
+}
+
+export async function refreshClientAuthToken(): Promise<string | null> {
+	if (pendingAuthBootstrap) return pendingAuthBootstrap;
+	pendingAuthBootstrap = (async () => {
+		try {
+			const res = await fetch("/api/auth/bootstrap", {
+				method: "GET",
+				credentials: "same-origin",
+				cache: "no-store",
+			});
+			if (!res.ok) return null;
+			const body = (await res.json().catch(() => ({}))) as { token?: string };
+			const token = typeof body.token === "string" && body.token.trim() ? body.token.trim() : null;
+			if (token) cachedAuthToken = token;
+			return token;
+		} catch {
+			return null;
+		} finally {
+			pendingAuthBootstrap = null;
+		}
+	})();
+	return pendingAuthBootstrap;
+}
+
+export async function ensureClientAuthToken(): Promise<string | null> {
+	return getClientAuthToken() ?? (await refreshClientAuthToken());
+}
+
+async function req<T>(url: string, init?: RequestInit, allowAuthRetry = true): Promise<T> {
+	const token = await ensureClientAuthToken();
+	const headers: Record<string, string> = {
+		"Content-Type": "application/json",
+		...(token ? { "X-SecDeck-Token": token } : {}),
+		...((init?.headers as Record<string, string> | undefined) || {}),
+	};
 	const res = await fetch(url, {
+		credentials: "same-origin",
 		...init,
-		headers: {
-			"Content-Type": "application/json",
-			...(init?.headers || {}),
-		},
+		headers,
 	});
 	const data = await res.json().catch(() => ({}));
+	if (
+		res.status === 403 &&
+		allowAuthRetry &&
+		(data as { code?: string }).code === "AUTH_TOKEN_REQUIRED"
+	) {
+		cachedAuthToken = null;
+		const fresh = await refreshClientAuthToken();
+		if (fresh) {
+			return req<T>(url, init, false);
+		}
+	}
 	if (!res.ok) {
 		throw new Error((data as { error?: string }).error || `HTTP ${res.status}`);
 	}

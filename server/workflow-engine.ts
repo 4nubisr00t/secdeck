@@ -168,6 +168,29 @@ export class WorkflowEngine {
 		return true;
 	}
 
+	async abortAll(reason = "Interrupted by server shutdown"): Promise<void> {
+		const entries = Array.from(this.activeAborts.entries());
+		await Promise.allSettled(
+			entries.map(async ([runId, fn]) => {
+				try {
+					await fn();
+				} catch {
+					/* ignore */
+				}
+				try {
+					updateWorkflowRun(runId, {
+						status: "interrupted",
+						error: reason,
+						ended_at: Date.now(),
+					});
+				} catch {
+					/* ignore */
+				}
+			}),
+		);
+		this.activeAborts.clear();
+	}
+
 	async resumeWorkflow(opts: {
 		runId: string;
 		agentFactory: AgentSessionFactory;

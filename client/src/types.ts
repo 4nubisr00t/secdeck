@@ -113,7 +113,7 @@ export interface SubagentRun {
 	task: string;
 	provider: string | null;
 	model: string | null;
-	status: "running" | "completed" | "failed" | "aborted";
+	status: "running" | "completed" | "failed" | "aborted" | "interrupted";
 	session_file: string | null;
 	summary: string | null;
 	error: string | null;
@@ -127,7 +127,7 @@ export interface DeferredTask {
 	parent_session_id: string;
 	kind: string;
 	label: string;
-	status: "running" | "resolved" | "failed" | "aborted";
+	status: "running" | "resolved" | "failed" | "aborted" | "interrupted";
 	result_text: string | null;
 	error: string | null;
 	trigger_parent_turn: number;
@@ -269,7 +269,7 @@ export interface WorkflowRun {
 	workspace_id: string;
 	session_id: string | null;
 	name: string;
-	status: "running" | "completed" | "failed" | "aborted";
+	status: "running" | "completed" | "failed" | "aborted" | "interrupted";
 	steps_json: string;
 	current_step: number;
 	output_json: string | null;

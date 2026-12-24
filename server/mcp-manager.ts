@@ -722,6 +722,11 @@ export class McpManager {
 		}
 	}
 
+	async disconnectAll(): Promise<void> {
+		const ids = Array.from(this.active.keys());
+		await Promise.allSettled(ids.map((id) => this.disconnectServer(id)));
+	}
+
 	async ensureWorkspaceServers(workspaceId: string, cwd: string): Promise<McpServerRuntimeState[]> {
 		const rows = listMcpServersByWorkspace(workspaceId);
 		const states: McpServerRuntimeState[] = [];

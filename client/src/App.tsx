@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from "react";
-import { api } from "./api";
+import { api, ensureClientAuthToken, refreshClientAuthToken } from "./api";
 import { AppTitlebar } from "./components/app/AppTitlebar";
 import { ChatSidebar } from "./components/app/ChatSidebar";
 import { ChatPage } from "./components/chat/ChatPage";
@@ -114,11 +114,17 @@ export function App() {
 		let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 		let currentSocket: WebSocket | null = null;
 
-		const connect = () => {
+		const connect = async () => {
+			if (disposed) return;
+			const token =
+				reconnectAttempt > 0
+					? (await refreshClientAuthToken()) ?? (await ensureClientAuthToken())
+					: await ensureClientAuthToken();
 			if (disposed) return;
 			const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+			const tokenQuery = token ? `&token=${encodeURIComponent(token)}` : "";
 			const socket = new WebSocket(
-				`${proto}//${window.location.host}/ws?sessionId=${encodeURIComponent(activeSessionId)}`,
+				`${proto}//${window.location.host}/ws?sessionId=${encodeURIComponent(activeSessionId)}${tokenQuery}`,
 			);
 			currentSocket = socket;
 			wsRef.current = socket;
@@ -141,7 +147,9 @@ export function App() {
 				if (disposed) return;
 				const delay = Math.min(WS_MAX_RECONNECT_MS, WS_INITIAL_RECONNECT_MS * 2 ** reconnectAttempt);
 				reconnectAttempt += 1;
-				reconnectTimer = setTimeout(connect, delay);
+				reconnectTimer = setTimeout(() => {
+					void connect();
+				}, delay);
 			};
 
 			socket.onerror = () => {
@@ -159,7 +167,7 @@ export function App() {
 			};
 		};
 
-		connect();
+		void connect();
 
 		return () => {
 			disposed = true;

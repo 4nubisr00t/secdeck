@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import { serve } from "@hono/node-server";
 import { createNodeWebSocket } from "@hono/node-ws";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { rollbackCheckpoint } from "./checkpoint-store.js";
 import { CLIENT_DIST_DIR, HOST, IDAPRO_MCP_PATH, PORT } from "./config.js";
 import {
@@ -17,6 +17,7 @@ import {
 	type MemoryKind,
 	type WorkspaceRow,
 	appendOpsNodeHint,
+	closeDatabase,
 	deleteCapabilityItem,
 	deleteMcpServerRow,
 	deleteMemoryItem,
@@ -40,6 +41,7 @@ import {
 	listSubagentRunsBySession,
 	listWorkflowRunsByWorkspace,
 	listWorkspaces,
+	recoverZombieRuns,
 	setOpsGroupCollapsed,
 	setOpsNodeGroup,
 	setOpsNodeVerdict,
@@ -52,6 +54,12 @@ import {
 	upsertOpsEdge,
 	upsertOpsNode,
 } from "./db.js";
+import {
+	buildSessionCookie,
+	createSecurityGuardMiddleware,
+	getDefaultLocalAuthToken,
+	injectAuthMetaIntoHtml,
+} from "./http-security.js";
 import { buildBranchProjection, computeHotColdSets } from "./graph-projection.js";
 import { type OpsNodeType, isPentestPhase } from "./ops-graph.js";
 import {
@@ -101,8 +109,32 @@ import {
 	writeWorkspaceFile,
 } from "./workspace-manager.js";
 
+let securityTokenEnforcementEnabled = false;
+
+function getLocalAuthToken(): string {
+	return getDefaultLocalAuthToken();
+}
+
+function setSecurityTokenEnforcement(enabled: boolean): void {
+	securityTokenEnforcementEnabled = enabled;
+}
+
 const app = new Hono();
-const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({ app });
+app.use(
+	"*",
+	createSecurityGuardMiddleware({
+		configuredHost: HOST,
+		getAuthToken: () => getLocalAuthToken(),
+		isTokenEnforcementEnabled: () => securityTokenEnforcementEnabled,
+	}),
+);
+app.onError((err, c) => {
+	const message = err instanceof Error ? err.message : String(err);
+	console.error("[workbench] unhandled route error:", message);
+	return c.json({ error: message || "Internal server error" }, 500);
+});
+
+const { injectWebSocket, upgradeWebSocket, wss } = createNodeWebSocket({ app });
 const runtime = new SessionRuntimeManager();
 
 const defaultWs = ensureDefaultWorkspace();
@@ -110,10 +142,17 @@ if (listSessionsByWorkspace(defaultWs.id).length === 0) {
 	runtime.createSessionRecord(defaultWs, "Session 1");
 }
 
-// ── Health, Models & Providers ──
+// ── Health, Auth Bootstrap, Models & Providers ──
 
 app.get("/api/health", (c) => {
 	return c.json({ ok: true, workspaces: listWorkspaces().length });
+});
+
+app.get("/api/auth/bootstrap", (c) => {
+	const token = getLocalAuthToken();
+	c.header("Set-Cookie", buildSessionCookie(token));
+	c.header("Cache-Control", "no-store");
+	return c.json({ token });
 });
 
 app.get("/api/models", (c) => {
@@ -2448,6 +2487,15 @@ const MIME_TYPES: Record<string, string> = {
 	".ico": "image/x-icon",
 };
 
+function serveIndexHtml(c: Context, indexPath: string) {
+	const token = getLocalAuthToken();
+	const rawHtml = fs.readFileSync(indexPath, "utf8");
+	const html = injectAuthMetaIntoHtml(rawHtml, token);
+	c.header("Set-Cookie", buildSessionCookie(token));
+	c.header("Cache-Control", "no-store");
+	return c.html(html);
+}
+
 app.get("*", (c) => {
 	if (!fs.existsSync(CLIENT_DIST_DIR)) {
 		return c.text("Client bundle not built yet. Run npm run build:client or use Vite dev server.", 404);
@@ -2459,13 +2507,16 @@ app.get("*", (c) => {
 
 	if (candidate.startsWith(distRoot + path.sep) && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
 		const ext = path.extname(candidate).toLowerCase();
+		if (ext === ".html") {
+			return serveIndexHtml(c, candidate);
+		}
 		const mime = MIME_TYPES[ext] || "application/octet-stream";
 		return c.body(fs.readFileSync(candidate), 200, { "Content-Type": mime });
 	}
 
 	const indexFile = path.join(distRoot, "index.html");
 	if (fs.existsSync(indexFile)) {
-		return c.html(fs.readFileSync(indexFile, "utf8"));
+		return serveIndexHtml(c, indexFile);
 	}
 	return c.text("Not Found", 404);
 });
@@ -2490,6 +2541,19 @@ function isDirectExecution(): boolean {
 }
 
 if (isDirectExecution()) {
+	setSecurityTokenEnforcement(true);
+	const recovered = recoverZombieRuns();
+	if (
+		recovered.subagents > 0 ||
+		recovered.workflows > 0 ||
+		recovered.deferredTasks > 0 ||
+		recovered.nodes > 0
+	) {
+		console.log(
+			`[workbench] recovered zombie runs on startup: subagents=${recovered.subagents}, workflows=${recovered.workflows}, deferred=${recovered.deferredTasks}, nodes=${recovered.nodes}`,
+		);
+	}
+
 	const server = serve(
 		{ fetch: app.fetch, port: PORT, hostname: HOST },
 		(info) => {
@@ -2505,8 +2569,58 @@ if (isDirectExecution()) {
 		},
 	);
 	injectWebSocket(server);
+
+	let shuttingDown = false;
+	const gracefulShutdown = async (signal: string) => {
+		if (shuttingDown) return;
+		shuttingDown = true;
+		console.log(`[workbench] received ${signal}, shutting down gracefully...`);
+
+		const forceExitTimer = setTimeout(() => {
+			console.error("[workbench] graceful shutdown timed out; forcing exit.");
+			process.exit(0);
+		}, 8000);
+		forceExitTimer.unref();
+
+		try {
+			for (const client of wss.clients) {
+				try {
+					client.close(1001, "Server shutting down");
+				} catch {
+					/* ignore */
+				}
+			}
+		} catch {
+			/* ignore */
+		}
+
+		await new Promise<void>((resolve) => {
+			try {
+				server.close(() => resolve());
+			} catch {
+				resolve();
+			}
+		});
+
+		try {
+			await runtime.shutdown();
+		} catch (err) {
+			console.error("[workbench] runtime shutdown error:", err instanceof Error ? err.message : String(err));
+		}
+
+		closeDatabase();
+		clearTimeout(forceExitTimer);
+		process.exit(0);
+	};
+
+	process.once("SIGINT", () => {
+		void gracefulShutdown("SIGINT");
+	});
+	process.once("SIGTERM", () => {
+		void gracefulShutdown("SIGTERM");
+	});
 }
 
 // Exported for tests: route integration tests drive `app.request()` without
 // binding a port, and can stop the deferred coordinator to release timers.
-export { app, runtime };
+export { app, runtime, getLocalAuthToken, setSecurityTokenEnforcement };

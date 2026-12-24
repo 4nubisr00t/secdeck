@@ -16,12 +16,12 @@ import type {
 
 export type ApprovalMode = "supervised" | "auto";
 export type ExecBackendType = "host" | "wsl" | "docker";
-export type SubagentStatus = "running" | "completed" | "failed" | "aborted";
+export type SubagentStatus = "running" | "completed" | "failed" | "aborted" | "interrupted";
 export type AuditDecision = "allow" | "approved" | "denied" | "blocked";
 export type MemoryKind = "pinned" | "fact";
-export type DeferredTaskStatus = "running" | "resolved" | "failed" | "aborted";
+export type DeferredTaskStatus = "running" | "resolved" | "failed" | "aborted" | "interrupted";
 export type McpTransport = "stdio" | "http";
-export type WorkflowStatus = "running" | "completed" | "failed" | "aborted";
+export type WorkflowStatus = "running" | "completed" | "failed" | "aborted" | "interrupted";
 
 export interface MemoryItemRow {
 	id: string;
@@ -260,6 +260,8 @@ export const db = new DatabaseSync(DB_PATH);
 
 db.exec(`
   PRAGMA journal_mode = WAL;
+  PRAGMA busy_timeout = 5000;
+  PRAGMA synchronous = NORMAL;
   PRAGMA foreign_keys = ON;
 
   CREATE TABLE IF NOT EXISTS workspaces (
@@ -1994,4 +1996,99 @@ export function setAppSetting(key: string, value: unknown): void {
       value_json = excluded.value_json,
       updated_at = excluded.updated_at
   `).run(key, JSON.stringify(value ?? null), now);
+}
+
+export interface ZombieRecoverySummary {
+	subagents: number;
+	workflows: number;
+	deferredTasks: number;
+	nodes: number;
+}
+
+/**
+ * Mark leftover in-flight rows from an ungraceful previous shutdown as interrupted/failed
+ * inside a single IMMEDIATE transaction so the UI never displays perpetual zombie spinners.
+ */
+export function recoverZombieRuns(now = Date.now()): ZombieRecoverySummary {
+	const reason = "Interrupted by server restart";
+	db.exec("BEGIN IMMEDIATE");
+	try {
+		const zombieSubagents = toPlainList<{ id: string; branch_node_id: string | null }>(
+			db.prepare("SELECT id, branch_node_id FROM subagent_runs WHERE status = 'running'").all(),
+		);
+
+		let nodes = 0;
+		const updateNodeByRunStmt = db.prepare(
+			`UPDATE ops_nodes
+       SET status = 'failed', updated_at = ?
+       WHERE subagent_run_id = ? AND status IN ('in_progress', 'running')`,
+		);
+		const updateNodeByIdStmt = db.prepare(
+			`UPDATE ops_nodes
+       SET status = 'failed', updated_at = ?
+       WHERE id = ? AND status IN ('in_progress', 'running')`,
+		);
+		for (const row of zombieSubagents) {
+			const r1 = updateNodeByRunStmt.run(now, row.id);
+			nodes += Number(r1.changes ?? 0);
+			if (row.branch_node_id) {
+				const r2 = updateNodeByIdStmt.run(now, row.branch_node_id);
+				nodes += Number(r2.changes ?? 0);
+			}
+		}
+
+		const subRes = db
+			.prepare(
+				`UPDATE subagent_runs
+         SET status = 'interrupted',
+             error = CASE WHEN error IS NULL OR error = '' THEN ? ELSE error END,
+             ended_at = COALESCE(ended_at, ?)
+         WHERE status = 'running'`,
+			)
+			.run(reason, now);
+
+		const wfRes = db
+			.prepare(
+				`UPDATE workflow_runs
+         SET status = 'interrupted',
+             error = CASE WHEN error IS NULL OR error = '' THEN ? ELSE error END,
+             ended_at = COALESCE(ended_at, ?)
+         WHERE status = 'running'`,
+			)
+			.run(reason, now);
+
+		const defRes = db
+			.prepare(
+				`UPDATE deferred_tasks
+         SET status = 'interrupted',
+             error = CASE WHEN error IS NULL OR error = '' THEN ? ELSE error END,
+             delivered = 1,
+             completed_at = COALESCE(completed_at, ?)
+         WHERE status = 'running'`,
+			)
+			.run(reason, now);
+
+		db.exec("COMMIT");
+		return {
+			subagents: Number(subRes.changes ?? 0),
+			workflows: Number(wfRes.changes ?? 0),
+			deferredTasks: Number(defRes.changes ?? 0),
+			nodes,
+		};
+	} catch (err) {
+		try {
+			db.exec("ROLLBACK");
+		} catch {
+			/* ignore rollback error */
+		}
+		throw err;
+	}
+}
+
+export function closeDatabase(): void {
+	try {
+		db.close();
+	} catch {
+		/* already closed */
+	}
 }

@@ -280,6 +280,11 @@ export class BrowserManager {
 		await slot.context.close().catch(() => {});
 	}
 
+	async closeAll(): Promise<void> {
+		const ids = Array.from(this.slots.keys());
+		await Promise.allSettled(ids.map((id) => this.close(id)));
+	}
+
 	createBrowserTools(workspaceId: string): ToolDefinition[] {
 		const manager = this;
 		const getWs = () => {

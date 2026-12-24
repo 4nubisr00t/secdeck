@@ -292,6 +292,31 @@ export async function abortSubagentRun(runId: string): Promise<boolean> {
 	return Boolean(updated);
 }
 
+export async function abortAllActiveSubagents(reason = "Interrupted by server shutdown"): Promise<void> {
+	const entries = Array.from(activeSubagents.entries());
+	await Promise.allSettled(
+		entries.map(async ([runId, active]) => {
+			active.aborted = true;
+			try {
+				await active.abort();
+			} catch {
+				/* ignore */
+			}
+			try {
+				updateSubagentRun(runId, {
+					status: "interrupted",
+					error: reason,
+					ended_at: Date.now(),
+				});
+				finalizeBoundNode(active.workspaceId, active.nodeId, "failed", "服务关闭导致子代理中断");
+			} catch {
+				/* ignore */
+			}
+		}),
+	);
+	activeSubagents.clear();
+}
+
 interface RunChildSessionOptions {
 	deps: SubagentRunnerDeps;
 	ws: WorkspaceRow;

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { ensureClientAuthToken } from "../api";
 import type { Workspace } from "../types";
 
 interface TerminalPanelProps {
@@ -42,35 +43,11 @@ export function TerminalPanel({ workspace }: TerminalPanelProps) {
 		fit.fit();
 		termRef.current = term;
 
-		const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-		const url = `${proto}//${window.location.host}/ws/terminal?workspaceId=${encodeURIComponent(workspace.id)}&profile=${profile}&cols=${term.cols}&rows=${term.rows}`;
-		const socket = new WebSocket(url);
-		wsRef.current = socket;
-
-		socket.onopen = () => {
-			setConnected(true);
-			term.focus();
-		};
-		socket.onclose = () => {
-			setConnected(false);
-		};
-		socket.onmessage = (ev) => {
-			try {
-				const msg = JSON.parse(String(ev.data)) as { type?: string; data?: string; message?: string; code?: number };
-				if (msg.type === "data" && typeof msg.data === "string") {
-					term.write(msg.data);
-				} else if (msg.type === "exit") {
-					term.writeln(`\r\n[process exited: ${msg.code ?? 0}]`);
-				} else if (msg.type === "error") {
-					term.writeln(`\r\n[error: ${msg.message}]`);
-				}
-			} catch {
-				/* ignore */
-			}
-		};
+		let disposed = false;
+		let socket: WebSocket | null = null;
 
 		const dataSub = term.onData((data) => {
-			if (socket.readyState === WebSocket.OPEN) {
+			if (socket && socket.readyState === WebSocket.OPEN) {
 				socket.send(JSON.stringify({ type: "input", data }));
 			}
 		});
@@ -78,7 +55,7 @@ export function TerminalPanel({ workspace }: TerminalPanelProps) {
 		const onResize = () => {
 			try {
 				fit.fit();
-				if (socket.readyState === WebSocket.OPEN) {
+				if (socket && socket.readyState === WebSocket.OPEN) {
 					socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
 				}
 			} catch {
@@ -87,10 +64,52 @@ export function TerminalPanel({ workspace }: TerminalPanelProps) {
 		};
 		window.addEventListener("resize", onResize);
 
+		void (async () => {
+			const token = await ensureClientAuthToken();
+			if (disposed) return;
+			const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+			const tokenQuery = token ? `&token=${encodeURIComponent(token)}` : "";
+			const url = `${proto}//${window.location.host}/ws/terminal?workspaceId=${encodeURIComponent(workspace.id)}&profile=${profile}&cols=${term.cols}&rows=${term.rows}${tokenQuery}`;
+			const ws = new WebSocket(url);
+			socket = ws;
+			wsRef.current = ws;
+
+			ws.onopen = () => {
+				if (disposed) {
+					ws.close();
+					return;
+				}
+				setConnected(true);
+				term.focus();
+			};
+			ws.onclose = () => {
+				if (!disposed) setConnected(false);
+			};
+			ws.onmessage = (ev) => {
+				if (disposed) return;
+				try {
+					const msg = JSON.parse(String(ev.data)) as { type?: string; data?: string; message?: string; code?: number };
+					if (msg.type === "data" && typeof msg.data === "string") {
+						term.write(msg.data);
+					} else if (msg.type === "exit") {
+						term.writeln(`\r\n[process exited: ${msg.code ?? 0}]`);
+					} else if (msg.type === "error") {
+						term.writeln(`\r\n[error: ${msg.message}]`);
+					}
+				} catch {
+					/* ignore */
+				}
+			};
+		})();
+
 		return () => {
+			disposed = true;
 			window.removeEventListener("resize", onResize);
 			dataSub.dispose();
-			socket.close();
+			if (socket) {
+				socket.onclose = null;
+				socket.close();
+			}
 			term.dispose();
 			wsRef.current = null;
 			termRef.current = null;

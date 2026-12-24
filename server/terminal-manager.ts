@@ -18,6 +18,7 @@ export interface TerminalHandle {
 const dataListeners = new Map<string, (data: string) => void>();
 const exitListeners = new Map<string, (code: number) => void>();
 const resizeHandlers = new Map<string, (cols: number, rows: number) => void>();
+const activeHandles = new Set<TerminalHandle>();
 
 function killWindowsProcessTree(pid: number): void {
 	try {
@@ -164,9 +165,8 @@ export async function spawnWorkspaceTerminal(opts: {
 
 	const terminalId = started.terminalId;
 	dataListeners.set(terminalId, opts.onData);
-	exitListeners.set(terminalId, opts.onExit);
 
-	return {
+	const handle: TerminalHandle = {
 		terminalId,
 		write: (data: string) => {
 			sharedTerminalManager.write({ sessionPath: sessionKey, terminalId, chars: data });
@@ -175,6 +175,7 @@ export async function spawnWorkspaceTerminal(opts: {
 			resizeHandlers.get(terminalId)?.(nextCols, nextRows);
 		},
 		dispose: () => {
+			activeHandles.delete(handle);
 			dataListeners.delete(terminalId);
 			exitListeners.delete(terminalId);
 			resizeHandlers.delete(terminalId);
@@ -185,4 +186,26 @@ export async function spawnWorkspaceTerminal(opts: {
 			}
 		},
 	};
+
+	exitListeners.set(terminalId, (code: number) => {
+		activeHandles.delete(handle);
+		dataListeners.delete(terminalId);
+		exitListeners.delete(terminalId);
+		resizeHandlers.delete(terminalId);
+		opts.onExit(code);
+	});
+
+	activeHandles.add(handle);
+	return handle;
+}
+
+export function disposeAllWorkspaceTerminals(): void {
+	for (const handle of Array.from(activeHandles)) {
+		try {
+			handle.dispose();
+		} catch {
+			/* ignore */
+		}
+	}
+	activeHandles.clear();
 }

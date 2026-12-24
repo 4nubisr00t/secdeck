@@ -423,7 +423,7 @@ export function FloatingPanelHost() {
 																	中止工作流
 																</button>
 															)}
-															{(wf.status === "failed" || wf.status === "aborted") && (
+															{(wf.status === "failed" || wf.status === "aborted" || wf.status === "interrupted") && (
 																<button
 																	type="button"
 																	className="btn-xs"
