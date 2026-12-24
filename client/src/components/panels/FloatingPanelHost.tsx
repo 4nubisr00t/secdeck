@@ -170,7 +170,7 @@ export function FloatingPanelHost() {
 
 	const enabledSkillsCount = skills.filter((s) => s.enabled !== false).length;
 	const enabledKbCount = kbSources.filter((k) => k.enabled === 1).length;
-	const connectedMcpCount = mcpServers.filter((s) => s.connected).length;
+	const connectedMcpCount = mcpServers.filter((s) => s.probeStatus === "connected").length;
 
 	async function handleImportPath(e: FormEvent) {
 		e.preventDefault();

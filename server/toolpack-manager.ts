@@ -2,7 +2,6 @@ import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
@@ -12,10 +11,14 @@ import { checkUrlAgainstWorkspaceScope } from "./approval-gateway.js";
 import { getArsenalPaths, IDAPRO_MCP_PATH } from "./config.js";
 import {
 	getWorkspaceById,
+	insertMcpServer,
 	listMcpServersByWorkspace,
 	listWorkspaceToolpacks,
 	upsertWorkspaceToolpack,
 } from "./db.js";
+import { getPackMcpTemplate, getPackMcpTemplates, type McpPresetTemplate } from "./mcp-presets.js";
+import { expandPortablePath, resolvePortableCommand, type PortableCommandKind } from "./mcp-portable.js";
+import type { McpPresetBinding } from "./types-mcp.js";
 
 // Builtin literal ids are kept as autocomplete hints while allowing any
 // declaratively loaded external pack id at runtime.
@@ -545,14 +548,10 @@ function resolveToolpackDefinitions(): ResolvedToolpackDefinition[] {
 }
 
 function expandHomePath(value: string): string {
-	const home = os.homedir();
-	if (!home || !value) return value;
-	let out = value.replace(/%USERPROFILE%/gi, home).replace(/\$HOME\b/g, home);
-	if (out === "~") return home;
-	if (out.startsWith("~/") || out.startsWith("~\\")) {
-		out = path.join(home, out.slice(2));
-	}
-	return out;
+	// Delegates to the shared portable expander so `~`, `%VAR%`, `$VAR`, `${VAR}`
+	// (e.g. `%SEC_CODEC_DIR%` in pack manifests) resolve consistently with the
+	// MCP preset binding path.
+	return expandPortablePath(value);
 }
 
 async function executeProbeSpec(
@@ -1150,6 +1149,147 @@ function createHttpInspectTool(workspaceId: string, config: Record<string, unkno
 	});
 }
 
+/**
+ * Raised by `bindRecommendedMcp` when a binding request cannot be satisfied for
+ * a reason the caller should surface as a client error (HTTP 400).
+ * Unknown pack/workspace is *not* an error — the manager returns `undefined`
+ * so the route can answer 404.
+ */
+export type PackBindErrorCode = "pack_not_found" | "no_recommended_mcp";
+
+export class PackBindError extends Error {
+	readonly code: PackBindErrorCode;
+
+	constructor(code: PackBindErrorCode, message?: string) {
+		super(message ?? (code === "pack_not_found" ? "未找到该能力包" : "该能力包没有推荐 MCP 模板"));
+		this.name = "PackBindError";
+		this.code = code;
+	}
+}
+
+interface CommandCaptureResult {
+	ok: boolean;
+	stdout: string;
+	stderr: string;
+}
+
+/** Runs a real command and captures output; never throws. */
+function runCommandCapture(file: string, args: string[], timeoutMs: number): Promise<CommandCaptureResult> {
+	return new Promise((resolve) => {
+		execFile(file, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
+			const out = typeof stdout === "string" ? stdout : String(stdout ?? "");
+			const errOut = typeof stderr === "string" ? stderr : String(stderr ?? "");
+			resolve({ ok: !err, stdout: out, stderr: errOut });
+		});
+	});
+}
+
+function firstNonEmptyLine(raw: string): string {
+	for (const line of raw.split(/\r?\n/)) {
+		const clean = line.replace(/\uFEFF/g, "").replace(/\0/g, "").trim();
+		if (clean) return clean;
+	}
+	return "";
+}
+
+function commandBasename(command: string): string {
+	const normalized = command.replace(/\\/g, "/").trim().toLowerCase();
+	const base = normalized.slice(normalized.lastIndexOf("/") + 1);
+	return base.replace(/\.(exe|cmd|bat|com)$/i, "");
+}
+
+function isWslCommand(command: string): boolean {
+	return commandBasename(command) === "wsl";
+}
+
+function wslArgsDistro(args: string[] | undefined): string | undefined {
+	if (!args) return undefined;
+	for (let i = 0; i < args.length; i += 1) {
+		const arg = args[i];
+		if (arg === "-d" || arg === "--distribution") {
+			const value = args[i + 1];
+			if (typeof value === "string" && value.trim()) return value.trim();
+			continue;
+		}
+		const inline = arg.match(/^--distribution=(.+)$/);
+		if (inline?.[1]?.trim()) return inline[1].trim();
+	}
+	return undefined;
+}
+
+function wslInnerCommand(args: string[] | undefined): string | undefined {
+	if (!args) return undefined;
+	const sep = args.indexOf("--");
+	if (sep < 0 || sep + 1 >= args.length) return undefined;
+	const inner = args[sep + 1];
+	return typeof inner === "string" && inner.trim() ? inner.trim() : undefined;
+}
+
+/** Real WSL bridge checks: distro list plus presence of the inner command. */
+async function checkWslBridge(wslExecutable: string, args: string[] | undefined): Promise<string[]> {
+	const pending: string[] = [];
+	const distro = wslArgsDistro(args);
+	const inner = wslInnerCommand(args);
+	const distroName = distro ?? "kali-linux";
+
+	const listed = await runCommandCapture(wslExecutable, ["-l", "-q"], 4000);
+	if (!listed.ok) {
+		const detail = firstNonEmptyLine(listed.stderr) || "wsl -l -q 执行失败";
+		pending.push(`WSL 不可用（${detail}）；请安装 WSL2 与发行版后重试`);
+		return pending;
+	}
+	const distros = new Set(
+		listed.stdout
+			.split(/\r?\n/)
+			.map((line) => line.replace(/\uFEFF/g, "").replace(/\0/g, "").trim())
+			.filter(Boolean)
+			.map((line) => line.toLowerCase()),
+	);
+	if (!distros.has(distroName.toLowerCase())) {
+		const installed = distros.size > 0 ? Array.from(distros).join(", ") : "无";
+		pending.push(`WSL 发行版 ${distroName} 不可用（已安装: ${installed}）；请执行 wsl --install -d ${distroName}`);
+		return pending;
+	}
+	if (inner) {
+		const probe = await runCommandCapture(
+			wslExecutable,
+			["-d", distroName, "--", "sh", "-lc", `command -v ${inner}`],
+			4000,
+		);
+		const found = probe.ok && probe.stdout.replace(/\0/g, "").trim().length > 0;
+		if (!found) {
+			pending.push(`WSL 发行版 ${distroName} 内未找到 ${inner}；请在该发行版中安装对应服务后重试`);
+		}
+	}
+	return pending;
+}
+
+/** Human readable component name for a loopback MCP port. */
+function serviceLabelForPort(port: number, fallback?: string): string {
+	if (fallback) return fallback;
+	if (port === 11432) return "Yakit";
+	if (port === 9094 || port === 9095) return "x64dbg";
+	return "本地 MCP 服务";
+}
+
+function parseLoopbackTarget(url: string | undefined): { host: string; port: number } | undefined {
+	if (!url) return undefined;
+	try {
+		const parsed = new URL(url);
+		if (!parsed.port) return undefined;
+		const port = Number(parsed.port);
+		if (!Number.isFinite(port) || port <= 0) return undefined;
+		return { host: parsed.hostname || "127.0.0.1", port };
+	} catch {
+		return undefined;
+	}
+}
+
+/** Detects a template value whose placeholders survived expansion. */
+function hasUnresolvedPlaceholder(value: string): boolean {
+	return /%[A-Za-z_][A-Za-z0-9_]*%/.test(value) || /\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/.test(value);
+}
+
 export class ToolpackManager {
 	private getMergedState(
 		workspaceId: string,
@@ -1356,6 +1496,213 @@ export class ToolpackManager {
 		});
 		const all = await this.listWorkspaceToolpacks(workspaceId);
 		return all.find((t) => t.id === def.id);
+	}
+
+	/** Recommended (portable, sanitised) MCP templates declared for a pack. */
+	getRecommendedMcpTemplates(packId: string): McpPresetTemplate[] {
+		return getPackMcpTemplates(packId);
+	}
+
+	/**
+	 * One-click binding of a pack's recommended MCP server into the workspace.
+	 *
+	 * - Returns `undefined` when the workspace or the pack does not exist, so the
+	 *   route can answer 404 without exception plumbing.
+	 * - Throws `PackBindError("no_recommended_mcp")` when the pack has no template
+	 *   (or `serverName` is not part of the pack's recommendation list) → HTTP 400.
+	 * - Idempotent: an existing server with the same name (or, for HTTP, the same
+	 *   URL) is reused and reported with `created: false`.
+	 * - Always creates the entry as `enabled=1` with probe status `unverified`;
+	 *   runtime gaps (missing binary, closed port, absent WSL distro, undefined
+	 *   placeholder, non-persistable env) are reported in `pending` — never
+	 *   reported as connected.
+	 */
+	async bindRecommendedMcp(
+		workspaceId: string,
+		packId: string,
+		opts?: { serverName?: string },
+	): Promise<{ binding: McpPresetBinding; toolpacks: ToolpackView[] } | undefined> {
+		const workspace = getWorkspaceById(workspaceId);
+		if (!workspace) return undefined;
+		const defs = resolveToolpackDefinitions();
+		const def = defs.find((d) => d.id === packId);
+		if (!def) return undefined;
+
+		const template = getPackMcpTemplate(packId, opts?.serverName);
+		if (!template) {
+			throw new PackBindError(
+				"no_recommended_mcp",
+				opts?.serverName
+					? `能力包 ${packId} 的推荐清单中没有名为 ${opts.serverName} 的 MCP`
+					: `能力包 ${packId} 没有推荐 MCP 模板`,
+			);
+		}
+
+		const runtimeEnv = process.env;
+		const pending: string[] = [];
+		const notes: string[] = [];
+		const pushPending = (message: string) => {
+			if (!pending.includes(message)) pending.push(message);
+		};
+
+		let runtimeCommand: string | undefined;
+		let runtimeKind: PortableCommandKind = "unresolved";
+		let dbCommand: string | null = null;
+		let dbArgs: string[] = [];
+		let expandedEnv: Record<string, string> = {};
+
+		if (template.transport === "stdio") {
+			type Candidate = { command: string; args?: string[]; env?: Record<string, string>; description?: string };
+			const candidates: Candidate[] = [];
+			if (template.command) candidates.push({ command: template.command, args: template.args, env: template.env });
+			for (const fallback of template.fallbacks ?? []) {
+				if (fallback.command) {
+					candidates.push({
+						command: fallback.command,
+						args: fallback.args,
+						env: fallback.env ?? template.env,
+						description: fallback.description,
+					});
+				}
+			}
+
+			let chosen: Candidate | undefined;
+			for (let index = 0; index < candidates.length; index += 1) {
+				const candidate = candidates[index];
+				const resolution = resolvePortableCommand(candidate.command, runtimeEnv);
+				if (resolution.kind === "unresolved") continue;
+				chosen = candidate;
+				runtimeKind = resolution.kind;
+				runtimeCommand = resolution.command;
+				if (index > 0) {
+					notes.push(`主命令 ${template.command} 当前不可用，已回退到 ${candidate.command}`);
+				}
+				break;
+			}
+
+			if (!chosen) {
+				const primary = template.command ?? template.name;
+				runtimeKind = "unresolved";
+				runtimeCommand = expandPortablePath(primary, runtimeEnv);
+				chosen = candidates[0];
+				if (primary.includes("/") || primary.includes("\\") || primary.startsWith("~")) {
+					pushPending(
+						`未找到 ${primary} 展开后的可执行文件；请安装 ${template.name} 或在 MCP 设置中手动填写路径`,
+					);
+				} else {
+					pushPending(`未找到运行时 ${primary}，请安装并加入 PATH`);
+				}
+			}
+
+			const commandTemplate = chosen?.command ?? template.command ?? "";
+			dbCommand = expandPortablePath(commandTemplate, runtimeEnv);
+			dbArgs = (chosen?.args ?? []).map((arg) => expandPortablePath(arg, runtimeEnv));
+			expandedEnv = {};
+			for (const [key, value] of Object.entries(chosen?.env ?? {})) {
+				expandedEnv[key] = expandPortablePath(value, runtimeEnv);
+			}
+
+			if (runtimeKind === "builtin") {
+				pushPending(
+					`${template.name} 依赖 Handler 内置运行时（${dbCommand}），SecDeck 宿主无法直接启动；请在 Handler 中启用该服务，或改用本地可执行版本后在 MCP 设置中手动绑定`,
+				);
+			}
+
+			if (runtimeKind === "resolved" && runtimeCommand && isWslCommand(commandTemplate)) {
+				const wslPending = await checkWslBridge(runtimeCommand, dbArgs);
+				for (const item of wslPending) pushPending(item);
+			}
+
+			// Runtime deps: skip the one that is the command itself.
+			const ownBase = commandBasename(commandTemplate);
+			for (const dep of template.requires ?? []) {
+				if (commandBasename(dep) === ownBase) continue;
+				const depResolution = resolvePortableCommand(dep, runtimeEnv);
+				if (depResolution.kind === "unresolved") {
+					pushPending(`未找到运行时 ${dep}，请安装并加入 PATH`);
+				}
+			}
+
+			// Template placeholders that survived expansion (undefined env vars).
+			for (const arg of dbArgs) {
+				if (!hasUnresolvedPlaceholder(arg)) continue;
+				const placeholder = arg.match(/%[A-Za-z_][A-Za-z0-9_]*%|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/)?.[0] ?? arg;
+				const varName = placeholder.replace(/^[%$]\{?/, "").replace(/\}?$/, "").replace(/%$/, "");
+				if (varName === "HANDLER_WEAPONS_DIR") {
+					pushPending(
+						`未设置环境变量 HANDLER_WEAPONS_DIR，无法定位 ${arg}；请设置该环境变量（指向含 mcp_triage_server.py 的目录），或在 MCP 设置中手动填写脚本路径`,
+					);
+				} else {
+					pushPending(`参数 ${arg} 中的占位 ${placeholder} 未解析（环境变量 ${varName} 未设置）；请在 MCP 设置中手动填写`);
+				}
+			}
+			for (const [key, value] of Object.entries(expandedEnv)) {
+				if (hasUnresolvedPlaceholder(value)) {
+					pushPending(`环境变量 ${key} 的值依赖未设置的占位（当前为 ${value}）；请设置对应环境变量后重新绑定或手动填写`);
+				}
+			}
+			if (Object.keys(expandedEnv).length > 0) {
+				const assignments = Object.entries(expandedEnv)
+					.map(([key, value]) => `${key}=${value}`)
+					.join("; ");
+				pushPending(
+					`当前 MCP 存储不支持持久化 env，请手动在运行时配置 ${assignments}；该条目不会自动带上这些环境变量`,
+				);
+				notes.push("模板声明了 env，但 mcp_servers 表暂无 env 列（db.ts 属 B 的范围），本次绑定未写入 env。");
+			}
+		} else {
+			const target = parseLoopbackTarget(template.url);
+			const port = template.portHint ?? target?.port;
+			const host = target?.host ?? "127.0.0.1";
+			if (!template.url) {
+				pushPending(`${template.name} 模板缺少 url，无法创建 HTTP 绑定`);
+			} else if (port) {
+				const listening = await probeTcpHostPort(host, port, 800);
+				if (!listening) {
+					const label = serviceLabelForPort(port, template.serviceName);
+					pushPending(`请先启动 ${label} 并启用端口 ${port}（${host}:${port} 当前未监听）`);
+				}
+			}
+		}
+
+		// Idempotency: same name, or same loopback URL for HTTP transport.
+		const existingServers = listMcpServersByWorkspace(workspaceId);
+		const existing = existingServers.find(
+			(server) =>
+				server.name === template.name ||
+				Boolean(template.transport === "http" && template.url && server.transport === "http" && server.url === template.url),
+		);
+
+		let serverId: string;
+		let created = false;
+		if (existing) {
+			serverId = existing.id;
+			notes.push("已存在同名或同 URL 的 MCP 条目，复用现有绑定（未重复创建）");
+		} else {
+			const row = insertMcpServer({
+				workspace_id: workspaceId,
+				name: template.name,
+				transport: template.transport,
+				command: template.transport === "stdio" ? dbCommand : null,
+				args: template.transport === "stdio" ? dbArgs : [],
+				url: template.transport === "http" ? template.url ?? null : null,
+				enabled: true,
+			});
+			serverId = row.id;
+			created = true;
+		}
+
+		const binding: McpPresetBinding = {
+			serverId,
+			name: template.name,
+			packId,
+			transport: template.transport,
+			created,
+			pending,
+			notes,
+		};
+		const toolpacks = await this.listWorkspaceToolpacks(workspaceId);
+		return { binding, toolpacks };
 	}
 
 	createEnabledTools(workspaceId: string): ToolDefinition[] {

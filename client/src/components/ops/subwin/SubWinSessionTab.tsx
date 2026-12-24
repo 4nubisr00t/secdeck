@@ -50,7 +50,7 @@ function renderMessage(msg: NodeSubSessionMessage, idx: number) {
 			<div key={`tool-${msg.timestamp ?? idx}-${idx}`} className="node-msg-tool"
 				style={msg.isError ? { borderLeftColor: "var(--danger)", color: "var(--danger)" } : undefined}>
 				<div className="mono-sm" style={{ color: msg.isError ? "var(--danger)" : "var(--accent)", marginBottom: 2 }}>
-					{msg.isError ? "✖" : "⚙"} {msg.toolName || msg.entryType || "tool"}
+					{msg.isError ? "[ERR]" : "[TOOL]"} {msg.toolName || msg.entryType || "tool"}
 					{msg.timestamp ? ` · ${formatClock(msg.timestamp)}` : ""}
 				</div>
 				<pre>{text}</pre>
@@ -241,11 +241,11 @@ export function SubWinSessionTab({
 				<div className="node-composer-quick">
 					<button type="button" className="node-quick-action" aria-expanded={spawnOpen}
 						onClick={() => setSpawnOpen((v) => !v)}>
-						🧬 派生分支子代理
+						派生分支子代理
 					</button>
 					<button type="button" className="node-quick-action" disabled={verifierBusy}
 						onClick={() => void handleSpawnVerifier()}>
-						{verifierBusy ? "派发中…" : "🛡 一键派 Verifier 复核"}
+						{verifierBusy ? "派发中…" : "一键派 Verifier 复核"}
 					</button>
 					<span className="mono-sm" style={{ marginLeft: "auto" }}>
 						{isLive ? "实时运行中，可直接 Steer" : "非运行态：发送将续跑子会话"}

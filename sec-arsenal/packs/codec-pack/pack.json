@@ -39,51 +39,51 @@
     {
       "id": "tool-python",
       "label": "Python 3.11",
-      "kind": "path",
-      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE"
+      "kind": "cli",
+      "target": "python"
     },
     {
       "id": "tool-node",
       "label": "Node.js",
-      "kind": "path",
-      "target": "D:\\nodejs\\node.EXE"
+      "kind": "cli",
+      "target": "node"
     },
     {
       "id": "tool-java",
       "label": "Eclipse Adoptium JDK 25",
-      "kind": "path",
-      "target": "C:\\Program Files\\Eclipse Adoptium\\jdk-25.0.2.10-hotspot\\bin\\java.EXE"
+      "kind": "cli",
+      "target": "java"
     },
     {
       "id": "tool-curl",
       "label": "curl",
-      "kind": "path",
-      "target": "C:\\Windows\\system32\\curl.EXE"
+      "kind": "cli",
+      "target": "curl"
     },
     {
       "id": "tool-tshark",
       "label": "Wireshark tshark",
-      "kind": "path",
-      "target": "D:\\Wireshark\\tshark.exe"
+      "kind": "cli",
+      "target": "tshark"
     },
     {
       "id": "tool-wireshark",
       "label": "Wireshark GUI",
-      "kind": "path",
-      "target": "D:\\Wireshark\\Wireshark.exe",
+      "kind": "cli",
+      "target": "wireshark",
       "optional": true
     },
     {
       "id": "tool-cyberchef-html",
       "label": "CyberChef v11 本地离线页面",
       "kind": "path",
-      "target": "F:\\ctf_tools\\codec\\CyberChef_v11.0.0\\CyberChef_v11.0.0.html"
+      "target": "%SEC_CODEC_DIR%/CyberChef_v11.0.0.html"
     },
     {
       "id": "tool-suisui-codec",
       "label": "随波逐流 CTF 编码工具 V6.0",
       "kind": "path",
-      "target": "F:\\ctf_tools\\codec\\[随波逐流]CTF编码工具 V6.0 20240708.exe",
+      "target": "%SEC_CODEC_DIR%/ctfcodec.exe",
       "optional": true
     },
     {

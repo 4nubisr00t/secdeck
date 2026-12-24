@@ -175,6 +175,8 @@ export interface McpServerRow {
 export interface McpToolSchema {
 	name: string;
 	description?: string;
+	/** 原样透传的 JSON Schema（用于从 required 提炼必填参数摘要）。 */
+	inputSchema?: Record<string, unknown>;
 }
 
 export interface McpServerState {
@@ -183,6 +185,83 @@ export interface McpServerState {
 	tools: McpToolSchema[];
 	disabledTools?: string[];
 	error: string | null;
+	/** P0-1 真实探测快照字段（与 server/types-mcp.ts 镜像）。 */
+	probeStatus: McpProbeStatus;
+	lastProbedAt: string | null;
+	latencyMs: number | null;
+	discoveredTools: McpToolPreview[];
+	toolCount: number;
+	lastError: McpErrorInfo | null;
+}
+
+export type McpProbeStatus = "unverified" | "connected" | "degraded" | "error";
+
+export type McpErrorCategory =
+	| "spawn_failed"
+	| "protocol_error"
+	| "timeout"
+	| "auth_failed"
+	| "network_error"
+	| "process_exited"
+	| "invalid_config"
+	| "unknown";
+
+export interface McpToolPreview {
+	name: string;
+	description?: string;
+	inputSchemaSummary?: string;
+}
+
+export interface McpErrorInfo {
+	category: McpErrorCategory;
+	message: string;
+	rawDetail?: string;
+}
+
+export type McpDiagnosticStatus = "pass" | "warn" | "fail";
+
+export interface McpDiagnosticCheck {
+	step: string;
+	status: McpDiagnosticStatus;
+	detail: string;
+	fixHint?: string;
+}
+
+export interface McpDiagnosticReport {
+	serverId: string;
+	serverName: string;
+	transport: "stdio" | "http";
+	checkedAt: string;
+	ok: boolean;
+	summary: string;
+	checks: McpDiagnosticCheck[];
+}
+
+export interface McpProbeAllFailure {
+	serverId: string;
+	name: string;
+	error: McpErrorInfo;
+}
+
+export interface McpProbeAllResult {
+	items: McpServerState[];
+	probed: number;
+	okCount: number;
+	failCount: number;
+	skipped: number;
+	failures: McpProbeAllFailure[];
+	concurrency: number;
+	durationMs: number;
+}
+
+export interface McpPresetBinding {
+	serverId: string;
+	name: string;
+	packId: string;
+	transport: "stdio" | "http";
+	created: boolean;
+	pending: string[];
+	notes: string[];
 }
 
 export interface WorkflowRun {

@@ -395,7 +395,7 @@ export function renderBranchProjectionPrompt(proj: BranchProjection): string {
 	lines.push("");
 
 	// 1. Human hints (highest priority)
-	lines.push("## ⚠️ 人工 Hint（最高优先级，必须优先满足）");
+	lines.push("## [重要] 人工 Hint（最高优先级，必须优先满足）");
 	if (proj.activeHints.length > 0) {
 		for (const hint of proj.activeHints) {
 			const authorLabel = hint.author === "human" ? "HUMAN" : "PLANNER";

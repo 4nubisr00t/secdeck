@@ -15,7 +15,10 @@ import type {
 	KbPreset,
 	KbSearchHit,
 	KbSource,
+	McpDiagnosticReport,
+	McpPresetBinding,
 	McpPreset,
+	McpProbeAllResult,
 	McpServerState,
 	MemoryItem,
 	ModelInfo,
@@ -317,6 +320,21 @@ export const api = {
 		}),
 	reconnectMcpServer: (id: string) =>
 		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}/reconnect`, { method: "POST" }),
+	probeMcpServer: (id: string) =>
+		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}/probe`, {
+			method: "POST",
+			body: JSON.stringify({}),
+		}),
+	probeAllMcpServers: (workspaceId?: string) =>
+		req<{ result: McpProbeAllResult }>("/api/mcp/probe-all", {
+			method: "POST",
+			body: JSON.stringify({ workspaceId }),
+		}),
+	diagnoseMcpServer: (id: string) =>
+		req<{ report: McpDiagnosticReport }>(`/api/mcp/${encodeURIComponent(id)}/diagnose`, {
+			method: "POST",
+			body: JSON.stringify({}),
+		}),
 	listMcpPresets: () => req<{ presets: McpPreset[] }>("/api/mcp/presets"),
 	importMcpJson: (wsId: string, json: string) =>
 		req<{ added: McpServerState[]; servers: McpServerState[] }>(
@@ -325,6 +343,11 @@ export const api = {
 		),
 	deleteMcpServer: (id: string) =>
 		req<{ ok: boolean }>(`/api/mcp/${encodeURIComponent(id)}`, { method: "DELETE" }),
+	bindToolpackMcp: (packId: string, body: { workspaceId?: string; serverName?: string }) =>
+		req<{ binding: McpPresetBinding; toolpacks: ToolpackView[]; servers: McpServerState[] }>(
+			`/api/toolpacks/${encodeURIComponent(packId)}/bind-mcp`,
+			{ method: "POST", body: JSON.stringify(body ?? {}) },
+		),
 
 	listKbPresets: () => req<{ presets: KbPreset[] }>("/api/kb/presets"),
 	listKbSources: (wsId: string) => req<{ sources: KbSource[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/kb`),

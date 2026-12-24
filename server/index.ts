@@ -2,6 +2,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import { serve } from "@hono/node-server";
 import { createNodeWebSocket } from "@hono/node-ws";
@@ -85,6 +86,8 @@ import type {
 } from "./types-canvas.js";
 import { type TerminalHandle, type TerminalProfile, spawnWorkspaceTerminal } from "./terminal-manager.js";
 import type { WorkflowStepSpec } from "./workflow-engine.js";
+import { diagnoseServer } from "./mcp-diagnostics.js";
+import { PackBindError } from "./toolpack-manager.js";
 import {
 	createWorkspace,
 	ensureDefaultWorkspace,
@@ -901,6 +904,52 @@ app.post("/api/workspaces/:id/mcp/import-json", async (c) => {
 	return c.json({ added, servers: runtime.mcpManager.listWorkspaceServerStates(ws.id) }, 201);
 });
 
+// ── MCP Probe & Diagnostics (P0-1 §2) ──
+
+app.post("/api/mcp/:id/probe", async (c) => {
+	const id = c.req.param("id");
+	const row = getMcpServerById(id);
+	if (!row) return c.json({ error: "MCP server not found" }, 404);
+	const ws = getWorkspaceById(row.workspace_id);
+	const cwd = ws?.root_dir;
+	try {
+		const res = await runtime.mcpManager.probeServer(row, { cwd });
+		return c.json({ server: res.state });
+	} catch (err) {
+		// 探测失败仍返回 200：回落到最近一次持久化快照，不伪造连接状态。
+		console.warn(
+			`[workbench] MCP probe failed for ${id}: ${err instanceof Error ? err.message : String(err)}`,
+		);
+		const server =
+			runtime.mcpManager.listWorkspaceServerStates(row.workspace_id).find((s) => s.server.id === id) ?? null;
+		return c.json({ server });
+	}
+});
+
+app.post("/api/mcp/probe-all", async (c) => {
+	const body = (await c.req.json().catch(() => ({}))) as {
+		workspaceId?: string;
+		concurrency?: number;
+		timeoutMs?: number;
+	};
+	const workspaceId = body.workspaceId || listWorkspaces()[0]?.id;
+	if (!workspaceId || !getWorkspaceById(workspaceId)) return c.json({ error: "Workspace not found" }, 404);
+	const result = await runtime.mcpManager.probeAllServers(workspaceId, {
+		concurrency: body.concurrency,
+		timeoutMs: body.timeoutMs,
+	});
+	return c.json({ result });
+});
+
+app.post("/api/mcp/:id/diagnose", async (c) => {
+	const id = c.req.param("id");
+	const row = getMcpServerById(id);
+	if (!row) return c.json({ error: "MCP server not found" }, 404);
+	const ws = getWorkspaceById(row.workspace_id);
+	const report = await diagnoseServer(row, { manager: runtime.mcpManager, cwd: ws?.root_dir });
+	return c.json({ report });
+});
+
 // ── Knowledge Base ──
 
 app.get("/api/kb/presets", (c) => {
@@ -991,6 +1040,25 @@ app.patch("/api/workspaces/:id/toolpacks/:packId", async (c) => {
 	runtime.refreshWorkspaceSessions(ws.id);
 	const toolpacks = await runtime.toolpackManager.listWorkspaceToolpacks(ws.id);
 	return c.json({ toolpack, toolpacks });
+});
+
+// P0-1 §2：一键绑定能力包的推荐 MCP（推荐清单由 mcp-presets.ts 提供）
+app.post("/api/toolpacks/:id/bind-mcp", async (c) => {
+	const body = (await c.req.json().catch(() => ({}))) as { workspaceId?: string; serverName?: string };
+	const workspaceId = body.workspaceId || listWorkspaces()[0]?.id;
+	if (!workspaceId || !getWorkspaceById(workspaceId)) return c.json({ error: "Workspace not found" }, 404);
+	try {
+		const res = await runtime.toolpackManager.bindRecommendedMcp(workspaceId, c.req.param("id"), {
+			serverName: body.serverName,
+		});
+		if (!res) return c.json({ error: "Toolpack not found" }, 404);
+		runtime.refreshWorkspaceSessions(workspaceId);
+		const servers = runtime.mcpManager.listWorkspaceServerStates(workspaceId);
+		return c.json({ binding: res.binding, toolpacks: res.toolpacks, servers });
+	} catch (err) {
+		if (err instanceof PackBindError) return c.json({ error: err.message }, 400);
+		return c.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+	}
 });
 
 function buildEnrichedRoleProfiles(workspaceId?: string) {
@@ -2402,18 +2470,43 @@ app.get("*", (c) => {
 	return c.text("Not Found", 404);
 });
 
-const server = serve(
-	{ fetch: app.fetch, port: PORT, hostname: HOST },
-	(info) => {
-		console.log(`[workbench] listening on http://${HOST}:${info.port}`);
-		const firstWs = listWorkspaces()[0];
-		if (firstWs) {
-			runtime.kbManager.ensureDefaultSources(firstWs.id);
-			runtime
-				.warmupSkills(firstWs.id)
-				.then((n) => console.log(`[workbench] skills cache warmed (${n} skills)`))
-				.catch(() => {});
-		}
-	},
-);
-injectWebSocket(server);
+// ── Entry-point guard ──
+// `node --import tsx/esm --test` (or any other module) may import this file;
+// only bind the HTTP port when this file is the executed entry point
+// (`npm run dev:server` / `npm start` / `node dist/server/index.js`).
+// Tests import `app` and drive `app.request()` without opening a socket.
+function isDirectExecution(): boolean {
+	const entry = process.argv[1];
+	if (!entry) return false;
+	try {
+		const resolvedEntry = path.resolve(entry);
+		const selfPath = fileURLToPath(import.meta.url);
+		return process.platform === "win32"
+			? resolvedEntry.toLowerCase() === selfPath.toLowerCase()
+			: resolvedEntry === selfPath;
+	} catch {
+		return false;
+	}
+}
+
+if (isDirectExecution()) {
+	const server = serve(
+		{ fetch: app.fetch, port: PORT, hostname: HOST },
+		(info) => {
+			console.log(`[workbench] listening on http://${HOST}:${info.port}`);
+			const firstWs = listWorkspaces()[0];
+			if (firstWs) {
+				runtime.kbManager.ensureDefaultSources(firstWs.id);
+				runtime
+					.warmupSkills(firstWs.id)
+					.then((n) => console.log(`[workbench] skills cache warmed (${n} skills)`))
+					.catch(() => {});
+			}
+		},
+	);
+	injectWebSocket(server);
+}
+
+// Exported for tests: route integration tests drive `app.request()` without
+// binding a port, and can stop the deferred coordinator to release timers.
+export { app, runtime };

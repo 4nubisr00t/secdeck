@@ -164,7 +164,7 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 			return;
 		}
 		copyBtn.dataset.copied = "true";
-		copyBtn.textContent = "已复制 ✓";
+		copyBtn.textContent = "已复制";
 		showToast("已复制代码块");
 		window.setTimeout(() => {
 			if (!copyBtn.isConnected) return;

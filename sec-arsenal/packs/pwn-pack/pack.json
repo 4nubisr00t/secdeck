@@ -53,38 +53,38 @@
     {
       "id": "tool-python",
       "label": "Python 3.11",
-      "kind": "path",
-      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE"
+      "kind": "cli",
+      "target": "python"
     },
     {
       "id": "tool-checksec",
       "label": "checksec",
-      "kind": "path",
-      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\Scripts\\checksec.EXE"
+      "kind": "cli",
+      "target": "checksec"
     },
     {
       "id": "tool-readelf",
       "label": "LLVM-MinGW readelf",
-      "kind": "path",
-      "target": "~\\AppData\\Local\\Microsoft\\WinGet\\Packages\\MartinStorsjo.LLVM-MinGW.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\\llvm-mingw-20261020-ucrt-x86_64\\bin\\readelf.EXE"
+      "kind": "cli",
+      "target": "readelf"
     },
     {
       "id": "tool-strings",
       "label": "LLVM-MinGW strings",
-      "kind": "path",
-      "target": "~\\AppData\\Local\\Microsoft\\WinGet\\Packages\\MartinStorsjo.LLVM-MinGW.UCRT_Microsoft.Winget.Source_8wekyb3d8bbwe\\llvm-mingw-20261020-ucrt-x86_64\\bin\\strings.EXE"
+      "kind": "cli",
+      "target": "strings"
     },
     {
       "id": "tool-wsl",
       "label": "WSL2 (kali-linux)",
-      "kind": "path",
-      "target": "C:\\Windows\\system32\\wsl.exe"
+      "kind": "cli",
+      "target": "wsl.exe"
     },
     {
       "id": "tool-docker",
       "label": "Docker CLI（守护进程可能未启动）",
-      "kind": "path",
-      "target": "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.EXE",
+      "kind": "cli",
+      "target": "docker",
       "optional": true
     },
     {
@@ -169,7 +169,7 @@
     {
       "name": "pwndbg-mcp",
       "transport": "stdio",
-      "command": "C:\\Windows\\system32\\wsl.exe",
+      "command": "wsl.exe",
       "args": [
         "-d",
         "kali-linux",
@@ -189,7 +189,7 @@
     {
       "name": "re-mcp",
       "transport": "stdio",
-      "command": "~\\.local\\bin\\ida-pro-mcp.exe",
+      "command": "~/.local/bin/ida-pro-mcp.exe",
       "args": [],
       "description": "mrexodia/ida-pro-mcp，用于在编写利用链前反编译目标、确认原语与调用路径。",
       "optional": true
@@ -197,10 +197,10 @@
     {
       "name": "ghidra-reva-mcp",
       "transport": "stdio",
-      "command": "~\\.local\\bin\\mcp-reva.exe",
+      "command": "~/.local/bin/mcp-reva.exe",
       "args": [],
       "env": {
-        "GHIDRA_INSTALL_DIR": "F:\\ctf_tools\\reversing\\ghidra_12.2_DEV"
+        "GHIDRA_INSTALL_DIR": "%SEC_GHIDRA_HOME%"
       },
       "description": "CyberKaida ReVa 无头 Ghidra 12 MCP，作为 IDA 不可用时的反编译与调用链备选。",
       "optional": true

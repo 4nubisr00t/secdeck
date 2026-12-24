@@ -42,40 +42,40 @@
     {
       "id": "tool-python",
       "label": "Python 3.11",
-      "kind": "path",
-      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\python.EXE"
+      "kind": "cli",
+      "target": "python"
     },
     {
       "id": "tool-curl",
       "label": "curl",
-      "kind": "path",
-      "target": "C:\\Windows\\system32\\curl.EXE"
+      "kind": "cli",
+      "target": "curl"
     },
     {
       "id": "tool-node",
       "label": "Node.js",
-      "kind": "path",
-      "target": "D:\\nodejs\\node.EXE"
+      "kind": "cli",
+      "target": "node"
     },
     {
       "id": "tool-java",
       "label": "Eclipse Adoptium JDK 25",
-      "kind": "path",
-      "target": "C:\\Program Files\\Eclipse Adoptium\\jdk-25.0.2.10-hotspot\\bin\\java.EXE",
+      "kind": "cli",
+      "target": "java",
       "optional": true
     },
     {
       "id": "tool-httpx",
       "label": "httpx (Python)",
-      "kind": "path",
-      "target": "~\\AppData\\Local\\Programs\\Python\\Python311\\Scripts\\httpx.EXE",
+      "kind": "cli",
+      "target": "httpx",
       "optional": true
     },
     {
       "id": "tool-docker",
       "label": "Docker CLI（守护进程可能未启动）",
-      "kind": "path",
-      "target": "C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.EXE",
+      "kind": "cli",
+      "target": "docker",
       "optional": true
     },
     {
@@ -153,7 +153,7 @@
     {
       "name": "re-mcp",
       "transport": "stdio",
-      "command": "~\\.local\\bin\\ida-pro-mcp.exe",
+      "command": "~/.local/bin/ida-pro-mcp.exe",
       "args": [],
       "description": "ida-pro-mcp，用于在二进制中定位自定义加密算法、常量表与输入输出关系。",
       "optional": true
@@ -161,10 +161,10 @@
     {
       "name": "ghidra-reva-mcp",
       "transport": "stdio",
-      "command": "~\\.local\\bin\\mcp-reva.exe",
+      "command": "~/.local/bin/mcp-reva.exe",
       "args": [],
       "env": {
-        "GHIDRA_INSTALL_DIR": "F:\\ctf_tools\\reversing\\ghidra_12.2_DEV"
+        "GHIDRA_INSTALL_DIR": "%SEC_GHIDRA_HOME%"
       },
       "description": "ReVa 无头 Ghidra 12 MCP，作为算法恢复与自定义密码识别的反编译备选。",
       "optional": true

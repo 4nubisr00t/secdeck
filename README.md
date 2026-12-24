@@ -2,33 +2,29 @@
 
 **Local-first AI security & penetration testing workbench built with Pi SDK, Hono, `node:sqlite`, and React.**
 
-面向授权渗透测试、CTF 训练与白盒代码审计的本地优先安全智能体工作台。围绕可交互作战推进图（OpsGraph）、作用域网关（`scope.json`）、模块化能力包、只读目标源码挂载、按工具粒度过滤的 MCP 服务以及可组合角色分层模型路由构建。
+面向授权渗透测试、CTF 训练、二进制逆向与白盒代码审计的本地优先安全智能体工作台。围绕 Canvas-First 双轨作战图谱（OpsGraph）、分支绑定子代理与节点级教练注入、解耦兵器库（`sec-arsenal` 6 大垂直安全包）、真实握手 MCP 探测与 5 步诊断引擎、作用域围栏（`scope.json` + Docker `iptables`）以及可插拔执行后端（Host / WSL2 / Docker）构建。
 
 ---
 
 ## Core Capabilities
 
-- **Dedicated OpsGraph Topology Panel (`作战图谱`)**
-  - Interactive ReactFlow + Dagre directed topology covering `scope` -> `asset` -> `intent` -> `step` -> `finding` -> `report`.
-  - Synchronized bidirectional editing between operator manual controls, `scope.json`, and autonomous agent tools (`ops_scope_get`, `ops_asset_upsert`, `ops_intent_manage`, `ops_step_log`, `ops_finding_upsert`, `ops_phase_report`).
-  - One-click phase report export to Markdown, HTML, and SARIF.
-- **Modular Capability Toolpacks (`能力包中心`)**
-  - Workspace-persisted capability packs with non-blocking environment/port probes and instant hot-reload:
-    - `codec-pack`: Zero-dependency local encoding/decoding (`codec_transform`), cryptographic hashing/HMAC (`codec_hash`), JWT inspection (`codec_jwt_decode`), and regex extraction (`codec_regex_extract`).
-    - `wmpf-pack`: Probes local WMPF Mini-Program HTTP MCP endpoint and provides one-click workspace HTTP MCP binding.
-    - `mobile-re-pack`: Probes `adb`, `jadx`, `apktool`, and optional IDA Pro MCP server path (`mobile_env_check`).
-    - `http-pack`: Scope-checked `http_inspect` tool supporting direct requests or local proxy routing (e.g., Yakit / Burp).
-- **Unified Role Assistants & Curated Skill Loadouts (`统一助手预设与按角色装配`)**
-  - Workspaces bind any local project folder cleanly (`scope.json`, session JSONL, and state converge under `.secdeck/` without modifying project files); Sessions carry conversation memory while Role Assistants (`general`, `web-audit`, `whitebox`, `miniprogram`, `mobile-re`, `verifier`) share the same system prompt, curated skill set (`curated` / `custom` / `workspace` / `none`), and model tier routing across both main sessions and `spawn_subagent`.
-  - Pre-session Launcher (`+`) lets operators pick the target workspace and opening assistant with optional one-click activation of recommended toolpacks, paired with an interactive onboarding dashboard and Quick-Start Guide (`/help`).
-- **Read-Only Target Source Mount (`目标源码只读挂载`)**
-  - Attach a local source directory or decompiled output folder per workspace; inspect cleanly via `source_list`, `source_read`, `source_grep`, and a read-only editor lock in the UI without risking accidental modification.
-- **Granular MCP Tool Filtering & Dynamic Extensions**
-  - Connect stdio/HTTP MCP servers per workspace with per-tool disable filtering (`disabled_tools_json`), toggleable Skill bundles, isolated local Knowledge Bases (`kb_list`, `kb_search`, `kb_read`), checkpoints & rollback, persistent memory, embedded Chromium browser (`playwright-core`), and embedded PTY terminal (`node-pty`).
-- **Pluggable Execution Backends (`执行后端抽象`)**
-  - Switch per workspace between **Host Shell**, **WSL2 Linux (`wsl`)**, and persistent **Docker Sandbox Containers (`docker`)**.
-  - Main agent sessions, non-read-only subagents, and the embedded PTY terminal automatically inherit the active backend while keeping `scope.json` target boundaries enforced.
-  - Managed Docker containers support read-only `/target-src:ro` source mounts, memory/PID limits, start/stop/remove lifecycle controls, and connectivity smoke testing.
+- **Canvas-First OpsGraph & Branch-Bound Subagents (`双轨作战图谱与分支子代理`)**
+  - Three-mode workbench shell (`Chat` / `Split` / `Canvas`, `Ctrl+1/2/3`, `Ctrl+K` Command Palette).
+  - Interactive ReactFlow + Dagre topology covering `scope` -> `asset` -> `intent` -> `step` -> `finding` -> `report` plus 5-phase campaign orchestration (`recon` -> `attack_surface` -> `exploitation` -> `verification` -> `reporting`).
+  - Branch-bound subagent orchestration with ancestor context projection (`graph-projection.ts`), hot/cold cluster folding, interactive node sub-sessions with mid-flight human `Hint` / `Steer`, Capability Ledger & Coverage Frontier tracking, and one-click export to Markdown, HTML, and SARIF.
+- **Decoupled `sec-arsenal` & 6 Vertical Security Packs (`解耦兵器库与能力包`)**
+  - Portable external arsenal (`SEC_ARSENAL_DIR`, default `./sec-arsenal`) bundling curated skills, read-only KBs, and 6 vertical packs (`web-pentest-pack`, `re-binary-pack`, `pwn-pack`, `mobile-mini-pack`, `crypto-ai-pack`, `codec-pack`) with zero hardcoded user paths (`~` / `%ENV%` portable expansion).
+  - Built-in scope-checked `http_inspect` (redirect scope verification, full `Set-Cookie` capture) and local zero-dependency codec/hash/JWT/regex tools.
+- **Real-Handshake MCP Probing, Diagnostics & Per-Tool Filtering (`MCP 真实探测与诊断`)**
+  - Connect stdio and Streamable HTTP MCP servers per workspace with per-tool enable/disable filtering (`disabled_tools_json`), dynamic `tool_search` / `tool_invoke` partitioning, and one-click recommended MCP binding from toolpacks.
+  - Real protocol handshake probing (`POST /api/mcp/:id/probe`, concurrent `/api/mcp/probe-all`), latency/tool discovery snapshots, and 5-step diagnostics (`command_path`, `wsl_bridge`, `host_port`, `runtime_deps`, `protocol_handshake`) with actionable `fixHint` output.
+- **Unified Role Assistants & Multi-Provider Model Routing (`统一助手与多供应商管理`)**
+  - Workspaces bind any local project folder cleanly (`.secdeck/` isolates `scope.json`, session JSONL, browser profile, and state without polluting project files).
+  - Unified Role Assistants (`general`, `web-audit`, `whitebox`, `miniprogram`, `mobile-re`, `binary-re`, `pwn-exploit`, `verifier`) share system prompts, curated skill loadouts, and `reasoning` / `fast` model tier routing across main sessions and subagents.
+  - Full provider catalog (Coding Plan + API + Custom providers), custom HTTP headers, connection probing, and live remote model discovery.
+- **Read-Only Target Source Mount & Pluggable Execution Backends (`白盒源码挂载与执行后端`)**
+  - Mount target source or decompiled directories read-only per workspace (`source_list`, `source_read`, `source_grep`) paired with dynamic verification.
+  - Switch per workspace between **Host Shell**, **WSL2 Linux (`wsl`)**, and managed **Docker Sandbox Containers (`docker`)** with `/target-src:ro` mounts, resource caps, and optional `scope.json`-driven `iptables` egress firewall.
 
 ---
 
@@ -36,10 +32,9 @@
 
 - **Node.js** `>= 22.5` (uses built-in `node:sqlite`)
 - **npm** `>= 10`
-- Optional external tooling depending on the toolpacks you enable:
-  - `adb`, `jadx`, `apktool` for Android static/dynamic workflows
-  - Local IDA Pro MCP server (`IDAPRO_MCP_PATH`) for binary reverse engineering
-  - WMPF Workbench HTTP MCP service (`http://127.0.0.1:18767/mcp`) for mini-program analysis
+- Optional external tooling depending on enabled packs:
+  - WSL2 / Docker for isolated Linux execution backends
+  - `adb`, `jadx`, `apktool`, `frida`, `pwndbg`, `ida-pro-mcp`, `yakit` MCP, or `playwright-mcp`
 
 ---
 
@@ -54,7 +49,7 @@ npm run build
 npm start
 ```
 
-Open `http://127.0.0.1:4100` in your browser, configure at least one model provider under **Settings -> Model Providers**, and set your authorized target boundaries in the workspace `scope.json`.
+Open `http://127.0.0.1:4100` in your browser, configure at least one model provider under **Settings -> Model Providers**, and define your authorized target boundaries in `scope.json`.
 
 ### Windows PowerShell Launch
 
@@ -62,13 +57,13 @@ Open `http://127.0.0.1:4100` in your browser, configure at least one model provi
 .\start.ps1 -Port 4100
 ```
 
-### Development Mode
-
-Run the TypeScript backend watcher and Vite dev server in separate terminals:
+### Development & Testing
 
 ```bash
-npm run dev:server
-npm run dev:client
+npm run dev:server   # Hono API + WS backend on 127.0.0.1:4100
+npm run dev:client   # Vite dev server on 127.0.0.1:5173
+npm run typecheck    # Full Hanako + Server + Client TypeScript check
+npm test             # Node native test runner (tests/*.test.ts)
 ```
 
 ---
@@ -83,28 +78,11 @@ SecDeck reads `.env` from the repository root at startup (see [`.env.example`](.
 | `PORT` | Server HTTP/WebSocket port | `4100` |
 | `WORKBENCH_DATA_DIR` | Workspace root, SQLite DB, and state directory | `./data` |
 | `PI_CODING_AGENT_DIR` | Pi SDK provider auth & model registry directory | `./data/pi-agent` |
-| `PI_PENTEST_SKILLS_DIR` | Optional primary external skills directory | unset |
-| `WORKBENCH_EXTRA_SKILLS_DIRS` | Additional skill directories (comma/delimiter separated) | unset |
-| `IDAPRO_MCP_PATH` | Path to local `mcp-server-idapro/dist/index.js` | unset |
-| `WORKBENCH_LOCAL_PRESETS_FILE` | Path to optional KB/skill seed JSON manifest | `./data/local-presets.json` |
-
-To auto-populate local Knowledge Base presets or curated Skill seed bundles without modifying source code, create gitignored `./data/local-presets.json`:
-
-```json
-{
-  "kbPresets": [
-    { "name": "Local Security KB", "rootPath": "/path/to/kb", "kind": "markdown" }
-  ],
-  "skillSeeds": [
-    {
-      "bundleId": "custom-core",
-      "name": "Custom Skills",
-      "rootPath": "/path/to/skills",
-      "defaultEnabled": true
-    }
-  ]
-}
-```
+| `SEC_ARSENAL_DIR` | Decoupled security arsenal root (packs, skills, KB) | `./sec-arsenal` |
+| `PI_PENTEST_SKILLS_DIR` | Optional extra external skills directory | unset |
+| `WORKBENCH_EXTRA_SKILLS_DIRS` | Additional skill directories (delimiter separated) | unset |
+| `IDAPRO_MCP_PATH` | Optional local IDA Pro MCP server entrypoint | unset |
+| `WORKBENCH_LOCAL_PRESETS_FILE` | Optional KB/skill seed JSON manifest | `./data/local-presets.json` |
 
 ---
 
@@ -112,20 +90,21 @@ To auto-populate local Knowledge Base presets or curated Skill seed bundles with
 
 ```text
 secdeck/
-  client/          React + Zustand + XTerm + ReactFlow frontend
-  server/          Hono REST/WS API, Pi SDK runtime, SQLite store, Toolpacks & OpsGraph
-  hanako/          Adapted OpenHanako runtime guards, stream guard & skill bundle store
-  scripts/         Local verification helpers
-  .env.example     Environment variable template
+  client/          React + Zustand + XTerm + ReactFlow 3-mode frontend
+  server/          Hono REST/WS API, Pi SDK runtime, SQLite store, MCP diagnostics, Toolpacks & OpsGraph
+  hanako/          Adapted OpenHanako runtime guards, stream guard, MCP clients & skill bundle store
+  sec-arsenal/     Decoupled vertical packs, curated skills & knowledge bases
+  tests/           Automated unit & route integration tests + MCP fixtures
+  docs/            Interface & architecture contracts
 ```
 
 ---
 
 ## Security & Legal Notice
 
-SecDeck is intended solely for authorized security assessments, research, CTF challenges, and self-hosted lab environments. See [SECURITY.md](SECURITY.md) for details on built-in scope enforcement and responsible use.
+SecDeck is intended solely for authorized security assessments, research, CTF challenges, and self-hosted lab environments. See [SECURITY.md](SECURITY.md) for built-in scope enforcement and responsible use.
 
 ## License & Acknowledgments
 
 - Licensed under the **Apache License 2.0** ([LICENSE](LICENSE)).
-- Built on top of `@mariozechner/pi-coding-agent` and incorporates adapted runtime guard and skill bundle modules from **OpenHanako** ([NOTICE](NOTICE)).
+- Built on top of `@mariozechner/pi-coding-agent` and incorporates adapted runtime guard, MCP client, and skill bundle modules from **OpenHanako** ([NOTICE](NOTICE)).

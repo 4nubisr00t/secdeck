@@ -708,7 +708,7 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 								{pinnedList.length > 0 && (
 									<div className="model-popover-group">
 										<div className="model-popover-group-label">
-											<span>★ 已置顶</span>
+											<span>已置顶</span>
 											<span>{pinnedList.length}</span>
 										</div>
 										{pinnedList.map(renderModelItem)}

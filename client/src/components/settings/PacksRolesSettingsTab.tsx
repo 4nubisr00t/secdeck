@@ -2,8 +2,11 @@ import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
 	Boxes,
 	Check,
+	CircleExclamationPoint,
 	FolderTree,
+	LoaderCircle,
 	Plug,
+	PlugZap,
 	Plus,
 	RefreshCw,
 	Save,
@@ -49,6 +52,8 @@ export function PacksRolesSettingsTab({
 
 	const [subTab, setSubTab] = useState<"packs" | "roles">("packs");
 	const [packBusyId, setPackBusyId] = useState<string | null>(null);
+	const [bindingId, setBindingId] = useState<string | null>(null);
+	const [packPendingMcp, setPackPendingMcp] = useState<Record<string, string[]>>({});
 
 	const [selectedRoleEditId, setSelectedRoleEditId] = useState("general");
 	const [roleSkillMode, setRoleSkillMode] = useState<RoleSkillMode>("curated");
@@ -158,6 +163,28 @@ export function PacksRolesSettingsTab({
 			showToast(`接入 MCP 失败：${err instanceof Error ? err.message : String(err)}`);
 		} finally {
 			setPackBusyId(null);
+		}
+	}
+
+	/** 一键绑定该能力包的推荐 MCP（幂等：已存在时后端返回 created=false）。 */
+	async function handleBindRecommendedMcp(pack: ToolpackView) {
+		if (!activeWsId) return;
+		setBindingId(pack.id);
+		try {
+			const res = await api.bindToolpackMcp(pack.id, { workspaceId: activeWsId });
+			setToolpacks(res.toolpacks);
+			setMcpServers(() => res.servers);
+			setPackPendingMcp((prev) => ({ ...prev, [pack.id]: res.binding.pending }));
+			const createdSuffix = res.binding.created ? "" : "（已存在）";
+			const pendingSuffix =
+				res.binding.pending.length > 0
+					? `；待补 ${res.binding.pending.length} 项：${res.binding.pending.join("；")}`
+					: "";
+			showToast(`已绑定 ${res.binding.name}${createdSuffix}${pendingSuffix}`);
+		} catch (err) {
+			showToast(`一键绑定 MCP 失败：${err instanceof Error ? err.message : String(err)}`);
+		} finally {
+			setBindingId(null);
 		}
 	}
 
@@ -385,6 +412,59 @@ export function PacksRolesSettingsTab({
 									</div>
 
 									<div className="pack-card-footer">
+										{suggestions.length > 0 && (
+											<>
+												<button
+													type="button"
+													id={`btnBindRecommendedMcp-${pack.id}`}
+													className="btn-primary"
+													style={{
+														display: "inline-flex",
+														alignItems: "center",
+														justifyContent: "center",
+														gap: "5px",
+													}}
+													disabled={bindingId === pack.id || !activeWsId}
+													title="按推荐清单创建该能力包所需的 MCP 服务（幂等）"
+													onClick={() => void handleBindRecommendedMcp(pack)}
+												>
+													{bindingId === pack.id ? (
+														<LoaderCircle
+															size={12}
+															strokeWidth={1.65}
+															aria-hidden="true"
+															className="mcp-spin"
+														/>
+													) : (
+														<PlugZap
+															size={12}
+															strokeWidth={1.65}
+															aria-hidden="true"
+														/>
+													)}
+													{bindingId === pack.id
+														? "绑定中…"
+														: "一键绑定推荐 MCP"}
+												</button>
+												{(packPendingMcp[pack.id] || []).length > 0 && (
+													<div
+														className="pack-mcp-pending"
+														title={(packPendingMcp[pack.id] || []).join("；")}
+													>
+														<CircleExclamationPoint
+															size={11}
+															strokeWidth={1.75}
+															aria-hidden="true"
+															style={{ flexShrink: 0 }}
+														/>
+														<span className="pack-mcp-pending-text">
+															待补 {(packPendingMcp[pack.id] || []).length} 项：
+															{(packPendingMcp[pack.id] || []).join("；")}
+														</span>
+													</div>
+												)}
+											</>
+										)}
 										<span
 											className="mono-sm"
 											style={{

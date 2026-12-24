@@ -71,6 +71,12 @@ export interface McpServerRow {
 	headers_json: string;
 	enabled: number;
 	disabled_tools_json: string;
+	// P0-1 探测快照（老库由 applySchemaMigrations 补列，全部带 DEFAULT，SELECT * 可直接读）
+	probe_status?: string;
+	last_probed_at?: string | null;
+	latency_ms?: number | null;
+	discovered_tools_json?: string;
+	last_error_json?: string;
 	created_at: number;
 	updated_at: number;
 }
@@ -364,6 +370,11 @@ db.exec(`
     url TEXT,
     headers_json TEXT NOT NULL DEFAULT '{}',
     enabled INTEGER NOT NULL DEFAULT 1,
+    probe_status TEXT NOT NULL DEFAULT 'unverified',
+    last_probed_at TEXT,
+    latency_ms INTEGER,
+    discovered_tools_json TEXT NOT NULL DEFAULT '[]',
+    last_error_json TEXT NOT NULL DEFAULT '{}',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
   );
@@ -543,6 +554,12 @@ export function applySchemaMigrations(): void {
 	ensureColumn("workspaces", "exec_backend", "TEXT NOT NULL DEFAULT 'host'");
 	ensureColumn("workspaces", "exec_config_json", "TEXT NOT NULL DEFAULT '{}'");
 	ensureColumn("mcp_servers", "disabled_tools_json", "TEXT NOT NULL DEFAULT '[]'");
+	// P0-1：MCP 探测快照列（全部带 DEFAULT，保证老库补齐后可直接 SELECT *）
+	ensureColumn("mcp_servers", "probe_status", "TEXT NOT NULL DEFAULT 'unverified'");
+	ensureColumn("mcp_servers", "last_probed_at", "TEXT");
+	ensureColumn("mcp_servers", "latency_ms", "INTEGER");
+	ensureColumn("mcp_servers", "discovered_tools_json", "TEXT NOT NULL DEFAULT '[]'");
+	ensureColumn("mcp_servers", "last_error_json", "TEXT NOT NULL DEFAULT '{}'");
 	ensureColumn("sessions", "role_profile", "TEXT NOT NULL DEFAULT 'general'");
 	ensureColumn("provider_configs", "headers_json", "TEXT NOT NULL DEFAULT '{}'");
 	ensureColumn("enabled_models", "max_tokens", "INTEGER NOT NULL DEFAULT 8192");
@@ -1078,6 +1095,46 @@ export function updateMcpServer(
 		now,
 		id,
 	);
+	return getMcpServerById(id);
+}
+
+export function updateMcpServerProbe(
+	id: string,
+	patch: {
+		probeStatus?: string;
+		lastProbedAt?: string | null;
+		latencyMs?: number | null;
+		discoveredToolsJson?: string;
+		lastErrorJson?: string;
+	},
+): McpServerRow | undefined {
+	const cur = getMcpServerById(id);
+	if (!cur) return undefined;
+	const sets: string[] = [];
+	const values: Array<string | number | null> = [];
+	if (patch.probeStatus !== undefined) {
+		sets.push("probe_status = ?");
+		values.push(patch.probeStatus);
+	}
+	if (patch.lastProbedAt !== undefined) {
+		sets.push("last_probed_at = ?");
+		values.push(patch.lastProbedAt);
+	}
+	if (patch.latencyMs !== undefined) {
+		sets.push("latency_ms = ?");
+		values.push(patch.latencyMs);
+	}
+	if (patch.discoveredToolsJson !== undefined) {
+		sets.push("discovered_tools_json = ?");
+		values.push(patch.discoveredToolsJson);
+	}
+	if (patch.lastErrorJson !== undefined) {
+		sets.push("last_error_json = ?");
+		values.push(patch.lastErrorJson);
+	}
+	if (sets.length === 0) return cur;
+	values.push(id);
+	db.prepare(`UPDATE mcp_servers SET ${sets.join(", ")} WHERE id = ?`).run(...values);
 	return getMcpServerById(id);
 }
 
