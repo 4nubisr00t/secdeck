@@ -27,6 +27,7 @@ import {
 } from "../db.js";
 import { buildBranchProjection, computeHotColdSets } from "../graph-projection.js";
 import { type OpsNodeType, isPentestPhase } from "../ops-graph.js";
+import { autoIngestSecurityToolOutput } from "../runtime/tool-output-parsers.js";
 import {
 	type SubagentRunnerDeps,
 	continueNodeSubSession,
@@ -855,5 +856,28 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		}
 		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
 		return c.json({ ok: true, cell, graph });
+	});
+
+	// ── Deterministic CLI Output Parser -> Ops Graph & Frontier Auto-Ingest ──
+
+	app.post("/api/workspaces/:id/ops/ingest-output", async (c) => {
+		const ws = getWorkspaceById(c.req.param("id"));
+		if (!ws) return c.json({ error: "Workspace not found" }, 404);
+		const body = (await c.req.json().catch(() => ({}))) as {
+			toolHint?: string;
+			command?: string;
+			stdout?: string;
+		};
+		if (!body.stdout || !body.stdout.trim()) {
+			return c.json({ error: "stdout is required" }, 400);
+		}
+		const summary = autoIngestSecurityToolOutput({
+			workspaceId: ws.id,
+			toolHint: body.toolHint,
+			command: body.command,
+			stdout: body.stdout,
+		});
+		const graph = summary.nodesUpserted > 0 ? broadcastFullGraph(ws.id) : runtime.opsGraph.getWorkspaceGraph(ws.id);
+		return c.json({ ok: true, summary, graph });
 	});
 }

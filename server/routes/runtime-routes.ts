@@ -9,6 +9,7 @@ import {
 	updateSession,
 } from "../db.js";
 import { getEffectiveRoleProfile } from "../role-profiles.js";
+import { listWorkspaceTraces } from "../runtime/trace-recorder.js";
 import { abortSubagentRun } from "../subagent-runner.js";
 import type { WorkflowStepSpec } from "../types-runtime.js";
 import type { RouteContext } from "./context.js";
@@ -338,5 +339,14 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 		};
 		const budget = runtime.runScheduler.setWorkspaceBudget(ws.id, body);
 		return c.json({ workspaceId: ws.id, budget, scheduler: runtime.runScheduler.getSnapshot() });
+	});
+
+	// ── Execution Traces & Offline Eval Telemetry ──
+
+	app.get("/api/workspaces/:id/traces", (c) => {
+		const ws = getWorkspaceById(c.req.param("id"));
+		if (!ws) return c.json({ error: "Workspace not found" }, 404);
+		const limit = Math.min(100, Math.max(1, Number(c.req.query("limit") || 30)));
+		return c.json({ traces: listWorkspaceTraces(ws, limit) });
 	});
 }

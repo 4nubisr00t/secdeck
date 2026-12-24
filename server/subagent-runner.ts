@@ -33,6 +33,8 @@ import {
 import { OpsGraphManager } from "./ops-graph.js";
 import { getEffectiveRoleProfile, resolveArchetypeAndPacks } from "./role-profiles.js";
 import { sharedRunScheduler } from "./runtime/run-scheduler.js";
+import { autoIngestSecurityToolOutput } from "./runtime/tool-output-parsers.js";
+import { RunTraceRecorder } from "./runtime/trace-recorder.js";
 import type { SubagentSpawnMode } from "./types-canvas.js";
 import { getWorkspaceRunScratchDir, getWorkspaceSubagentsDir } from "./workspace-manager.js";
 
@@ -384,14 +386,74 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 			};
 			activeSubagents.set(runRow.id, activeHandle);
 
+			const trace = new RunTraceRecorder(ws, runRow.id);
+			trace.append({
+				kind: "run_start",
+				detail: {
+					role,
+					archetype: options.roleProfileId,
+					packs: options.focusPacks ?? [],
+					nodeId,
+				},
+			});
+			const toolStartTimes = new Map<string, number>();
+
 			const unsubProgress = childSession.subscribe((ev) => {
-				if (ev.type === "tool_execution_start" || ev.type === "tool_execution_end") {
+				if (ev.type === "tool_execution_start") {
+					const tcId = String((ev as { toolCallId?: string }).toolCallId || "");
+					const toolName = (ev as { toolName?: string }).toolName || "";
+					if (tcId) toolStartTimes.set(tcId, Date.now());
+					trace.append({ kind: "tool_start", toolName });
 					deps.emitToParent({
 						type: "subagent_progress",
 						runId: runRow.id,
 						role,
 						eventType: ev.type,
-						toolName: (ev as { toolName?: string }).toolName || "",
+						toolName,
+					});
+				} else if (ev.type === "tool_execution_end") {
+					const tcId = String((ev as { toolCallId?: string }).toolCallId || "");
+					const toolName = (ev as { toolName?: string }).toolName || "";
+					const isError = Boolean((ev as { isError?: boolean }).isError);
+					const startedAt = tcId ? toolStartTimes.get(tcId) : undefined;
+					if (tcId) toolStartTimes.delete(tcId);
+					trace.append({
+						kind: "tool_end",
+						toolName,
+						isError,
+						durationMs: startedAt ? Date.now() - startedAt : undefined,
+					});
+					const resultObj = (ev as { result?: { content?: Array<{ text?: string }>; details?: Record<string, unknown> } }).result;
+					if (resultObj?.details?.evidenceGateDowngraded) {
+						trace.append({ kind: "evidence_gate_downgrade", toolName });
+					}
+					if (!isError && toolName === "bash" && Array.isArray(resultObj?.content)) {
+						const outText = resultObj.content.map((c) => c?.text || "").join("\n");
+						if (outText.length > 20) {
+							const ingested = autoIngestSecurityToolOutput({
+								workspaceId: ws.id,
+								stdout: outText,
+							});
+							if (ingested.nodesUpserted > 0) {
+								trace.append({
+									kind: "auto_ingest",
+									toolName,
+									detail: {
+										parser: ingested.parser,
+										nodesUpserted: ingested.nodesUpserted,
+										frontierUpserted: ingested.frontierUpserted,
+									},
+								});
+								emitGraphUpdated(deps, ws.id);
+							}
+						}
+					}
+					deps.emitToParent({
+						type: "subagent_progress",
+						runId: runRow.id,
+						role,
+						eventType: ev.type,
+						toolName,
 					});
 				}
 				const streamEvent = buildBranchStreamEvent(ws.id, nodeId, runRow.id, ev);
@@ -416,7 +478,7 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 			const recordStats = (failed: boolean) => {
 				try {
 					const st = childSession.getSessionStats() as {
-						tokens?: { input?: number; output?: number; total?: number };
+						tokens?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; total?: number };
 						cost?: number;
 					};
 					sharedRunScheduler.recordUsage(ws.id, {
@@ -426,6 +488,15 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 						costUsd: st?.cost,
 						failed,
 					});
+					trace.append({
+						kind: "usage_snapshot",
+						inputTokens: st?.tokens?.input ?? 0,
+						outputTokens: st?.tokens?.output ?? 0,
+						cacheReadTokens: st?.tokens?.cacheRead ?? 0,
+						cacheWriteTokens: st?.tokens?.cacheWrite ?? 0,
+						costUsd: st?.cost ?? 0,
+					});
+					trace.append({ kind: "run_end", isError: failed });
 				} catch {
 					/* ignore stats read errors */
 				}

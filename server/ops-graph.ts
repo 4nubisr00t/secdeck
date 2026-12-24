@@ -20,6 +20,7 @@ import {
 	upsertOpsEdge,
 	upsertOpsNode,
 } from "./db.js";
+import { evaluateFindingEvidence } from "./runtime/evidence-gate.js";
 import type { SkillRegistry } from "./skill-registry.js";
 import type {
 	CapabilityItemRow,
@@ -848,6 +849,15 @@ export class OpsGraphManager {
 				self.ensureScopeNodes(workspaceId);
 				const rootId = self.getScopeRootId(workspaceId);
 				const nodeId = params.id?.trim() || makeDeterministicId("finding", workspaceId, params.title);
+				const existingFinding = getOpsNodeById(nodeId);
+				const gate = evaluateFindingEvidence({
+					nodeType: "finding",
+					requestedStatus: params.status,
+					humanVerdict: existingFinding?.human_verdict,
+					reproCmd: params.reproCommand,
+					httpExchange: params.reproHttpUrl && params.expectedIndicator ? `${params.reproHttpUrl} -> ${params.expectedIndicator}` : undefined,
+					bodyMd: params.pocMarkdown || existingFinding?.body_md,
+				});
 				upsertOpsNode({
 					id: nodeId,
 					workspace_id: workspaceId,
@@ -855,7 +865,7 @@ export class OpsGraphManager {
 					subtype: params.cwe || "vuln",
 					label: params.title,
 					severity: params.severity,
-					status: params.status,
+					status: gate.effectiveStatus,
 					summary: params.summary || "",
 					body_md: params.pocMarkdown || "",
 					meta:
@@ -1189,13 +1199,27 @@ export function createOpsGraphTools(
 				const value = paramRecord[field];
 				if (value !== undefined) mergedDomain[field] = value;
 			}
+			const gate = evaluateFindingEvidence({
+				nodeType,
+				requestedStatus: params.status,
+				humanVerdict: existing?.human_verdict,
+				reproCmd: typeof mergedDomain.repro_cmd === "string" ? mergedDomain.repro_cmd : undefined,
+				httpExchange: typeof mergedDomain.http_exchange === "string" ? mergedDomain.http_exchange : undefined,
+				sourceRef: typeof mergedDomain.source_ref === "string" ? mergedDomain.source_ref : undefined,
+				rawPseudocode: typeof mergedDomain.raw_pseudocode === "string" ? mergedDomain.raw_pseudocode : undefined,
+				cleanedCode: typeof mergedDomain.cleaned_code === "string" ? mergedDomain.cleaned_code : undefined,
+				rawAsm: typeof mergedDomain.raw_asm === "string" ? mergedDomain.raw_asm : undefined,
+				extractedData: mergedDomain.extracted_data,
+				bodyMd: params.body_md ?? existing?.body_md,
+			});
+			const effectiveStatus = params.status !== undefined ? gate.effectiveStatus : undefined;
 			upsertOpsNode({
 				id: nodeId,
 				workspace_id: workspaceId,
 				node_type: nodeType,
 				subtype: params.subtype,
 				label: params.label,
-				status: params.status,
+				status: effectiveStatus,
 				severity: params.severity,
 				priority: params.priority,
 				summary: params.summary,
@@ -1222,14 +1246,22 @@ export function createOpsGraphTools(
 			}
 			emitGraph();
 			const row = getOpsNodeById(nodeId);
+			const gateNotice = gate.downgraded && gate.reason ? `\n${gate.reason}` : "";
 			return {
 				content: [
 					{
 						type: "text" as const,
-						text: `已写入画布节点 [${nodeId}] (${nodeType}) ${params.label}，父节点 ${linkedParents.length} 个。`,
+						text: `已写入画布节点 [${nodeId}] (${nodeType}) ${params.label}，父节点 ${linkedParents.length} 个。${gateNotice}`,
 					},
 				],
-				details: { nodeId, nodeType, parentIds: linkedParents, node: row },
+				details: {
+					nodeId,
+					nodeType,
+					parentIds: linkedParents,
+					node: row,
+					evidenceGateDowngraded: gate.downgraded,
+					evidenceSignals: gate.matchedSignals,
+				},
 			};
 		},
 	});
