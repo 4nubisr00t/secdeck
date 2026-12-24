@@ -558,22 +558,22 @@ export function PacksRolesSettingsTab({
 				<div className="settings-section-head">
 					<div className="settings-section-title">
 						<SectionIcon icon={Users} />
-						<span>专精角色预设</span>
+						<span>正交执行原型</span>
 					</div>
 					<div className="settings-section-actions">
-						<span className="badge">共 {roleProfiles.length} 个角色</span>
+						<span className="badge">共 {roleProfiles.length} 个执行原型</span>
 						{currentRoleProfile && (
 							<span className="badge ok">当前会话 {currentRoleProfile}</span>
 						)}
 					</div>
 				</div>
 				<div className="settings-section-desc">
-					主会话与子代理共用同一套专精角色预设，支持四种技能装配策略，并可按角色定制 Prompt Addon。
+					采用 4 种正交执行原型（general / explore / worker / verify）解耦执行模式与领域武器库，避免系统提示词膨胀破坏 KV Cache；领域能力请通过「能力包」自由叠加。
 				</div>
 
 				{roleProfiles.length === 0 || !activeRoleEdit ? (
 					<div className="settings-section-desc">
-						尚未加载角色预设。请切换或刷新工作区后重试。
+						尚未加载执行原型。请切换或刷新工作区后重试。
 					</div>
 				) : (
 					<div className="providers-split" id="roleProfilesSplit">
@@ -590,8 +590,8 @@ export function PacksRolesSettingsTab({
 									padding: "2px 6px 6px",
 								}}
 							>
-								<span className="pv-rail-title">角色预设 ({roleProfiles.length})</span>
-								<span className="mono-sm">8 大专精方向</span>
+								<span className="pv-rail-title">执行原型 ({roleProfiles.length})</span>
+								<span className="mono-sm">4 种正交模式</span>
 							</div>
 							<div
 								style={{
@@ -804,7 +804,7 @@ export function PacksRolesSettingsTab({
 											onClick={() => void handleSaveRoleProfile()}
 										>
 											<Save size={13} strokeWidth={1.65} aria-hidden="true" />
-											{roleEditBusy ? "保存中..." : "保存角色配置"}
+											{roleEditBusy ? "保存中..." : "保存原型配置"}
 										</button>
 									</div>
 								</div>

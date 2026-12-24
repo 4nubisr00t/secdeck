@@ -164,9 +164,7 @@ export function AppTitlebar() {
 					{MODE_OPTIONS.map((opt) => {
 						const active = workspaceMode === opt.mode;
 						const ModeIcon = opt.Icon;
-						const enabledPackCount = toolpacks.filter((p) => p.enabled).length;
-
-	return (
+						return (
 							<button
 								key={opt.mode}
 								type="button"

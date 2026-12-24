@@ -214,4 +214,4 @@ if (isDirectExecution()) {
 	});
 }
 
-export { app, runtime, getLocalAuthToken, setSecurityTokenEnforcement };
+export { app, runtime, injectWebSocket, wss, getLocalAuthToken, setSecurityTokenEnforcement };

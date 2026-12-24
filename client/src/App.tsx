@@ -103,8 +103,10 @@ export function App() {
 	}, []);
 
 	useEffect(() => {
+		// Always reset previous session turns immediately on switch so stale messages never linger
+		// while the next session's WebSocket snapshot loads.
+		resetSessionRuntimeState();
 		if (!activeSessionId) {
-			resetSessionRuntimeState();
 			setWsConnected(false);
 			return;
 		}
@@ -294,7 +296,10 @@ export function App() {
 						onCompactSession={() => sendWs({ type: "compact" })}
 						onNewSession={handleCreateSession}
 						onSelectModel={(provider, modelId) => sendWs({ type: "set_model", provider, modelId })}
-						onSelectThinking={(level: ThinkingLevel) => sendWs({ type: "set_thinking_level", level })}
+						onSelectThinking={(level: ThinkingLevel) => {
+							useWorkbenchStore.setState({ thinkingLevel: level });
+							sendWs({ type: "set_thinking_level", level });
+						}}
 						onSelectRoleProfile={(profileId: string) => sendWs({ type: "set_role_profile", profileId })}
 					/>
 				</RegionalErrorBoundary>

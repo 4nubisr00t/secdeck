@@ -1,11 +1,9 @@
 import dagre from "@dagrejs/dagre";
 import {
 	Background,
-	Controls,
 	MarkerType,
 	MiniMap,
 	ReactFlow,
-	useReactFlow,
 	type Edge,
 	type Node,
 } from "@xyflow/react";
@@ -40,6 +38,7 @@ import type {
 	OpsNode,
 	OpsNodeType,
 } from "../../types";
+import { CanvasZoomController } from "./CanvasZoomController";
 import { GlowEdge } from "./GlowEdge";
 import { OpsCanvasFocusContext, type OpsCanvasFocusState } from "./OpsCanvasFocusContext";
 import { LedgerFrontierDrawer } from "./LedgerFrontierDrawer";
@@ -49,50 +48,6 @@ import { OpsScopeManager } from "./OpsScopeManager";
 
 interface OpsGraphPanelProps {
 	onStartResize: (e: React.MouseEvent<HTMLDivElement>) => void;
-}
-
-function CanvasViewportSync({
-	workspaceMode,
-	nodeCount,
-	openWindowCount,
-	canvasWidth,
-}: {
-	workspaceMode: string;
-	nodeCount: number;
-	openWindowCount: number;
-	canvasWidth: number;
-}) {
-	const { fitView } = useReactFlow();
-	const narrowCanvas = canvasWidth > 0 && canvasWidth < 720;
-	useEffect(() => {
-		if (workspaceMode === "chat" || nodeCount === 0) return;
-		let raf1 = 0;
-		let raf2 = 0;
-		let timer = 0;
-		let cancelled = false;
-		const runFit = () => {
-			if (cancelled) return;
-			fitView({
-				padding: narrowCanvas ? 0.14 : 0.12,
-				minZoom: narrowCanvas ? 0.38 : 0.44,
-				maxZoom: 1.05,
-				duration: 220,
-			}).catch(() => {});
-		};
-		raf1 = requestAnimationFrame(() => {
-			raf2 = requestAnimationFrame(() => {
-				// Let pushed split panels / workspace transitions finish flex layout before framing nodes.
-				timer = window.setTimeout(runFit, 120);
-			});
-		});
-		return () => {
-			cancelled = true;
-			cancelAnimationFrame(raf1);
-			cancelAnimationFrame(raf2);
-			if (timer) window.clearTimeout(timer);
-		};
-	}, [fitView, workspaceMode, nodeCount, openWindowCount, narrowCanvas]);
-	return null;
 }
 
 const NODE_TYPES = {
@@ -409,6 +364,8 @@ function buildFlowElements(
 			id: n.id,
 			type: "opsCard",
 			position: pos,
+			initialWidth: NODE_WIDTH,
+			initialHeight: estimateNodeHeight(n),
 			data: {
 				raw: n,
 				isSelected: false,
@@ -1309,10 +1266,9 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 												edges={flowElements.edges}
 												nodeTypes={NODE_TYPES}
 												edgeTypes={EDGE_TYPES}
-												fitView
-												fitViewOptions={{ padding: 0.12, maxZoom: 1.05 }}
-												minZoom={0.35}
-												maxZoom={1.6}
+												minZoom={0.28}
+												maxZoom={1.85}
+												zoomOnScroll={false}
 												zoomOnDoubleClick={false}
 												proOptions={{ hideAttribution: true }}
 												onNodeClick={(_ev, node) => setSelectedOpsNodeId(node.id)}
@@ -1330,17 +1286,17 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 													setSelectedOpsNodeId(null);
 												}}
 											>
-												<CanvasViewportSync
+												<CanvasZoomController
+													containerRef={canvasWrapRef}
 													workspaceMode={workspaceMode}
 													nodeCount={flowElements.nodes.length}
 													openWindowCount={openNodeWindows.length}
 													canvasWidth={canvasWidth}
+													showSelectionCapsule={showSelectionCapsule}
+													showMiniMap={showMiniMap}
+													onToggleMiniMap={() => setShowMiniMap((v) => !v)}
 												/>
 												<Background gap={22} size={1} color="var(--canvas-dot-grid, var(--border))" />
-												<Controls
-													showInteractive={false}
-													style={showSelectionCapsule ? { bottom: 70 } : undefined}
-												/>
 												{showMiniMap && (
 													<MiniMap
 														pannable

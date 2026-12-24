@@ -540,7 +540,9 @@
 
 /* Horizontal-scroll shell so wide report tables never collapse columns */
 .md-table-wrap {
+  display: block;
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
   margin: 10px 0;
   border-radius: var(--radius-md);
@@ -560,7 +562,7 @@
 .markdown-body table {
   display: table;
   width: 100%;
-  min-width: 520px;
+  min-width: 0;
   border-collapse: collapse;
   margin: 0;
   font-size: 12.5px;
@@ -572,9 +574,9 @@
 
 .markdown-body th,
 .markdown-body td {
-  overflow-wrap: normal;
+  overflow-wrap: break-word;
   word-break: normal;
-  padding: 8px 12px;
+  padding: 7px 10px;
   border: none;
   border-bottom: 1px solid var(--border-subtle);
   vertical-align: top;
@@ -594,7 +596,7 @@
 .markdown-body th:first-child,
 .markdown-body td:first-child {
   white-space: nowrap;
-  min-width: 82px;
+  min-width: 64px;
 }
 
 .markdown-body tbody tr:last-child td {

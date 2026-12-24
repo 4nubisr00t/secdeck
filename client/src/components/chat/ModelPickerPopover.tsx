@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type * as React from "react";
 import {
 	ArrowRight,
-	Brain,
 	Check,
 	ChevronsUpDown,
 	Eye,
@@ -13,6 +12,13 @@ import {
 } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { ModelInfo, ThinkingLevel } from "../../types";
+import {
+	THINKING_OPTIONS,
+	ThinkingEffortPopover,
+	ThinkingSignalBars,
+	normalizeThinkingLevel,
+	type ThinkingSegmentValue,
+} from "./ThinkingEffortPopover";
 
 export interface ModelPickerPopoverProps {
 	models: ModelInfo[];
@@ -28,19 +34,6 @@ interface ModelGroup {
 	provider: string;
 	models: ModelInfo[];
 }
-
-type ThinkingSegmentValue = "off" | "low" | "medium" | "high";
-
-const THINKING_SEGMENTS: Array<{
-	value: ThinkingSegmentValue;
-	label: string;
-	hint: string;
-}> = [
-	{ value: "off", label: "关", hint: "关闭深度思考" },
-	{ value: "low", label: "低", hint: "轻量推理，响应更快" },
-	{ value: "medium", label: "中", hint: "平衡推理深度与速度" },
-	{ value: "high", label: "高", hint: "深度推理，适合复杂任务" },
-];
 
 const PROVIDER_LABELS: Record<string, string> = {
 	"opencode-go": "OpenCode Go",
@@ -137,22 +130,40 @@ const POPOVER_STYLES = `
   flex-shrink: 0;
 }
 .model-picker-root .model-popover-thinking-seg {
-  display: inline-flex;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   align-items: center;
-  gap: 2px;
   padding: 2px;
   border: 1px solid var(--border);
   border-radius: var(--radius-pill);
   background: var(--bg);
+  min-width: 164px;
+}
+.model-picker-root .model-popover-thinking-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px) / 4);
+  border-radius: var(--radius-pill);
+  background: rgba(var(--accent-rgb), 0.16);
+  border: 1px solid rgba(var(--accent-rgb), 0.42);
+  box-shadow: 0 1px 6px rgba(var(--accent-rgb), 0.16);
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background 200ms ease,
+    border-color 200ms ease;
+  pointer-events: none;
 }
 .model-picker-root .model-popover-thinking-btn {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 34px;
   height: 22px;
-  padding: 0 9px;
-  border: 1px solid transparent;
+  padding: 0 8px;
+  border: none;
   border-radius: var(--radius-pill);
   background: transparent;
   color: var(--text-muted);
@@ -161,20 +172,14 @@ const POPOVER_STYLES = `
   line-height: 1;
   white-space: nowrap;
   cursor: pointer;
-  transition: background var(--duration-fast) var(--ease-out),
-    border-color var(--duration-fast) var(--ease-out),
-    color var(--duration-fast) var(--ease-out);
+  transition: color 180ms ease;
 }
 .model-picker-root .model-popover-thinking-btn:hover {
-  background: var(--bg-hover);
   color: var(--text);
 }
 .model-picker-root .model-popover-thinking-btn.is-active {
-  background: var(--accent-soft);
-  border-color: rgba(var(--accent-rgb), 0.36);
   color: var(--accent);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(var(--accent-rgb), 0.14);
+  font-weight: 650;
 }
 .model-picker-root .model-popover-thinking-btn:focus-visible {
   outline: none;
@@ -184,7 +189,8 @@ const POPOVER_STYLES = `
   gap: 4px;
 }
 @media (prefers-reduced-motion: reduce) {
-  .model-picker-root .model-popover-thinking-btn {
+  .model-picker-root .model-popover-thinking-btn,
+  .model-picker-root .model-popover-thinking-thumb {
     transition: none !important;
   }
 }
@@ -209,14 +215,6 @@ function hasVision(m: ModelInfo): boolean {
 
 function providerLabel(providerId: string): string {
 	return PROVIDER_LABELS[providerId] || providerId;
-}
-
-function normalizeThinkingSegment(level: ThinkingLevel | undefined): ThinkingSegmentValue | null {
-	if (level === "off" || level === "low" || level === "medium" || level === "high") {
-		return level;
-	}
-	if (level === "minimal") return "low";
-	return null;
 }
 
 function buildFlatItems(all: ModelInfo[], pinnedSet: Set<string>): ModelInfo[] {
@@ -343,18 +341,12 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 			hasThinkingControl &&
 			currentModel?.reasoning === true,
 	);
-	const activeThinking = normalizeThinkingSegment(thinkingLevel);
-	const activeThinkingSegment =
-		THINKING_SEGMENTS.find((seg) => seg.value === activeThinking) ?? THINKING_SEGMENTS[2];
-
-	function handleCycleThinking() {
-		if (typeof onSelectThinking !== "function") return;
-		const currentIdx = THINKING_SEGMENTS.findIndex(
-			(seg) => seg.value === (activeThinking ?? "medium"),
-		);
-		const nextSeg = THINKING_SEGMENTS[(currentIdx + 1) % THINKING_SEGMENTS.length];
-		if (nextSeg) onSelectThinking(nextSeg.value);
-	}
+	const activeThinking: ThinkingSegmentValue = normalizeThinkingLevel(thinkingLevel);
+	const activeThinkingIdx = Math.max(
+		0,
+		THINKING_OPTIONS.findIndex((seg) => seg.value === activeThinking),
+	);
+	const activeThinkingOpt = THINKING_OPTIONS[activeThinkingIdx] ?? THINKING_OPTIONS[2];
 
 	// Focus search + outside click / Esc listeners while open.
 	useEffect(() => {
@@ -609,27 +601,12 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 					/>
 				</button>
 
-				{hasThinkingControl && currentModel?.reasoning === true && (
-					<button
-						type="button"
-						className="model-effort-inline"
-						data-thinking-level={activeThinking ?? "medium"}
-						title="点击切换推理强度"
-						aria-label={`推理强度：${activeThinkingSegment.label}，点击切换`}
-						onClick={handleCycleThinking}
-					>
-						<Brain size={12} strokeWidth={1.65} aria-hidden="true" />
-						<span>思考: {activeThinkingSegment.label}</span>
-					</button>
-				)}
-				{hasThinkingControl && currentModel && currentModel.reasoning !== true && (
-					<span
-						className="model-effort-inline is-disabled"
-						title="当前模型不支持扩展思考强度调节"
-						aria-label="当前模型不支持扩展思考强度调节"
-					>
-						无推理档位
-					</span>
+				{hasThinkingControl && currentModel && (
+					<ThinkingEffortPopover
+						value={thinkingLevel}
+						supported={currentModel.reasoning === true}
+						onChange={onSelectThinking}
+					/>
 				)}
 			</div>
 
@@ -667,11 +644,16 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 							aria-label="思考强度"
 						>
 							<span className="model-popover-thinking-label">
-								<Brain size={13} strokeWidth={1.65} aria-hidden="true" />
-								<span>思考强度</span>
+								<ThinkingSignalBars level={activeThinking} bars={activeThinkingOpt.bars} />
+								<span>思考深度</span>
 							</span>
 							<div className="model-popover-thinking-seg">
-								{THINKING_SEGMENTS.map((seg) => {
+								<span
+									className="model-popover-thinking-thumb"
+									style={{ transform: `translateX(${activeThinkingIdx * 100}%)` }}
+									aria-hidden="true"
+								/>
+								{THINKING_OPTIONS.map((seg) => {
 									const active = activeThinking === seg.value;
 									return (
 										<button
@@ -681,10 +663,10 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 												active ? " is-active" : ""
 											}`}
 											aria-pressed={active}
-											title={seg.hint}
+											title={`${seg.title} · ${seg.desc}`}
 											onClick={() => onSelectThinking?.(seg.value)}
 										>
-											{seg.label}
+											{seg.shortLabel}
 										</button>
 									);
 								})}

@@ -153,8 +153,7 @@ export function NewSessionModal() {
 			>
 				<div className="modal-header">
 					<div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-						<h3 style={{ margin: 0 }}>新建会话 · 战场与能力栈装配</h3>
-						<span className="badge ok">Session 仅存记忆 · 能力包自由叠加</span>
+						<h3 style={{ margin: 0 }}>新建会话</h3>
 					</div>
 					<button type="button" id="btnCloseNewSessionModal" className="btn-xs" onClick={closeModal}>
 						取消 (Esc)
@@ -304,21 +303,23 @@ export function NewSessionModal() {
 					</section>
 
 					<section className="inspector-card" style={{ gap: "8px" }}>
-						<div className="mono-sm" style={{ color: "var(--text-secondary)" }}>
-							主会话统一使用「主控编排」核心（保持系统提示词静态可缓存，直连工具精简至 15 个以内）；需要深挖、只读审计或异构证伪时，主控将按 <code className="mono-sm">explore / worker / verify</code> 正交模式自动派发隔离分支。
-						</div>
 						<label className="form-field">
-							<span>会话标题（可选，留空将根据首条指令自动命名）</span>
+							<span>会话标题（可选，留空自动按序号与时间命名）</span>
 							<input
 								id="launcherSessionTitle"
 								className="input-control"
 								value={sessionTitle}
 								onChange={(e) => setSessionTitle(e.target.value)}
-								placeholder="例如：首轮攻击面测绘与入口分析"
+								placeholder="留空则自动生成会话名称"
 							/>
 						</label>
 					</section>
+				</div>
 
+				<div className="guide-modal-footer">
+					<span className="mono-sm" style={{ color: "var(--text-muted)" }}>
+						已选 {selectedPackIds.length} / {toolpacks.length} 个能力包
+					</span>
 					<div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
 						<button type="button" className="btn-secondary" onClick={closeModal}>
 							取消

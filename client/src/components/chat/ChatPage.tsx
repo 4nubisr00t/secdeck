@@ -31,6 +31,7 @@ export function ChatPage({
 }: ChatPageProps) {
 	const workspaces = useWorkbenchStore((s) => s.workspaces);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
+	const sessions = useWorkbenchStore((s) => s.sessions);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const models = useWorkbenchStore((s) => s.models);
 	const turns = useWorkbenchStore((s) => s.turns);
@@ -39,6 +40,7 @@ export function ChatPage({
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
 
 	const workspace = workspaces.find((w) => w.id === activeWsId) || null;
+	const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
 
 	const [findOpen, setFindOpen] = useState(false);
 	const [findQuery, setFindQuery] = useState("");
@@ -209,10 +211,11 @@ export function ChatPage({
 			)}
 
 			<div className="chat-scroll" ref={listRef} onScroll={handleScroll}>
-				<div className="chat-column">
+				<div className="chat-column" key={activeSessionId || "no-session"}>
 					{turns.length === 0 ? (
 						<EmptyStage
 							workspaceName={workspace?.name || "默认工作区"}
+							activeSession={activeSession}
 							models={models}
 							onOpenProviders={() => openSettings("providers")}
 							onPickStarter={(prompt) => composerRef.current?.setDraft(prompt)}

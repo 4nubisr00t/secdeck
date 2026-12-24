@@ -188,9 +188,18 @@ export class SessionRuntimeManager {
 		const profile = getEffectiveRoleProfile(roleProfile);
 		const tierModel = resolveModelForTier(this.modelRegistry, profile.defaultTier);
 
+		let finalTitle = title?.trim() || "";
+		if (!finalTitle) {
+			const existing = listSessionsByWorkspace(workspace.id, true);
+			const now = new Date();
+			const hh = String(now.getHours()).padStart(2, "0");
+			const mm = String(now.getMinutes()).padStart(2, "0");
+			finalTitle = `会话 #${existing.length + 1} · ${hh}:${mm}`;
+		}
+
 		return insertSession({
 			workspace_id: workspace.id,
-			title: title?.trim() || "新会话",
+			title: finalTitle,
 			session_file: sessionFile,
 			provider: tierModel?.provider ?? workspace.default_provider,
 			model: tierModel?.id ?? workspace.default_model,
