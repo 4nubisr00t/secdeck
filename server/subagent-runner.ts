@@ -8,7 +8,6 @@ import {
 	defineTool,
 } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
-import { createLimiter } from "../hanako/lib/workflow/concurrency.js";
 import type { AgentSessionFactory } from "./agent-factory.js";
 import {
 	type OpsNodeRow,
@@ -33,8 +32,9 @@ import {
 } from "./graph-projection.js";
 import { OpsGraphManager } from "./ops-graph.js";
 import { getEffectiveRoleProfile } from "./role-profiles.js";
+import { sharedRunScheduler } from "./runtime/run-scheduler.js";
 import type { SubagentSpawnMode } from "./types-canvas.js";
-import { getWorkspaceSubagentsDir } from "./workspace-manager.js";
+import { getWorkspaceRunScratchDir, getWorkspaceSubagentsDir } from "./workspace-manager.js";
 
 export interface SubagentRunnerDeps {
 	workspaceId: string;
@@ -58,16 +58,11 @@ interface ActiveSubagent {
 }
 
 const DEFAULT_SUBAGENT_TIMEOUT_MS = 5 * 60 * 1000;
-const MAX_CONCURRENT_SUBAGENTS = 3;
 const BRANCH_NODE_PLACEHOLDER_SUMMARY = "子代理分支运行中…";
 
 const VALID_SPAWN_MODES: SubagentSpawnMode[] = ["deep_dive", "verify", "parallel_explore"];
 
 const activeSubagents = new Map<string, ActiveSubagent>();
-const subagentLimiter = createLimiter({
-	maxConcurrent: MAX_CONCURRENT_SUBAGENTS,
-	maxTotal: Number.MAX_SAFE_INTEGER,
-});
 const opsGraphManager = new OpsGraphManager();
 
 function normalizeSpawnMode(raw: unknown): SubagentSpawnMode {
@@ -347,166 +342,201 @@ interface RunChildSessionResult {
 
 async function runSubagentSession(options: RunChildSessionOptions): Promise<RunChildSessionResult> {
 	const { deps, ws, runRow, nodeId, role, sessionManager } = options;
-	return (await subagentLimiter.run(async (): Promise<RunChildSessionResult> => {
-		const { session: childSession } = await deps.agentFactory.createSession({
-			mode: "subagent",
-			workspace: ws,
-			sessionId: options.parentSessionId,
-			subagentRunId: runRow.id,
-			sessionManager,
-			emit: deps.emitToParent,
-			roleProfileId: options.roleProfileId,
-			provider: options.provider,
-			modelId: options.model,
-			thinkingLevel: options.thinkingLevel as ThinkingLevel | undefined,
-			readOnly: options.readOnly,
-		});
+	const scheduledProvider = options.provider || runRow.provider || ws.default_provider || "default";
+	const scratchDir = getWorkspaceRunScratchDir(ws, runRow.id);
 
-		const emitWorkspace = (event: unknown) => emitWorkspaceEvent(deps, ws.id, event);
-		const activeHandle: ActiveSubagent = {
+	return sharedRunScheduler.run(
+		{
 			runId: runRow.id,
-			nodeId,
-			parentSessionId: options.parentSessionId,
 			workspaceId: ws.id,
-			aborted: false,
-			abort: () => childSession.abort(),
-			steer: (message: string) => childSession.prompt(message, { streamingBehavior: "steer" }),
-			emitWorkspace,
-		};
-		activeSubagents.set(runRow.id, activeHandle);
-
-		const unsubProgress = childSession.subscribe((ev) => {
-			if (ev.type === "tool_execution_start" || ev.type === "tool_execution_end") {
-				deps.emitToParent({
-					type: "subagent_progress",
-					runId: runRow.id,
-					role,
-					eventType: ev.type,
-					toolName: (ev as { toolName?: string }).toolName || "",
-				});
-			}
-			const streamEvent = buildBranchStreamEvent(ws.id, nodeId, runRow.id, ev);
-			if (streamEvent) emitWorkspace(streamEvent);
-		});
-
-		let timedOut = false;
-		const timeoutTimer = setTimeout(() => {
-			timedOut = true;
-			activeHandle.aborted = true;
-			childSession.abort().catch(() => {});
-		}, options.timeoutMs);
-
-		const onAbortSignal = () => {
-			activeHandle.aborted = true;
-			childSession.abort().catch(() => {});
-		};
-		if (options.signal) {
-			options.signal.addEventListener("abort", onAbortSignal, { once: true });
-		}
-
-		try {
-			await childSession.prompt(options.initialPrompt);
-
-			if (timedOut) {
-				throw new Error(`Subagent timed out after ${Math.round(options.timeoutMs / 1000)}s`);
-			}
-
-			const summary = extractLastAssistantText(
-				childSession.messages as Array<{ role?: string; content?: unknown }>,
-			);
-			const finalStatus = activeHandle.aborted ? "aborted" : "completed";
-			const updated = updateSubagentRun(runRow.id, {
-				status: finalStatus,
-				summary,
-				provider: childSession.model?.provider ?? runRow.provider,
-				model: childSession.model?.id ?? runRow.model,
-				ended_at: Date.now(),
+			provider: scheduledProvider,
+			priority: runRow.spawn_mode === "verify" ? 20 : 10,
+			signal: options.signal,
+		},
+		async (): Promise<RunChildSessionResult> => {
+			const { session: childSession } = await deps.agentFactory.createSession({
+				mode: "subagent",
+				workspace: ws,
+				sessionId: options.parentSessionId,
+				subagentRunId: runRow.id,
+				sessionManager,
+				workingDir: scratchDir,
+				emit: deps.emitToParent,
+				roleProfileId: options.roleProfileId,
+				provider: options.provider,
+				modelId: options.model,
+				thinkingLevel: options.thinkingLevel as ThinkingLevel | undefined,
+				readOnly: options.readOnly,
 			});
-			finalizeBoundNode(ws.id, nodeId, finalStatus, summary);
-			deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
-			if (nodeId) {
-				emitWorkspace({
-					type: "branch_event",
-					action: finalStatus,
-					workspaceId: ws.id,
-					nodeId,
-					runId: runRow.id,
-					role,
-					run: updated,
-				});
-			}
-			emitGraphUpdated(deps, ws.id);
 
-			if (options.deferredTaskId) {
-				const doneTask = await deps.deferredCoordinator.completeTask(options.deferredTaskId, summary);
-				deps.emitToParent({ type: "deferred_task_event", task: doneTask });
-			}
-
-			return {
-				ok: finalStatus === "completed",
+			const emitWorkspace = (event: unknown) => emitWorkspaceEvent(deps, ws.id, event);
+			const activeHandle: ActiveSubagent = {
 				runId: runRow.id,
-				role,
-				status: finalStatus,
-				error: "",
-				summary,
-			};
-		} catch (err) {
-			const errMsg = err instanceof Error ? err.message : String(err);
-			const finalStatus = activeHandle.aborted && !timedOut ? "aborted" : "failed";
-			const updated = updateSubagentRun(runRow.id, {
-				status: finalStatus,
-				error: errMsg,
-				provider: childSession.model?.provider ?? runRow.provider,
-				model: childSession.model?.id ?? runRow.model,
-				ended_at: Date.now(),
-			});
-			finalizeBoundNode(
-				ws.id,
 				nodeId,
-				finalStatus,
-				finalStatus === "failed" ? `子代理失败：${errMsg}` : "子代理已中止",
-			);
-			deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
-			if (nodeId) {
-				emitWorkspace({
-					type: "branch_event",
-					action: finalStatus,
-					workspaceId: ws.id,
-					nodeId,
+				parentSessionId: options.parentSessionId,
+				workspaceId: ws.id,
+				aborted: false,
+				abort: () => childSession.abort(),
+				steer: (message: string) => childSession.prompt(message, { streamingBehavior: "steer" }),
+				emitWorkspace,
+			};
+			activeSubagents.set(runRow.id, activeHandle);
+
+			const unsubProgress = childSession.subscribe((ev) => {
+				if (ev.type === "tool_execution_start" || ev.type === "tool_execution_end") {
+					deps.emitToParent({
+						type: "subagent_progress",
+						runId: runRow.id,
+						role,
+						eventType: ev.type,
+						toolName: (ev as { toolName?: string }).toolName || "",
+					});
+				}
+				const streamEvent = buildBranchStreamEvent(ws.id, nodeId, runRow.id, ev);
+				if (streamEvent) emitWorkspace(streamEvent);
+			});
+
+			let timedOut = false;
+			const timeoutTimer = setTimeout(() => {
+				timedOut = true;
+				activeHandle.aborted = true;
+				childSession.abort().catch(() => {});
+			}, options.timeoutMs);
+
+			const onAbortSignal = () => {
+				activeHandle.aborted = true;
+				childSession.abort().catch(() => {});
+			};
+			if (options.signal) {
+				options.signal.addEventListener("abort", onAbortSignal, { once: true });
+			}
+
+			const recordStats = (failed: boolean) => {
+				try {
+					const st = childSession.getSessionStats() as {
+						tokens?: { input?: number; output?: number; total?: number };
+						cost?: number;
+					};
+					sharedRunScheduler.recordUsage(ws.id, {
+						inputTokens: st?.tokens?.input,
+						outputTokens: st?.tokens?.output,
+						totalTokens: st?.tokens?.total,
+						costUsd: st?.cost,
+						failed,
+					});
+				} catch {
+					/* ignore stats read errors */
+				}
+			};
+
+			try {
+				const scratchBanner = `[Isolated Run Scratch Directory: ${scratchDir} — save temporary scripts/outputs here to avoid colliding with parallel subagents; workspace root remains ${ws.root_dir}]\n\n`;
+				await childSession.prompt(`${scratchBanner}${options.initialPrompt}`);
+
+				if (timedOut) {
+					throw new Error(`Subagent timed out after ${Math.round(options.timeoutMs / 1000)}s`);
+				}
+
+				const summary = extractLastAssistantText(
+					childSession.messages as Array<{ role?: string; content?: unknown }>,
+				);
+				const finalStatus = activeHandle.aborted ? "aborted" : "completed";
+				recordStats(finalStatus !== "completed");
+				const updated = updateSubagentRun(runRow.id, {
+					status: finalStatus,
+					summary,
+					provider: childSession.model?.provider ?? runRow.provider,
+					model: childSession.model?.id ?? runRow.model,
+					ended_at: Date.now(),
+				});
+				finalizeBoundNode(ws.id, nodeId, finalStatus, summary);
+				deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
+				if (nodeId) {
+					emitWorkspace({
+						type: "branch_event",
+						action: finalStatus,
+						workspaceId: ws.id,
+						nodeId,
+						runId: runRow.id,
+						role,
+						run: updated,
+					});
+				}
+				emitGraphUpdated(deps, ws.id);
+
+				if (options.deferredTaskId) {
+					const doneTask = await deps.deferredCoordinator.completeTask(options.deferredTaskId, summary);
+					deps.emitToParent({ type: "deferred_task_event", task: doneTask });
+				}
+
+				return {
+					ok: finalStatus === "completed",
 					runId: runRow.id,
 					role,
-					run: updated,
+					status: finalStatus,
+					error: "",
+					summary,
+				};
+			} catch (err) {
+				const errMsg = err instanceof Error ? err.message : String(err);
+				const finalStatus = activeHandle.aborted && !timedOut ? "aborted" : "failed";
+				recordStats(true);
+				const updated = updateSubagentRun(runRow.id, {
+					status: finalStatus,
+					error: errMsg,
+					provider: childSession.model?.provider ?? runRow.provider,
+					model: childSession.model?.id ?? runRow.model,
+					ended_at: Date.now(),
 				});
-			}
-			emitGraphUpdated(deps, ws.id);
-
-			if (options.deferredTaskId) {
-				const failTask = await deps.deferredCoordinator.failTask(
-					options.deferredTaskId,
-					errMsg,
-					finalStatus === "aborted",
+				finalizeBoundNode(
+					ws.id,
+					nodeId,
+					finalStatus,
+					finalStatus === "failed" ? `子代理失败：${errMsg}` : "子代理已中止",
 				);
-				deps.emitToParent({ type: "deferred_task_event", task: failTask });
-			}
+				deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
+				if (nodeId) {
+					emitWorkspace({
+						type: "branch_event",
+						action: finalStatus,
+						workspaceId: ws.id,
+						nodeId,
+						runId: runRow.id,
+						role,
+						run: updated,
+					});
+				}
+				emitGraphUpdated(deps, ws.id);
 
-			return {
-				ok: false,
-				runId: runRow.id,
-				role,
-				status: finalStatus,
-				error: errMsg,
-				summary: "",
-			};
-		} finally {
-			clearTimeout(timeoutTimer);
-			if (options.signal) {
-				options.signal.removeEventListener("abort", onAbortSignal);
+				if (options.deferredTaskId) {
+					const failTask = await deps.deferredCoordinator.failTask(
+						options.deferredTaskId,
+						errMsg,
+						finalStatus === "aborted",
+					);
+					deps.emitToParent({ type: "deferred_task_event", task: failTask });
+				}
+
+				return {
+					ok: false,
+					runId: runRow.id,
+					role,
+					status: finalStatus,
+					error: errMsg,
+					summary: "",
+				};
+			} finally {
+				clearTimeout(timeoutTimer);
+				if (options.signal) {
+					options.signal.removeEventListener("abort", onAbortSignal);
+				}
+				unsubProgress();
+				activeSubagents.delete(runRow.id);
+				childSession.dispose();
+				await deps.agentFactory.releaseRunResources(ws.id, runRow.id).catch(() => {});
 			}
-			unsubProgress();
-			activeSubagents.delete(runRow.id);
-			childSession.dispose();
-		}
-	})) as RunChildSessionResult;
+		},
+	);
 }
 
 export interface LaunchNodeBranchParams {

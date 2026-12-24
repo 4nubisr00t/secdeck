@@ -8,9 +8,7 @@ import {
 	type SessionManager,
 	SettingsManager,
 	type ToolDefinition,
-	createAgentSession,
 } from "@mariozechner/pi-coding-agent";
-import { installAssistantStreamGuard } from "../hanako/lib/pi-sdk/stream-guard.js";
 import type { ApprovalGateway } from "./approval-gateway.js";
 import type { BrowserManager } from "./browser-manager.js";
 import { PI_AGENT_DIR } from "./config.js";
@@ -28,6 +26,8 @@ import {
 	resolveModelForTier,
 } from "./role-profiles.js";
 import { createCompactionGuardExtensionFactory } from "./compaction-guard.js";
+import type { AgentEngineAdapter, EngineSessionHandle } from "./runtime/agent-engine-adapter.js";
+import { PiEngineAdapter } from "./runtime/pi-engine-adapter.js";
 import { type RuntimeGuardsOptions, createRuntimeGuardsExtensionFactory } from "./runtime-guards.js";
 import type { SkillRegistry } from "./skill-registry.js";
 import { createTargetSourceTools } from "./source-tools.js";
@@ -49,6 +49,8 @@ export interface AgentFactoryDeps {
 	browserManager: BrowserManager;
 	mcpManager: McpManager;
 	broadcastWorkspaceEvent: (workspaceId: string, event: unknown) => void;
+	/** Optional pluggable AgentEngineAdapter (defaults to PiEngineAdapter). */
+	engineAdapter?: AgentEngineAdapter;
 }
 
 export interface CreateUnifiedSessionOptions {
@@ -58,6 +60,8 @@ export interface CreateUnifiedSessionOptions {
 	subagentRunId: string | null;
 	sessionManager: SessionManager;
 	emit: (event: unknown) => void;
+	/** Optional isolated working directory (e.g. per-run scratch dir for concurrent subagents). */
+	workingDir?: string;
 	/** Static role profile ID (or dynamic getter for main sessions that can switch roles). */
 	roleProfileId?: string | null;
 	getRoleProfileId?: () => string;
@@ -77,8 +81,10 @@ export interface CreateUnifiedSessionOptions {
 
 export interface CreatedUnifiedSession {
 	session: AgentSession;
+	engineHandle: EngineSessionHandle;
 	profile: EffectiveRoleProfile;
 	readOnly: boolean;
+	workingDir: string;
 }
 
 const ALL_MAIN_TOOL_GROUPS: ToolGroup[] = [
@@ -95,7 +101,19 @@ const ALL_MAIN_TOOL_GROUPS: ToolGroup[] = [
 const READ_ONLY_SAFE_MEMORY_TOOLS = new Set(["memory_list", "memory_search"]);
 
 export class AgentSessionFactory {
-	constructor(private readonly deps: AgentFactoryDeps) {}
+	private readonly engineAdapter: AgentEngineAdapter;
+
+	constructor(private readonly deps: AgentFactoryDeps) {
+		this.engineAdapter = deps.engineAdapter ?? new PiEngineAdapter();
+	}
+
+	getEngineAdapter(): AgentEngineAdapter {
+		return this.engineAdapter;
+	}
+
+	async releaseRunResources(workspaceId: string, runId: string): Promise<void> {
+		await this.deps.browserManager.closeOwner(workspaceId, runId);
+	}
 
 	async createSession(opts: CreateUnifiedSessionOptions): Promise<CreatedUnifiedSession> {
 		const ws = opts.workspace;
@@ -222,7 +240,8 @@ export class AgentSessionFactory {
 			customTools.push(...createTargetSourceTools(ws.id));
 		}
 		if (toolGroups.has("browser") && !isReadOnly) {
-			customTools.push(...this.deps.browserManager.createBrowserTools(ws.id));
+			const browserOwnerKey = opts.mode === "main" ? "main" : opts.subagentRunId || opts.sessionId;
+			customTools.push(...this.deps.browserManager.createBrowserTools(ws.id, browserOwnerKey));
 		}
 		if (toolGroups.has("ops")) {
 			customTools.push(
@@ -260,8 +279,9 @@ export class AgentSessionFactory {
 					? ["read", "grep", "find", "ls"]
 					: ["read", "bash", "edit", "write", "grep", "find", "ls"];
 
-		const { session } = await createAgentSession({
-			cwd: ws.root_dir,
+		const effectiveCwd = opts.workingDir || ws.root_dir;
+		const engineHandle = await this.engineAdapter.createSession({
+			cwd: effectiveCwd,
 			agentDir: PI_AGENT_DIR,
 			authStorage: this.deps.authStorage,
 			modelRegistry: this.deps.modelRegistry,
@@ -270,19 +290,19 @@ export class AgentSessionFactory {
 				opts.thinkingLevel ||
 				(ws.default_thinking as ThinkingLevel | null) ||
 				"medium",
-			...(builtinToolsAllowlist ? { tools: builtinToolsAllowlist } : {}),
+			builtinToolsAllowlist,
 			resourceLoader: loader,
 			sessionManager: opts.sessionManager,
 			settingsManager,
 			customTools: finalCustomTools,
 		});
 
-		installAssistantStreamGuard(session);
-
 		return {
-			session,
+			session: engineHandle.raw,
+			engineHandle,
 			profile,
 			readOnly: isReadOnly,
+			workingDir: effectiveCwd,
 		};
 	}
 }

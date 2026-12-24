@@ -36,7 +36,7 @@ import {
 	type ProviderGroup,
 	sanitizeApiKey,
 } from "./provider-catalog.js";
-import type { ModelSummary } from "./session-runtime.js";
+import type { ModelSummary } from "./types-runtime.js";
 
 export type { ProviderAuthType, ProviderGroup, ProbeProviderResult };
 export type { ProbeDiagnosisCode } from "./provider-catalog.js";

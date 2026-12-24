@@ -89,6 +89,21 @@ export function getWorkspaceStateDir(ws: Pick<WorkspaceRow, "root_dir">): string
 	return path.join(getWorkspaceMetaDir(ws), "state");
 }
 
+/**
+ * Returns an isolated scratch directory inside the workspace metadata root for a
+ * single concurrent subagent or workflow step run so parallel agents never clobber
+ * each other's temporary scripts or output artifacts.
+ */
+export function getWorkspaceRunScratchDir(ws: Pick<WorkspaceRow, "root_dir">, runId: string): string {
+	const safeRunId =
+		String(runId || "run")
+			.replace(/[^a-zA-Z0-9._-]+/g, "_")
+			.slice(0, 80) || "run";
+	const dir = path.join(getWorkspaceMetaDir(ws), "runs", safeRunId);
+	fs.mkdirSync(dir, { recursive: true });
+	return dir;
+}
+
 export function initializeWorkspaceDirs(
 	rootDir: string,
 	name: string,

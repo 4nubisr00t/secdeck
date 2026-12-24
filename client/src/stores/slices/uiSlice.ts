@@ -1,0 +1,137 @@
+import { api } from "../../api";
+import type { UiSlice, WorkbenchSliceCreator } from "./types";
+
+let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
+	sidebarOpen: true,
+	sidebarWidth: 240,
+	jianOpen: false,
+	jianWidth: 292,
+	previewOpen: false,
+	previewWidth: 500,
+	previewTab: "browser",
+	workspaceMode: "chat",
+	pendingComposerDraft: null,
+	rightWorkspaceTab: "files",
+	memoryDrawerOpen: false,
+	activePanel: null,
+	settingsOpen: false,
+	settingsTab: "workspace",
+	guideOpen: false,
+	newSessionModalOpen: false,
+	folderPickerOpen: false,
+	browserCardCollapsed: false,
+	toast: null,
+	theme: "dark",
+	pinnedModels: [],
+	commandPaletteOpen: false,
+
+	toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
+	toggleJian: () =>
+		set((s) => {
+			const nextOpen = !s.jianOpen;
+			return {
+				jianOpen: nextOpen,
+				previewOpen: nextOpen ? false : s.previewOpen,
+				...(nextOpen ? { activePanel: null } : {}),
+			};
+		}),
+	togglePreview: () =>
+		set((s) => {
+			const nextOpen = !s.previewOpen;
+			return {
+				previewOpen: nextOpen,
+				activePanel: nextOpen ? null : s.activePanel,
+				jianOpen: nextOpen ? false : s.jianOpen,
+			};
+		}),
+	openPreview: (tab) =>
+		set((s) => ({
+			previewOpen: true,
+			previewTab: tab,
+			activePanel: null,
+			jianOpen: false,
+			browserCardCollapsed: tab === "browser" ? false : s.browserCardCollapsed,
+		})),
+	closePreview: () => set({ previewOpen: false }),
+	setSidebarWidth: (w) => set({ sidebarWidth: w }),
+	setJianWidth: (w) => set({ jianWidth: w }),
+	setPreviewWidth: (w) => set({ previewWidth: w }),
+	setWorkspaceMode: (mode) =>
+		set({
+			workspaceMode: mode,
+			opsOpen: mode !== "chat",
+			opsFullscreen: mode === "canvas",
+		}),
+	setTheme: (theme) => {
+		set({ theme });
+		if (typeof document !== "undefined") {
+			document.documentElement.dataset.theme = theme;
+		}
+		api.savePreferences({ theme }).catch(() => {});
+	},
+	togglePinnedModel: (modelKey) => {
+		const key = String(modelKey || "").trim();
+		if (!key) return;
+		set((s) => ({
+			pinnedModels: s.pinnedModels.includes(key)
+				? s.pinnedModels.filter((k) => k !== key)
+				: [...s.pinnedModels, key],
+		}));
+		api.savePreferences({ pinnedModels: get().pinnedModels }).catch(() => {});
+	},
+	setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
+	toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen })),
+	queueComposerDraft: (text) => set({ pendingComposerDraft: text }),
+	consumeComposerDraft: () => {
+		const txt = get().pendingComposerDraft;
+		if (txt !== null) set({ pendingComposerDraft: null });
+		return txt;
+	},
+	setRightWorkspaceTab: (tab) => set({ rightWorkspaceTab: tab }),
+	setMemoryDrawerOpen: (open) => set({ memoryDrawerOpen: open }),
+	togglePanel: (panel) => set((s) => ({ activePanel: s.activePanel === panel ? null : panel, guideOpen: false })),
+	closePanel: () => set({ activePanel: null }),
+	openSettings: (tab) =>
+		set((s) => ({ activePanel: null, guideOpen: false, settingsOpen: true, settingsTab: tab ?? s.settingsTab })),
+	closeSettings: () => set({ settingsOpen: false }),
+	setSettingsTab: (tab) => set({ settingsTab: tab }),
+	openGuide: () => set({ activePanel: null, settingsOpen: false, newSessionModalOpen: false, guideOpen: true }),
+	closeGuide: () => set({ guideOpen: false }),
+	toggleGuide: () =>
+		set((s) => ({ activePanel: null, settingsOpen: false, newSessionModalOpen: false, guideOpen: !s.guideOpen })),
+	openNewSessionModal: () =>
+		set({ activePanel: null, settingsOpen: false, guideOpen: false, newSessionModalOpen: true }),
+	closeNewSessionModal: () => set({ newSessionModalOpen: false }),
+	openFolderPicker: () =>
+		set({
+			activePanel: null,
+			settingsOpen: false,
+			guideOpen: false,
+			newSessionModalOpen: false,
+			folderPickerOpen: true,
+		}),
+	closeFolderPicker: () => set({ folderPickerOpen: false }),
+	resetLayout: () =>
+		set({
+			sidebarOpen: true,
+			sidebarWidth: 240,
+			jianOpen: false,
+			jianWidth: 292,
+			previewOpen: false,
+			previewWidth: 500,
+			opsOpen: false,
+			opsFullscreen: false,
+			workspaceMode: "chat",
+			opsWidth: 600,
+		}),
+	setBrowserCardCollapsed: (collapsed) => set({ browserCardCollapsed: collapsed }),
+	showToast: (msg) => {
+		if (toastTimer) clearTimeout(toastTimer);
+		set({ toast: msg });
+		toastTimer = setTimeout(() => {
+			set((s) => (s.toast === msg ? { toast: null } : s));
+		}, 3200);
+	},
+});

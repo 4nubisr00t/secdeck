@@ -20,35 +20,15 @@ import {
 } from "./db.js";
 import type { DeferredResultCoordinator } from "./deferred-coordinator.js";
 import { isRoleProfileId } from "./role-profiles.js";
-import { getWorkspaceSubagentsDir, getWorkspaceWorkflowsDir } from "./workspace-manager.js";
+import { sharedRunScheduler } from "./runtime/run-scheduler.js";
+import type { PersistedWorkflowSpec, WorkflowStepJournal, WorkflowStepSpec } from "./types-runtime.js";
+import {
+	getWorkspaceRunScratchDir,
+	getWorkspaceSubagentsDir,
+	getWorkspaceWorkflowsDir,
+} from "./workspace-manager.js";
 
-export interface WorkflowStepSpec {
-	id: string;
-	role: string;
-	roleProfile?: string;
-	promptTemplate: string;
-	dependsOn?: string[];
-	when?: string;
-	retries?: number;
-	provider?: string;
-	model?: string;
-	readOnly?: boolean;
-	expectJson?: boolean;
-	outputSchema?: Record<string, unknown>;
-}
-
-export interface WorkflowStepJournal {
-	id: string;
-	role: string;
-	dependsOn?: string[];
-	status: "pending" | "running" | "completed" | "skipped" | "failed" | "aborted";
-	output?: string;
-	parsedJson?: unknown;
-	replayed?: boolean;
-	attempts?: number;
-	error?: string;
-	durationMs?: number;
-}
+export type { WorkflowStepJournal, WorkflowStepSpec };
 
 const MAX_STEPS = 12;
 
@@ -153,6 +133,45 @@ export function validateDagSteps(steps: WorkflowStepSpec[]): void {
 	for (const s of steps) visit(s.id);
 }
 
+export function reconstructWorkflowResumeSpec(prior: WorkflowRunRow): {
+	input: string;
+	steps: WorkflowStepSpec[];
+	fromPersistedSpec: boolean;
+} {
+	if (prior.spec_json) {
+		try {
+			const parsed = JSON.parse(prior.spec_json) as Partial<PersistedWorkflowSpec>;
+			if (Array.isArray(parsed.steps) && parsed.steps.length > 0) {
+				return {
+					input: typeof parsed.input === "string" ? parsed.input : "",
+					steps: parsed.steps,
+					fromPersistedSpec: true,
+				};
+			}
+		} catch {
+			/* fall through to legacy steps_json reconstruction */
+		}
+	}
+
+	let parsedSteps: WorkflowStepJournal[] = [];
+	try {
+		parsedSteps = JSON.parse(prior.steps_json) as WorkflowStepJournal[];
+	} catch {
+		throw new Error(`Corrupted steps_json in workflow run ${prior.id}`);
+	}
+	if (!Array.isArray(parsedSteps) || parsedSteps.length === 0) {
+		throw new Error(`No steps found in workflow run ${prior.id}`);
+	}
+
+	const specs: WorkflowStepSpec[] = parsedSteps.map((s, idx) => ({
+		id: s.id,
+		role: s.role,
+		dependsOn: s.dependsOn ?? (idx > 0 ? [parsedSteps[idx - 1].id] : []),
+		promptTemplate: `Resume step "${s.id}" (role: ${s.role}). Previous context:\n{{prev}}`,
+	}));
+	return { input: "", steps: specs, fromPersistedSpec: false };
+}
+
 export class WorkflowEngine {
 	private activeAborts = new Map<string, () => Promise<void>>();
 
@@ -201,29 +220,14 @@ export class WorkflowEngine {
 		const prior = getWorkflowRunById(opts.runId);
 		if (!prior) throw new Error(`Workflow run not found: ${opts.runId}`);
 
-		let parsedSteps: WorkflowStepJournal[] = [];
-		try {
-			parsedSteps = JSON.parse(prior.steps_json) as WorkflowStepJournal[];
-		} catch {
-			throw new Error(`Corrupted steps_json in workflow run ${opts.runId}`);
-		}
-		if (!Array.isArray(parsedSteps) || parsedSteps.length === 0) {
-			throw new Error(`No steps found in workflow run ${opts.runId}`);
-		}
-
-		// Reconstruct specs from prior journal; callers needing modified templates should call runWorkflow with resumeFromRunId
-		const specs: WorkflowStepSpec[] = parsedSteps.map((s, idx) => ({
-			id: s.id,
-			role: s.role,
-			dependsOn: s.dependsOn ?? (idx > 0 ? [parsedSteps[idx - 1].id] : []),
-			promptTemplate: `Resume step "${s.id}" (role: ${s.role}). Previous context:\n{{prev}}`,
-		}));
+		const reconstructed = reconstructWorkflowResumeSpec(prior);
 
 		return this.runWorkflow({
 			workspaceId: prior.workspace_id,
 			sessionId: prior.session_id,
 			name: `${prior.name} (Resume)`,
-			steps: specs,
+			input: reconstructed.input,
+			steps: reconstructed.steps,
 			resumeFromRunId: prior.id,
 			agentFactory: opts.agentFactory,
 			emit: opts.emit,
@@ -259,11 +263,17 @@ export class WorkflowEngine {
 			status: "pending",
 		}));
 
+		const persistedSpec: PersistedWorkflowSpec = {
+			input: opts.input ?? "",
+			steps: opts.steps,
+		};
+
 		const runRow = insertWorkflowRun({
 			workspace_id: ws.id,
 			session_id: opts.sessionId,
 			name: opts.name,
 			steps_json: JSON.stringify(journal),
+			spec_json: JSON.stringify(persistedSpec),
 		});
 
 		const deferredTask =
@@ -416,40 +426,55 @@ export class WorkflowEngine {
 						: null;
 
 					try {
+						const stepRunKey = `${runRow.id}:${step.id}`;
+						const stepScratchDir = getWorkspaceRunScratchDir(ws, `${runRow.id}_${step.id}`);
 						outText = String(
-							await limiter.run(async (): Promise<string> => {
-								const sm = SessionManager.create(ws.root_dir, subagentsDir);
-								const { session: child } = await opts.agentFactory.createSession({
-									mode: "workflow",
-									workspace: ws,
-									sessionId: opts.sessionId || runRow.id,
-									subagentRunId: `${runRow.id}:${step.id}`,
-									sessionManager: sm,
-									emit: opts.emit ?? (() => {}),
-									roleProfileId,
-									provider: step.provider,
-									modelId: step.model,
-									readOnly: step.readOnly,
-									...(structuredHelper
-										? { extraTools: [structuredHelper.tool as unknown as ToolDefinition] }
-										: {}),
-								});
+							await limiter.run(async (): Promise<string> =>
+								sharedRunScheduler.run(
+									{
+										runId: stepRunKey,
+										workspaceId: ws.id,
+										provider: step.provider || ws.default_provider || "default",
+										priority: 5,
+									},
+									async (): Promise<string> => {
+										const sm = SessionManager.create(ws.root_dir, subagentsDir);
+										const { session: child } = await opts.agentFactory.createSession({
+											mode: "workflow",
+											workspace: ws,
+											sessionId: opts.sessionId || runRow.id,
+											subagentRunId: stepRunKey,
+											sessionManager: sm,
+											workingDir: stepScratchDir,
+											emit: opts.emit ?? (() => {}),
+											roleProfileId,
+											provider: step.provider,
+											modelId: step.model,
+											readOnly: step.readOnly,
+											...(structuredHelper
+												? { extraTools: [structuredHelper.tool as unknown as ToolDefinition] }
+												: {}),
+										});
 
-								const abortChild = () => child.abort();
-								activeChildren.add(abortChild);
-								try {
-									const structuredHint = structuredHelper
-										? "\n\nIMPORTANT: Call the `structured_output` tool once with the final JSON result before finishing."
-										: "";
-									await child.prompt(`Role: ${step.role}\n\n${prompt}${structuredHint}`);
-									return extractAssistantText(
-										child.messages as Array<{ role?: string; content?: unknown }>,
-									);
-								} finally {
-									activeChildren.delete(abortChild);
-									child.dispose();
-								}
-							}),
+										const abortChild = () => child.abort();
+										activeChildren.add(abortChild);
+										try {
+											const structuredHint = structuredHelper
+												? "\n\nIMPORTANT: Call the `structured_output` tool once with the final JSON result before finishing."
+												: "";
+											const scratchHint = `[Isolated Step Scratch Directory: ${stepScratchDir} | Workspace Root: ${ws.root_dir}]\n\n`;
+											await child.prompt(`${scratchHint}Role: ${step.role}\n\n${prompt}${structuredHint}`);
+											return extractAssistantText(
+												child.messages as Array<{ role?: string; content?: unknown }>,
+											);
+										} finally {
+											activeChildren.delete(abortChild);
+											child.dispose();
+											await opts.agentFactory.releaseRunResources(ws.id, stepRunKey).catch(() => {});
+										}
+									},
+								),
+							),
 						);
 						structuredResult = structuredHelper?.getResult();
 						if (structuredResult !== undefined && !outText.trim()) {

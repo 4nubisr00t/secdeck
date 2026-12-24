@@ -27,7 +27,7 @@ import type {
 	CoverageFrontierRow,
 	FrontierState,
 } from "./types-canvas.js";
-import type { WorkflowStepSpec } from "./workflow-engine.js";
+import type { WorkflowStepSpec } from "./types-runtime.js";
 import { getWorkspaceScopePath, getWorkspaceStateDir } from "./workspace-manager.js";
 
 export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report" | "group" | "analysis";

@@ -47,46 +47,23 @@ import { abortAllActiveSubagents, createSubagentTools } from "./subagent-runner.
 import { disposeAllWorkspaceTerminals } from "./terminal-manager.js";
 import { extractLatestTodosFromMessages } from "./todo-tool.js";
 import { ToolpackManager } from "./toolpack-manager.js";
+import { type OpsGraphDeltaPatch, WorkspaceEventBus } from "./runtime/event-bus.js";
+import { sharedRunScheduler } from "./runtime/run-scheduler.js";
+import type {
+	ContextUsageEstimate,
+	ModelSummary,
+	SkillSummary,
+	WorkspaceSessionSearchResult,
+} from "./types-runtime.js";
 import { WorkflowEngine } from "./workflow-engine.js";
 import { getWorkspaceSessionsDir } from "./workspace-manager.js";
 
-export interface ModelSummary {
-	provider: string;
-	id: string;
-	name: string;
-	reasoning: boolean;
-	input: string[];
-	contextWindow: number;
-	hasAuth: boolean;
-}
-
-export interface SkillSummary {
-	name: string;
-	description: string;
-	source: string;
-	filePath: string;
-}
-
-export interface ContextUsageEstimate {
-	/** Backward-compatible Pi fields. */
-	tokens: number | null;
-	contextWindow: number;
-	percent: number | null;
-	/** Harness-friendly estimate fields. */
-	estimatedTokens: number;
-	ratio: number;
-}
-
-export interface WorkspaceSessionSearchResult {
-	id: string;
-	sessionId: string;
-	workspaceId: string;
-	title: string;
-	archived: boolean;
-	updatedAt: number;
-	matchedIn: "title" | "content" | "title+content";
-	snippet: string;
-}
+export type {
+	ContextUsageEstimate,
+	ModelSummary,
+	SkillSummary,
+	WorkspaceSessionSearchResult,
+};
 
 interface ActiveSessionEntry {
 	sessionId: string;
@@ -111,6 +88,8 @@ export class SessionRuntimeManager {
 	readonly opsGraph = new OpsGraphManager();
 	readonly toolpackManager = new ToolpackManager();
 	readonly executionBackend = new ExecutionBackendManager();
+	readonly eventBus = new WorkspaceEventBus();
+	readonly runScheduler = sharedRunScheduler;
 	readonly agentFactory: AgentSessionFactory;
 
 	private active = new Map<string, ActiveSessionEntry>();
@@ -256,11 +235,26 @@ export class SessionRuntimeManager {
 	}
 
 	broadcastWorkspaceEvent(workspaceId: string, event: unknown): void {
+		const envelope = this.eventBus.publish(workspaceId, event);
 		for (const entry of this.active.values()) {
 			if (entry.workspaceId !== workspaceId) continue;
 			for (const cb of entry.subscribers) {
 				try {
-					cb(event);
+					cb(envelope.event);
+				} catch {
+					/* ignore listener error */
+				}
+			}
+		}
+	}
+
+	broadcastWorkspaceDelta(workspaceId: string, patch: OpsGraphDeltaPatch): void {
+		const envelope = this.eventBus.publishOpsDelta(workspaceId, patch);
+		for (const entry of this.active.values()) {
+			if (entry.workspaceId !== workspaceId) continue;
+			for (const cb of entry.subscribers) {
+				try {
+					cb(envelope.event);
 				} catch {
 					/* ignore listener error */
 				}
@@ -392,6 +386,7 @@ export class SessionRuntimeManager {
 			subagents: listSubagentRunsBySession(sessionId),
 			deferredTasks: listDeferredTasksBySession(sessionId),
 			bufferedEvents: entry.agentSession.isStreaming ? this.streamStore.getBufferedEvents(sessionId) : [],
+			workspaceEventSeq: this.eventBus.getLatestSeq(entry.workspaceId),
 		});
 		return () => {
 			entry.subscribers.delete(listener);
@@ -757,6 +752,8 @@ export class SessionRuntimeManager {
 			this.disposeSession(sessionId);
 		}
 		this.loading.clear();
+		this.eventBus.clearAll();
+		this.runScheduler.shutdown();
 		disposeAllWorkspaceTerminals();
 		await Promise.allSettled([
 			this.browserManager.closeAll(),

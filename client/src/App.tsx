@@ -123,8 +123,10 @@ export function App() {
 			if (disposed) return;
 			const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
 			const tokenQuery = token ? `&token=${encodeURIComponent(token)}` : "";
+			const lastSeq = reconnectAttempt > 0 ? useWorkbenchStore.getState().workspaceEventSeq : 0;
+			const seqQuery = lastSeq > 0 ? `&sinceSeq=${lastSeq}` : "";
 			const socket = new WebSocket(
-				`${proto}//${window.location.host}/ws?sessionId=${encodeURIComponent(activeSessionId)}${tokenQuery}`,
+				`${proto}//${window.location.host}/ws?sessionId=${encodeURIComponent(activeSessionId)}${tokenQuery}${seqQuery}`,
 			);
 			currentSocket = socket;
 			wsRef.current = socket;
