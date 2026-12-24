@@ -364,6 +364,8 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		const body = (await c.req.json().catch(() => ({}))) as {
 			role?: string;
 			task?: string;
+			mode?: string;
+			packs?: string[];
 			spawnMode?: string;
 			roleProfile?: string;
 			provider?: string;
@@ -392,6 +394,8 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		const result = await launchNodeBranchSubagent(deps, {
 			role,
 			task,
+			mode: body.mode,
+			packs: Array.isArray(body.packs) ? body.packs.map(String) : undefined,
 			spawnMode,
 			roleProfile: body.roleProfile,
 			provider: body.provider,

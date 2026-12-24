@@ -1722,34 +1722,35 @@ export class ToolpackManager {
 		return tools;
 	}
 
-	getEnabledPromptAddon(workspaceId: string): string {
+	getEnabledPromptAddon(workspaceId: string, focusPacks?: string[]): string {
 		const defs = resolveToolpackDefinitions();
 		const stateMap = this.getMergedState(workspaceId, defs);
+		const focusSet = focusPacks && focusPacks.length > 0 ? new Set(focusPacks) : null;
+		const isPackActive = (packId: string) =>
+			focusSet ? focusSet.has(packId) : Boolean(stateMap.get(packId)?.enabled);
 		const mcpServers = listMcpServersByWorkspace(workspaceId);
 		const activeNotes: string[] = [];
-		if (stateMap.get("codec-pack")?.enabled) {
-			activeNotes.push("- [codec-pack] 已启用：处理 Base64/Hex/URL/JWT/Gzip/Hash/正则提取时优先使用 codec_* 本地工具。");
+		if (isPackActive("codec-pack")) {
+			activeNotes.push("- [codec-pack] 已启用：需要编解码/Hash/JWT/正则提取时可通过 tool_search 查找 codec_* 或直接使用 bash/Python。");
 		}
 		const wmpf = stateMap.get("wmpf-pack");
-		if (wmpf?.enabled) {
+		if (isPackActive("wmpf-pack")) {
 			activeNotes.push(
-				`- [wmpf-pack] 已启用：端点 ${String(wmpf.config.endpoint || "http://127.0.0.1:18767/mcp")}；若工作区已绑定 WMPF MCP，可直接调用其 mcp_* 工具开展小程序解包/逆向分析。`,
+				`- [wmpf-pack] 已启用：端点 ${String(wmpf?.config.endpoint || "http://127.0.0.1:18767/mcp")}；若工作区已绑定 WMPF MCP，可直接调用其 mcp_* 工具开展小程序解包/逆向分析。`,
 			);
 		}
-		const mobile = stateMap.get("mobile-re-pack");
-		if (mobile?.enabled) {
-			activeNotes.push("- [mobile-re-pack] 已启用：开展移动或二进制分析前可调用 mobile_env_check 核对 adb/jadx/apktool/IDA 环境。");
+		if (isPackActive("mobile-re-pack")) {
+			activeNotes.push("- [mobile-re-pack] 已启用：开展移动或二进制分析前可通过 tool_search 调用 mobile_env_check 核对 adb/jadx/apktool/IDA 环境。");
 		}
 		const http = stateMap.get("http-pack");
-		if (http?.enabled) {
+		if (isPackActive("http-pack")) {
 			activeNotes.push(
-				`- [http-pack] 已启用：可通过 http_inspect 发送受 scope.json 保护的 HTTP 请求（代理配置：${Boolean(http.config.useProxy) ? String(http.config.proxyUrl || "已启用") : "直连"}）。`,
+				`- [http-pack] 已启用：可通过 http_inspect 发送受 scope.json 保护的 HTTP 请求（代理配置：${Boolean(http?.config.useProxy) ? String(http?.config.proxyUrl || "已启用") : "直连"}）。`,
 			);
 		}
 
 		for (const def of defs) {
-			const st = stateMap.get(def.id);
-			if (!st?.enabled) continue;
+			if (!isPackActive(def.id)) continue;
 			const isExternal = def.source === "external";
 			const hasExtensionMeta = Boolean(
 				def.promptAddon ||

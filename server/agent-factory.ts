@@ -16,18 +16,18 @@ import { type WorkspaceRow, getWorkspaceById } from "./db.js";
 import type { ExecutionBackendManager } from "./execution-backend.js";
 import type { KbManager } from "./kb-manager.js";
 import type { McpManager } from "./mcp-manager.js";
-import { createMemoryExtensionFactory, createMemoryTools } from "./memory-store.js";
+import { createMemoryTools } from "./memory-store.js";
 import type { OpsGraphManager } from "./ops-graph.js";
 import {
 	type EffectiveRoleProfile,
 	type ToolGroup,
-	createRoleProfileExtensionFactory,
-	getEffectiveRoleProfile,
+	resolveArchetypeAndPacks,
 	resolveModelForTier,
 } from "./role-profiles.js";
 import { createCompactionGuardExtensionFactory } from "./compaction-guard.js";
 import type { AgentEngineAdapter, EngineSessionHandle } from "./runtime/agent-engine-adapter.js";
 import { PiEngineAdapter } from "./runtime/pi-engine-adapter.js";
+import { createTurnContextExtensionFactory } from "./runtime/turn-context.js";
 import { type RuntimeGuardsOptions, createRuntimeGuardsExtensionFactory } from "./runtime-guards.js";
 import type { SkillRegistry } from "./skill-registry.js";
 import { createTargetSourceTools } from "./source-tools.js";
@@ -62,7 +62,9 @@ export interface CreateUnifiedSessionOptions {
 	emit: (event: unknown) => void;
 	/** Optional isolated working directory (e.g. per-run scratch dir for concurrent subagents). */
 	workingDir?: string;
-	/** Static role profile ID (or dynamic getter for main sessions that can switch roles). */
+	/** Optional focused Toolpack IDs to scope subagent context & SOP (Context Hygiene). */
+	focusPacks?: string[];
+	/** Static execution archetype ID (or dynamic getter for main sessions). */
 	roleProfileId?: string | null;
 	getRoleProfileId?: () => string;
 	/** Explicit provider/model overrides (highest precedence). */
@@ -100,6 +102,42 @@ const ALL_MAIN_TOOL_GROUPS: ToolGroup[] = [
 
 const READ_ONLY_SAFE_MEMORY_TOOLS = new Set(["memory_list", "memory_search"]);
 
+export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
+	"bash",
+	"structured_output",
+	"canvas_upsert_node",
+	"canvas_group_nodes",
+	"canvas_record_capability",
+	"canvas_update_frontier",
+	"spawn_subagent",
+	"list_subagents",
+	"steer_subagent",
+	"abort_subagent",
+	"skill_search",
+	"skill_read",
+	"kb_search",
+	"kb_read",
+]);
+
+export function partitionWorkspaceCustomTools(
+	allCustomTools: ToolDefinition[],
+	opts: { hasTargetSource: boolean },
+): { directCoreTools: ToolDefinition[]; deferredDomainTools: ToolDefinition[] } {
+	const directCoreTools: ToolDefinition[] = [];
+	const deferredDomainTools: ToolDefinition[] = [];
+	for (const tool of allCustomTools) {
+		const isConditionalDirect =
+			tool.name === "http_inspect" ||
+			(opts.hasTargetSource && (tool.name === "source_grep" || tool.name === "source_read"));
+		if (CORE_DIRECT_TOOL_NAMES.has(tool.name) || isConditionalDirect) {
+			directCoreTools.push(tool);
+		} else {
+			deferredDomainTools.push(tool);
+		}
+	}
+	return { directCoreTools, deferredDomainTools };
+}
+
 export class AgentSessionFactory {
 	private readonly engineAdapter: AgentEngineAdapter;
 
@@ -120,7 +158,9 @@ export class AgentSessionFactory {
 		const resolvedRoleId = opts.getRoleProfileId
 			? opts.getRoleProfileId()
 			: opts.roleProfileId || "general";
-		const profile = getEffectiveRoleProfile(resolvedRoleId);
+		const resolved = resolveArchetypeAndPacks(resolvedRoleId, opts.focusPacks);
+		const profile = resolved.profile;
+		const effectiveFocusPacks = resolved.focusPacks.length > 0 ? resolved.focusPacks : undefined;
 
 		const isReadOnly =
 			opts.mode === "main"
@@ -129,7 +169,7 @@ export class AgentSessionFactory {
 					? opts.readOnly
 					: Boolean(profile.readOnlySubagentDefault);
 
-		// 1. Model resolution: explicit override > role tier routing > workspace default
+		// 1. Model resolution: explicit override > archetype tier routing (incl. critic) > workspace default
 		const hasExplicitModel = Boolean(opts.provider || opts.modelId);
 		const tierModel = !hasExplicitModel
 			? resolveModelForTier(this.deps.modelRegistry, profile.defaultTier)
@@ -173,7 +213,7 @@ export class AgentSessionFactory {
 			toolGroups.delete("browser");
 		}
 
-		// 3. Skills & unified extension stack
+		// 3. Skills & Prompt-Cache-Safe extension stack
 		const settingsManager = SettingsManager.create(ws.root_dir, PI_AGENT_DIR);
 		const enabledSkills = this.deps.skillRegistry.getSkillsForRole(ws.id, profile.id).result;
 
@@ -187,14 +227,15 @@ export class AgentSessionFactory {
 			createCompactionGuardExtensionFactory({
 				enableProactiveCompact: opts.mode === "main",
 			}),
-			createMemoryExtensionFactory(ws.id),
-			...(toolGroups.has("ops") || opts.mode === "main"
-				? [this.deps.opsGraph.createExtensionFactory(ws.id, this.deps.skillRegistry)]
-				: []),
-			createRoleProfileExtensionFactory({
+			// Unified static-prefix + ephemeral-tail blackboard context (preserves LLM KV Prompt Cache)
+			createTurnContextExtensionFactory({
 				workspaceId: ws.id,
 				getRoleProfileId: opts.getRoleProfileId ?? (() => profile.id),
+				focusPacks: effectiveFocusPacks,
+				includeBlackboard: toolGroups.has("ops") || opts.mode === "main",
+				opsGraph: this.deps.opsGraph,
 				toolpackManager: this.deps.toolpackManager,
+				skillRegistry: this.deps.skillRegistry,
 			}),
 			this.deps.executionBackend.createExtensionFactory(ws.id, getWorkspaceById),
 			this.deps.approvalGateway.createExtensionFactory({
@@ -263,8 +304,12 @@ export class AgentSessionFactory {
 				.getWorkspaceMcpTools(ws.id, ws.root_dir)
 				.catch(() => [] as ToolDefinition[]);
 		}
+		const { directCoreTools, deferredDomainTools } = partitionWorkspaceCustomTools(customTools, {
+			hasTargetSource: Boolean(ws.target_source_dir?.trim()),
+		});
 		const partitioned = buildDynamicToolSearch({
-			coreTools: customTools,
+			coreTools: directCoreTools,
+			deferredTools: deferredDomainTools,
 			mcpTools,
 		});
 		const finalCustomTools: ToolDefinition[] = [

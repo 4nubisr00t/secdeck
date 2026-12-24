@@ -792,7 +792,7 @@ export interface ToolpackView {
 	mcpSuggestions?: ToolpackMcpSuggestion[];
 }
 
-export type ModelTier = "inherit" | "reasoning" | "fast";
+export type ModelTier = "inherit" | "reasoning" | "fast" | "critic";
 export type RoleSkillMode = "curated" | "custom" | "workspace" | "none";
 
 export interface RoleProfileDef {
@@ -812,4 +812,5 @@ export interface RoleProfileDef {
 export interface ModelTierRouting {
 	reasoningModel: string;
 	fastModel: string;
+	criticModel?: string;
 }

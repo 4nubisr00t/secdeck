@@ -1,15 +1,18 @@
 import { type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
 
-const DEFAULT_DIRECT_MCP_LIMIT = 8;
+const DEFAULT_DIRECT_MCP_LIMIT = 4;
+export const MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS = 16;
 
 export interface ToolSearchPartition {
 	/** Tools exposed directly in the model's active tool list. */
 	directTools: ToolDefinition[];
-	/** Dynamic `tool_search` (and `tool_invoke` when overflow > 0) tools. */
+	/** Dynamic `tool_search` (and `tool_invoke` when deferredCount > 0) tools. */
 	searchTools: ToolDefinition[];
-	/** Number of overflow tools deferred behind `tool_search` + `tool_invoke`. */
+	/** Number of overflow / lazy tools deferred behind `tool_search` + `tool_invoke`. */
 	deferredCount: number;
+	/** Names of all deferred tools (for observability and tests). */
+	deferredNames: string[];
 }
 
 function tokenize(text: string): string[] {
@@ -22,7 +25,10 @@ function tokenize(text: string): string[] {
 
 function summarizeParameters(parameters: unknown): string {
 	if (!parameters || typeof parameters !== "object") return "{}";
-	const schema = parameters as { properties?: Record<string, { type?: string; description?: string }>; required?: string[] };
+	const schema = parameters as {
+		properties?: Record<string, { type?: string; description?: string }>;
+		required?: string[];
+	};
 	if (!schema.properties || typeof schema.properties !== "object") return "{}";
 	const reqSet = new Set(Array.isArray(schema.required) ? schema.required : []);
 	const parts = Object.entries(schema.properties).map(([k, v]) => {
@@ -55,36 +61,48 @@ export function scoreToolMatch(tool: { name: string; description?: string; label
 }
 
 /**
- * Partition MCP tools so small toolsets stay directly callable while large MCP catalogs
- * (> maxDirectMcp tools) are deferred behind `tool_search` + `tool_invoke` to protect
- * the context window and preserve tool-calling accuracy (CyberStrikeAI pattern).
+ * Keeps the active direct tool table lean (<= 15 core custom tools) while exposing
+ * ALL domain, browser, legacy, and MCP tools on demand via `tool_search` + `tool_invoke`.
+ * Protects LLM prompt cache stability, tool-selection accuracy, and context budget.
  */
 export function buildDynamicToolSearch(opts: {
 	coreTools: ToolDefinition[];
+	deferredTools?: ToolDefinition[];
 	mcpTools: ToolDefinition[];
 	maxDirectMcp?: number;
 }): ToolSearchPartition {
-	const limit = opts.maxDirectMcp ?? DEFAULT_DIRECT_MCP_LIMIT;
+	const limit = Math.max(0, opts.maxDirectMcp ?? DEFAULT_DIRECT_MCP_LIMIT);
 	const directMcp = opts.mcpTools.slice(0, limit);
 	const deferredMcp = opts.mcpTools.slice(limit);
+
+	const directNames = new Set<string>([...opts.coreTools, ...directMcp].map((t) => t.name));
+	const allDeferred: ToolDefinition[] = [];
+	const seenDeferred = new Set<string>();
+	for (const tool of [...(opts.deferredTools ?? []), ...deferredMcp]) {
+		if (directNames.has(tool.name) || seenDeferred.has(tool.name)) continue;
+		seenDeferred.add(tool.name);
+		allDeferred.push(tool);
+	}
 
 	const fullCatalog: Array<{ tool: ToolDefinition; deferred: boolean }> = [
 		...opts.coreTools.map((tool) => ({ tool, deferred: false })),
 		...directMcp.map((tool) => ({ tool, deferred: false })),
-		...deferredMcp.map((tool) => ({ tool, deferred: true })),
+		...allDeferred.map((tool) => ({ tool, deferred: true })),
 	];
 
-	const deferredMap = new Map<string, ToolDefinition>(deferredMcp.map((t) => [t.name, t]));
+	const deferredMap = new Map<string, ToolDefinition>(allDeferred.map((t) => [t.name, t]));
 
 	const searchTool = defineTool({
 		name: "tool_search",
 		label: "Search Available Tools",
 		description:
-			deferredMcp.length > 0
-				? `Search across all ${fullCatalog.length} workspace tools (including ${deferredMcp.length} deferred MCP tools) by keyword to inspect schemas. Deferred tools can be executed via tool_invoke.`
+			allDeferred.length > 0
+				? `Search across all ${fullCatalog.length} workspace tools (including ${allDeferred.length} lazy domain/browser/MCP tools) by keyword to inspect schemas. Execute deferred tools via tool_invoke.`
 				: `Search across all ${fullCatalog.length} workspace tools by keyword to locate the right capability and parameter schema.`,
 		parameters: Type.Object({
-			query: Type.String({ description: "Keyword or capability to search (e.g., 'decompile', 'jwt', 'http', 'finding')." }),
+			query: Type.String({
+				description: "Keyword or capability to search (e.g., 'browser', 'ida', 'decompile', 'memory', 'workflow', 'codec').",
+			}),
 			limit: Type.Optional(Type.Number({ description: "Maximum results to return (default 10, max 25)." })),
 		}),
 		async execute(_toolCallId, params) {
@@ -101,7 +119,7 @@ export function buildDynamicToolSearch(opts: {
 			if (ranked.length === 0) {
 				return {
 					content: [{ type: "text", text: `No tools matched "${params.query}".` }],
-					details: { count: 0, deferredCount: deferredMcp.length },
+					details: { count: 0, deferredCount: allDeferred.length },
 				};
 			}
 
@@ -112,19 +130,19 @@ export function buildDynamicToolSearch(opts: {
 			});
 			return {
 				content: [{ type: "text", text: lines.join("\n") }],
-				details: { count: ranked.length, deferredCount: deferredMcp.length },
+				details: { count: ranked.length, deferredCount: allDeferred.length },
 			};
 		},
 	}) as unknown as ToolDefinition;
 
 	const searchTools: ToolDefinition[] = [searchTool];
 
-	if (deferredMcp.length > 0) {
+	if (allDeferred.length > 0) {
 		const invokeTool = defineTool({
 			name: "tool_invoke",
 			label: "Invoke Deferred Tool",
 			description:
-				"Invoke a deferred MCP tool discovered via tool_search by passing its exact tool name and arguments object.",
+				"Invoke any deferred workspace/browser/domain/MCP tool discovered via tool_search by passing its exact tool name and arguments object.",
 			parameters: Type.Object({
 				name: Type.String({ description: "Exact deferred tool name returned by tool_search." }),
 				arguments: Type.Optional(
@@ -156,6 +174,7 @@ export function buildDynamicToolSearch(opts: {
 	return {
 		directTools: [...opts.coreTools, ...directMcp],
 		searchTools,
-		deferredCount: deferredMcp.length,
+		deferredCount: allDeferred.length,
+		deferredNames: allDeferred.map((t) => t.name),
 	};
 }

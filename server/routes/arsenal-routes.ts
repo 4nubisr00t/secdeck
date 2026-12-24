@@ -424,8 +424,10 @@ export function registerArsenalRoutes(app: Hono, ctx: RouteContext): void {
 
 	app.get("/api/role-profiles", (c) => {
 		const workspaceId = c.req.query("workspaceId") || undefined;
+		const profiles = buildEnrichedRoleProfiles(workspaceId);
 		return c.json({
-			profiles: buildEnrichedRoleProfiles(workspaceId),
+			profiles,
+			archetypes: profiles,
 			modelRouting: getModelTierRouting(),
 		});
 	});
@@ -460,6 +462,7 @@ export function registerArsenalRoutes(app: Hono, ctx: RouteContext): void {
 		const body = (await c.req.json().catch(() => ({}))) as {
 			reasoningModel?: string;
 			fastModel?: string;
+			criticModel?: string;
 		};
 		const modelRouting = saveModelTierRouting(body);
 		return c.json({ modelRouting });

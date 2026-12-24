@@ -31,7 +31,7 @@ import {
 	renderBranchProjectionPrompt,
 } from "./graph-projection.js";
 import { OpsGraphManager } from "./ops-graph.js";
-import { getEffectiveRoleProfile } from "./role-profiles.js";
+import { getEffectiveRoleProfile, resolveArchetypeAndPacks } from "./role-profiles.js";
 import { sharedRunScheduler } from "./runtime/run-scheduler.js";
 import type { SubagentSpawnMode } from "./types-canvas.js";
 import { getWorkspaceRunScratchDir, getWorkspaceSubagentsDir } from "./workspace-manager.js";
@@ -322,6 +322,7 @@ interface RunChildSessionOptions {
 	sessionManager: SessionManager;
 	initialPrompt: string;
 	roleProfileId: string;
+	focusPacks?: string[];
 	provider?: string;
 	model?: string;
 	thinkingLevel?: string;
@@ -361,6 +362,7 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 				subagentRunId: runRow.id,
 				sessionManager,
 				workingDir: scratchDir,
+				focusPacks: options.focusPacks,
 				emit: deps.emitToParent,
 				roleProfileId: options.roleProfileId,
 				provider: options.provider,
@@ -545,6 +547,10 @@ export interface LaunchNodeBranchParams {
 	provider?: string;
 	model?: string;
 	thinkingLevel?: string;
+	/** Orthogonal execution mode: explore (read-only/fast) | worker (isolated/reasoning) | verify (independent/critic). */
+	mode?: "explore" | "worker" | "verify" | string;
+	/** Focus Toolpack IDs to scope subagent context & SOP (Context Hygiene). */
+	packs?: string[];
 	roleProfile?: string;
 	readOnly?: boolean;
 	timeoutSeconds?: number;
@@ -595,9 +601,21 @@ export async function launchNodeBranchSubagent(
 		};
 	}
 
-	const profileId = params.roleProfile?.trim() || (spawnMode === "verify" ? "verifier" : "general");
-	const profile = getEffectiveRoleProfile(profileId);
-	const readOnly = spawnMode === "verify" ? (params.readOnly ?? true) : params.readOnly;
+	const rawMode = String(params.mode || "").trim().toLowerCase();
+	const inferredArchetype =
+		rawMode === "explore" || rawMode === "worker" || rawMode === "verify"
+			? rawMode
+			: params.roleProfile?.trim() ||
+				(spawnMode === "verify" ? "verify" : spawnMode === "parallel_explore" ? "explore" : "worker");
+	const resolvedArchetype = resolveArchetypeAndPacks(inferredArchetype, params.packs);
+	const profile = resolvedArchetype.profile;
+	const focusPacks = resolvedArchetype.focusPacks.length > 0 ? resolvedArchetype.focusPacks : undefined;
+	const readOnly =
+		params.readOnly !== undefined
+			? params.readOnly
+			: resolvedArchetype.archetypeId === "explore"
+				? true
+				: Boolean(profile.readOnlySubagentDefault);
 
 	const rawAnchorNodeId = params.anchorNodeId?.trim() || null;
 	let anchorNode: OpsNodeRow | undefined = rawAnchorNodeId ? getOpsNodeById(rawAnchorNodeId) : undefined;
@@ -742,6 +760,7 @@ export async function launchNodeBranchSubagent(
 			sessionManager,
 			initialPrompt,
 			roleProfileId: profile.id,
+			focusPacks,
 			provider: params.provider,
 			model: params.model,
 			thinkingLevel: params.thinkingLevel,
@@ -1155,14 +1174,26 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 		name: "spawn_subagent",
 		label: "Spawn Subagent",
 		description:
-			"Delegate a bounded subtask to an isolated child AgentSession using a unified Role Assistant preset (general, web-audit, whitebox, miniprogram, mobile-re, verifier) with its curated skills, role-specific domain tools, prompt addon, model tier routing, runtime guards, and inherited workspace safety boundaries.",
+			"Delegate a bounded subtask to an isolated child AgentSession using an orthogonal execution mode (explore=read-only/fast, worker=isolated-rw/reasoning, verify=independent-critic) and optional focus `packs` for context hygiene.",
 		parameters: Type.Object({
 			role: Type.String({
-				description: "Short task role label for tracking (e.g., 'recon-parser', 'source-auditor', 'poc-verifier').",
+				description: "Short task label for canvas tracking (e.g., 'source-auditor', 'heap-poc', 'poc-verifier').",
 			}),
 			task: Type.String({
-				description: "Clear, self-contained task prompt for the child assistant.",
+				description: "Clear, self-contained task prompt for the child agent.",
 			}),
+			mode: Type.Optional(
+				Type.String({
+					description:
+						"Orthogonal execution archetype: explore (read-only/fast), worker (isolated scratch+browser/reasoning), or verify (independent/critic model).",
+				}),
+			),
+			packs: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						"Optional Toolpack IDs to focus this subagent's context & SOP (e.g. ['re-binary-pack'], ['pwn-pack'], ['web-pentest-pack']).",
+				}),
+			),
 			provider: Type.Optional(
 				Type.String({ description: "Optional provider override (e.g., 'local-fast', 'deepseek')." }),
 			),
@@ -1175,7 +1206,7 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 			roleProfile: Type.Optional(
 				Type.String({
 					description:
-						"Unified Role Assistant ID (general, web-audit, whitebox, miniprogram, mobile-re, verifier). Applies the assistant's prompt addon, curated active skills, domain tool groups, read-only defaults, and model tier routing.",
+						"Optional execution archetype ID (explore, worker, verify, general; legacy domain IDs auto-map to archetype+packs).",
 				}),
 			),
 			readOnly: Type.Optional(
@@ -1209,6 +1240,8 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 			const res = await launchNodeBranchSubagent(deps, {
 				role: params.role,
 				task: params.task,
+				mode: params.mode,
+				packs: params.packs,
 				provider: params.provider,
 				model: params.model,
 				thinkingLevel: params.thinkingLevel,

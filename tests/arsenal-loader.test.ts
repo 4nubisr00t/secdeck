@@ -285,56 +285,29 @@ test("toolpack manager: discovers external packs, runs probes, merges codec-pack
 	assert.equal(reAfterBind.mcpBindSuggestion.alreadyBound, false);
 });
 
-test("role profiles: binary-re and pwn-exploit presets are registered and resolvable", () => {
-	const ids = roleMod.ROLE_PROFILES.map((p: { id: string }) => p.id);
-	assert.ok(ids.includes("binary-re"));
-	assert.ok(ids.includes("pwn-exploit"));
+test("execution archetypes: 4 orthogonal modes + legacy binary-re/pwn-exploit pack mapping", () => {
+	const ids = roleMod.EXECUTION_ARCHETYPES.map((p: { id: string }) => p.id);
+	assert.deepEqual(ids, ["general", "explore", "worker", "verify"]);
 
-	const binaryRe = roleMod.getEffectiveRoleProfile("binary-re");
-	assert.equal(binaryRe.id, "binary-re");
-	assert.equal(binaryRe.defaultTier, "reasoning");
-	assert.ok(binaryRe.recommendedToolpacks.includes("re-binary-pack"));
-	assert.ok(binaryRe.recommendedToolpacks.includes("codec-pack"));
-	assert.deepEqual(binaryRe.subagentToolGroups, ["source", "ops", "toolpack", "kb", "memory", "mcp"]);
-	for (const kw of ["reverse", "ghidra", "x64dbg", "decompile", "vm", "unpack", "anti-debug"]) {
-		assert.ok(binaryRe.skillKeywords.includes(kw), `binary-re should include keyword ${kw}`);
-	}
-	for (const needle of [
-		"canvas_upsert_node",
-		"original_name",
-		"semantic_name",
-		"raw_pseudocode",
-		"cleaned_code",
-		"extracted_data",
-		"canvas_group_nodes",
-		"canvas_record_capability",
-		"动态调试",
-	]) {
-		assert.ok(binaryRe.promptAddon.includes(needle), `binary-re promptAddon should mention ${needle}`);
-	}
+	const explore = roleMod.getEffectiveRoleProfile("explore");
+	assert.equal(explore.defaultTier, "fast");
+	assert.equal(explore.readOnlySubagentDefault, true);
 
-	const pwn = roleMod.getEffectiveRoleProfile("pwn-exploit");
-	assert.equal(pwn.id, "pwn-exploit");
-	assert.equal(pwn.defaultTier, "reasoning");
-	assert.deepEqual(pwn.recommendedToolpacks, ["pwn-pack", "re-binary-pack", "codec-pack"]);
-	assert.deepEqual(pwn.subagentToolGroups, ["source", "ops", "toolpack", "kb", "memory", "mcp"]);
-	for (const kw of ["pwn", "heap", "rop", "stack", "format", "shellcode", "kernel", "pwndbg", "gdb", "glibc", "exploit", "ret2libc", "uaf", "tcache", "io_file"]) {
-		assert.ok(pwn.skillKeywords.includes(kw), `pwn-exploit should include keyword ${kw}`);
-	}
-	for (const needle of [
-		"checksec",
-		"leak",
-		"arbitrary read-write",
-		"control-flow hijack",
-		"canvas_record_capability",
-		"canvas_upsert_node",
-		"可复现脚本",
-	]) {
-		assert.ok(pwn.promptAddon.includes(needle), `pwn-exploit promptAddon should mention ${needle}`);
-	}
+	const verify = roleMod.getEffectiveRoleProfile("verify");
+	assert.equal(verify.defaultTier, "critic");
+
+	const binaryRe = roleMod.resolveArchetypeAndPacks("binary-re");
+	assert.equal(binaryRe.archetypeId, "worker");
+	assert.equal(binaryRe.legacyAlias, "binary-re");
+	assert.ok(binaryRe.focusPacks.includes("re-binary-pack"));
+
+	const pwn = roleMod.resolveArchetypeAndPacks("pwn-exploit");
+	assert.equal(pwn.archetypeId, "worker");
+	assert.equal(pwn.legacyAlias, "pwn-exploit");
+	assert.deepEqual(pwn.focusPacks, ["pwn-pack", "re-binary-pack"]);
 
 	const general = roleMod.getEffectiveRoleProfile("general");
-	for (const needle of ["spawn_subagent", "anchorNodeId", "binary-re", "pwn-exploit", "canvas_record_capability"]) {
+	for (const needle of ["spawn_subagent", "mode=explore", "mode=worker", "mode=verify", "canvas_record_capability"]) {
 		assert.ok(general.promptAddon.includes(needle), `general promptAddon should mention ${needle}`);
 	}
 });
