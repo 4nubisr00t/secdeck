@@ -659,6 +659,8 @@ export const api = {
 		workspaceId: string,
 		nodeId: string,
 		payload: {
+			mode?: "explore" | "worker" | "verify";
+			packs?: string[];
 			roleProfile?: string;
 			role?: string;
 			task: string;
@@ -891,4 +893,90 @@ export const api = {
 			`/api/workspaces/${encodeURIComponent(wsId)}/execution/test`,
 			{ method: "POST" },
 		),
+
+	getRuntimeScheduler: () =>
+		req<{
+			engine: { id: string; label: string };
+			scheduler: {
+				globalActive: number;
+				globalLimit: number;
+				queuedCount: number;
+				defaultPerProviderLimit: number;
+				maxPerWorkspaceLimit: number;
+				providers: Array<{
+					provider: string;
+					active: number;
+					limit: number;
+					queued: number;
+					rateLimitStreak: number;
+					cooldownUntil: number | null;
+					cooldownRemainingMs: number;
+				}>;
+				workspaces: Record<
+					string,
+					{
+						active: number;
+						usage: {
+							totalTokens: number;
+							inputTokens: number;
+							outputTokens: number;
+							totalCostUsd: number;
+							completedRuns: number;
+							failedRuns: number;
+						};
+						budget: { maxTokens: number | null; maxCostUsd: number | null };
+					}
+				>;
+			};
+			activeBrowsers: string[];
+		}>("/api/runtime/scheduler"),
+	updateSchedulerConfig: (payload: {
+		maxGlobalConcurrent?: number;
+		defaultPerProviderConcurrent?: number;
+		maxPerWorkspaceConcurrent?: number;
+		providerLimits?: Record<string, number>;
+	}) =>
+		req<{ config: Record<string, unknown>; scheduler: Record<string, unknown> }>(
+			"/api/runtime/scheduler/config",
+			{
+				method: "PUT",
+				body: JSON.stringify(payload),
+			},
+		),
+	setWorkspaceBudget: (wsId: string, payload: { maxTokens?: number | null; maxCostUsd?: number | null }) =>
+		req<{ workspaceId: string; budget: { maxTokens: number | null; maxCostUsd: number | null } }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/budget`,
+			{
+				method: "PUT",
+				body: JSON.stringify(payload),
+			},
+		),
+	listWorkspaceTraces: (wsId: string, limit = 25) =>
+		req<{
+			traces: Array<{
+				runId: string;
+				startedAt: number | null;
+				endedAt: number | null;
+				durationMs: number;
+				totalToolCalls: number;
+				toolErrors: number;
+				toolErrorRate: number;
+				evidenceGateBlocks: number;
+				autoIngestedNodes: number;
+				inputTokens: number;
+				outputTokens: number;
+				cacheReadTokens: number;
+				cacheHitRatio: number;
+				costUsd: number;
+			}>;
+		}>(`/api/workspaces/${encodeURIComponent(wsId)}/traces?limit=${limit}`),
+	ingestCliOutput: (wsId: string, payload: { toolHint?: string; command?: string; stdout: string }) =>
+		req<{
+			ok: boolean;
+			summary: { parser: string; nodesUpserted: number; frontierUpserted: number; nodeIds: string[] };
+			graph: OpsGraphSnapshot;
+		}>(`/api/workspaces/${encodeURIComponent(wsId)}/ops/ingest-output`, {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
 };

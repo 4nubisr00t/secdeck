@@ -43,7 +43,7 @@ export type PreviewTab = "browser" | "terminal" | "editor";
 export type OpsViewMode = "all" | "recon" | "campaign" | "manage" | "reverse" | "hot_only";
 export type RightWorkspaceTab = "files" | "checkpoints";
 export type FloatingPanelId = "activity" | "workflows" | "skills" | "mcp" | "kb" | "toolpacks" | null;
-export type SettingsTab = "workspace" | "assistants" | "providers" | "security" | "mcp" | "kb" | "browser" | "general";
+export type SettingsTab = "workspace" | "assistants" | "runtime" | "providers" | "security" | "mcp" | "kb" | "browser" | "general";
 
 export interface BranchLiveStream {
 	runId: string;

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
 	BookOpen,
 	Boxes,
+	Cpu,
 	FolderKanban,
 	Globe,
 	Plug,
@@ -22,6 +23,7 @@ import { KbSkillsSettingsTab } from "./KbSkillsSettingsTab";
 import { McpSettingsTab } from "./McpSettingsTab";
 import { PacksRolesSettingsTab } from "./PacksRolesSettingsTab";
 import { ProvidersSettingsPanel } from "./ProvidersSettingsPanel";
+import { RuntimeTelemetryTab } from "./RuntimeTelemetryTab";
 import { SecuritySettingsTab } from "./SecuritySettingsTab";
 import { WorkspaceSettingsTab } from "./WorkspaceSettingsTab";
 
@@ -34,8 +36,9 @@ interface NavItemDef {
 
 const NAV_ITEMS: NavItemDef[] = [
 	{ id: "providers", label: "模型与供应商", keywords: "provider model 模型 供应商 api key deepseek anthropic ollama 本地 路由", icon: Plug },
+	{ id: "runtime", label: "并发调度与评测", keywords: "runtime scheduler concurrency budget trace cache critic routing nmap checksec 调度 并发 预算 评测 异构", icon: Cpu },
 	{ id: "workspace", label: "工作区与执行环境", keywords: "workspace 工作区 创建 切换 scope agents.md 目录 execution wsl docker 执行后端 容器 .secdeck source", icon: FolderKanban },
-	{ id: "assistants", label: "能力包与角色预设", keywords: "assistant role profile toolpack pack 能力包 助手 角色 子代理 subagent 技能装配 skills prompt sec-arsenal", icon: Boxes },
+	{ id: "assistants", label: "武器库与执行原型", keywords: "assistant archetype role profile toolpack pack 能力包 武器库 执行原型 子代理 subagent 技能装配 skills prompt sec-arsenal", icon: Boxes },
 	{ id: "mcp", label: "MCP 工具服务", keywords: "mcp server stdio http json idapro 工具 服务 预设", icon: Server },
 	{ id: "kb", label: "知识库与技能", keywords: "knowledge kb 知识库 技能 skill 挂载 aikb pentestrag ctf markdown sec-arsenal", icon: BookOpen },
 	{ id: "security", label: "安全与审批", keywords: "approval supervised auto 安全 审批 沙箱 脱敏 policy 护栏", icon: ShieldCheck },
@@ -334,6 +337,8 @@ export function SettingsModalShell() {
 								onDirtyChange={handleDirtyChange}
 							/>
 						)}
+
+						{settingsTab === "runtime" && <RuntimeTelemetryTab />}
 
 						{settingsTab === "workspace" && <WorkspaceSettingsTab />}
 

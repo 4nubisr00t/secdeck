@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { api } from "../../../api";
-import type { BranchLiveStream } from "../../../stores/useWorkbenchStore";
+import { type BranchLiveStream, useWorkbenchStore } from "../../../stores/useWorkbenchStore";
 import { renderMarkdownSafe } from "../../../utils/markdownSafe";
 import type { NodeSubSessionData, NodeSubSessionMessage, OpsNode, SubagentSpawnMode } from "../../../types";
 
@@ -76,17 +76,18 @@ export function SubWinSessionTab({
 	nodeId, activeWsId, loading, isLive, liveStream, sessionData, node, roleOptions,
 	appendOptimisticMessage, loadSession, refreshOpsGraph, openNodeWindow, showToast,
 }: SubWinSessionTabProps) {
+	const toolpacks = useWorkbenchStore((s) => s.toolpacks);
 	const [messageText, setMessageText] = useState("");
 	const [sending, setSending] = useState(false);
 	const [spawnOpen, setSpawnOpen] = useState(false);
-	const [spawnRole, setSpawnRole] = useState(() => roleOptions[0]?.id ?? "general");
-	const [spawnMode, setSpawnMode] = useState<SubagentSpawnMode>("deep_dive");
+	const [execMode, setExecMode] = useState<"explore" | "worker" | "verify">("worker");
+	const [focusPacks, setFocusPacks] = useState<string[]>([]);
 	const [spawnTitle, setSpawnTitle] = useState("");
 	const [spawnTask, setSpawnTask] = useState("");
 	const [spawning, setSpawning] = useState(false);
 	const [verifierBusy, setVerifierBusy] = useState(false);
 	const streamRef = useRef<HTMLDivElement | null>(null);
-	const effectiveRole = roleOptions.some((opt) => opt.id === spawnRole) ? spawnRole : roleOptions[0]?.id ?? "general";
+	void roleOptions;
 
 	useEffect(() => {
 		const el = streamRef.current;
@@ -115,16 +116,24 @@ export function SubWinSessionTab({
 		const task = spawnTask.trim();
 		if (!task || spawning) return;
 		setSpawning(true);
+		const mappedSpawnMode: SubagentSpawnMode =
+			execMode === "verify" ? "verify" : execMode === "explore" ? "parallel_explore" : "deep_dive";
 		try {
 			const res = await api.spawnOpsNodeSubagent(activeWsId, nodeId, {
-				roleProfile: effectiveRole, spawnMode, task,
+				mode: execMode,
+				roleProfile: execMode,
+				packs: focusPacks.length > 0 ? focusPacks : undefined,
+				spawnMode: mappedSpawnMode,
+				readOnly: execMode === "explore" ? true : undefined,
+				task,
 				...(spawnTitle.trim() ? { branchTitle: spawnTitle.trim() } : {}),
 			});
 			await refreshOpsGraph();
 			if (res.branchNodeId) openNodeWindow(res.branchNodeId);
-			showToast(`已派生分支子代理${res.role ? `（${res.role}）` : ""}，并已打开分支子窗口`);
+			showToast(`已按 ${execMode} 模式派生隔离分支，并已打开分支子窗口`);
 			setSpawnTask("");
 			setSpawnTitle("");
+			setFocusPacks([]);
 			setSpawnOpen(false);
 			void loadSession(true);
 		} catch (err) { showToast(`派生分支失败：${err instanceof Error ? err.message : String(err)}`); }
@@ -138,14 +147,17 @@ export function SubWinSessionTab({
 			const label = node?.label || nodeId;
 			const summary = node?.summary ? `\n节点摘要：${node.summary}` : "";
 			const res = await api.spawnOpsNodeSubagent(activeWsId, nodeId, {
-				roleProfile: "verifier", spawnMode: "verify", readOnly: true, branchTitle: `复核：${label}`,
-				task: `请以只读 Verifier 身份独立复核节点「${label}」（${nodeId}）的结论、证据与可复现性，指出任何证据不足或误报风险，并输出复核结论。${summary}`,
+				mode: "verify",
+				roleProfile: "verify",
+				spawnMode: "verify",
+				branchTitle: `异构复核：${label}`,
+				task: `请以独立复核官（Critic）身份脱离原对话上下文，独立验证节点「${label}」（${nodeId}）的结论与可复现证据，给出证实或证伪结论。${summary}`,
 			});
 			await refreshOpsGraph();
 			if (res.branchNodeId) openNodeWindow(res.branchNodeId);
-			showToast("已派发 Verifier 只读复核分支，并已打开分支子窗口");
+			showToast("已派发独立复核官（verify / Critic 档位）分支");
 			void loadSession(true);
-		} catch (err) { showToast(`派发 Verifier 失败：${err instanceof Error ? err.message : String(err)}`); }
+		} catch (err) { showToast(`派发独立复核官失败：${err instanceof Error ? err.message : String(err)}`); }
 		finally { setVerifierBusy(false); }
 	}
 
@@ -185,30 +197,52 @@ export function SubWinSessionTab({
 			<div className="node-subwin-composer">
 				{spawnOpen ? (
 					<div className="inspector-card" style={{ padding: 8, gap: 6 }}>
-						<div className="section-header"><span>派生分支子代理</span></div>
+						<div className="section-header"><span>派生隔离分支子代理</span></div>
 						<div className="ops-scope-fields">
 							<label className="form-field">
-								<span>角色 Profile</span>
-								<select className="select-control" value={effectiveRole} onChange={(e) => setSpawnRole(e.target.value)}>
-									{roleOptions.map((opt) => <option key={opt.id} value={opt.id}>{opt.label}</option>)}
+								<span>正交执行模式</span>
+								<select
+									className="select-control"
+									value={execMode}
+									onChange={(e) => setExecMode(e.target.value as "explore" | "worker" | "verify")}
+								>
+									<option value="worker">worker · 隔离深挖 (Reasoning / 读写)</option>
+									<option value="explore">explore · 只读测绘 (Fast / 只读)</option>
+									<option value="verify">verify · 独立复核 (Critic / 异构)</option>
 								</select>
 							</label>
 							<label className="form-field">
-								<span>派生模式</span>
-								<select className="select-control" value={spawnMode}
-									onChange={(e) => setSpawnMode(e.target.value as SubagentSpawnMode)}>
-									<option value="deep_dive">deep_dive · 深入深挖</option>
-									<option value="parallel_explore">parallel_explore · 并行探索</option>
-									<option value="verify">verify · 独立复核</option>
-								</select>
+								<span>分支标题（可选）</span>
+								<input type="text" className="input-control" value={spawnTitle}
+									onChange={(e) => setSpawnTitle(e.target.value)}
+									placeholder={`例如：${node?.label || nodeId} · 专项深挖`} />
 							</label>
 						</div>
-						<label className="form-field">
-							<span>分支标题（可选）</span>
-							<input type="text" className="input-control" value={spawnTitle}
-								onChange={(e) => setSpawnTitle(e.target.value)}
-								placeholder={`例如：${node?.label || nodeId} · 专项深挖`} />
-						</label>
+						{toolpacks.length > 0 && (
+							<div style={{ display: "flex", flexWrap: "wrap", gap: 4, alignItems: "center" }}>
+								<span className="mono-sm" style={{ color: "var(--text-muted)" }}>聚焦能力包：</span>
+								{toolpacks.slice(0, 6).map((p) => {
+									const active = focusPacks.includes(p.id);
+									return (
+										<button
+											key={p.id}
+											type="button"
+											className="deck-pack-chip"
+											style={{ height: 22, padding: "0 7px", fontSize: 10.5 }}
+											aria-pressed={active}
+											onClick={() =>
+												setFocusPacks((prev) =>
+													prev.includes(p.id) ? prev.filter((x) => x !== p.id) : [...prev, p.id],
+												)
+											}
+										>
+											<span className="deck-pack-dot" aria-hidden="true" />
+											<span>{p.name}</span>
+										</button>
+									);
+								})}
+							</div>
+						)}
 						<label className="form-field">
 							<span>专项任务</span>
 							<textarea className="node-composer-input" rows={2} value={spawnTask}
@@ -245,7 +279,7 @@ export function SubWinSessionTab({
 					</button>
 					<button type="button" className="node-quick-action" disabled={verifierBusy}
 						onClick={() => void handleSpawnVerifier()}>
-						{verifierBusy ? "派发中…" : "一键派 Verifier 复核"}
+						{verifierBusy ? "派发中…" : "一键派 Critic 复核"}
 					</button>
 					<span className="mono-sm" style={{ marginLeft: "auto" }}>
 						{isLive ? "实时运行中，可直接 Steer" : "非运行态：发送将续跑子会话"}

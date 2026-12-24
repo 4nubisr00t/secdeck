@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { Boxes, Check, FolderKanban } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { ExecBackendType } from "../../types";
@@ -8,9 +9,7 @@ export function NewSessionModal() {
 	const closeModal = useWorkbenchStore((s) => s.closeNewSessionModal);
 	const workspaces = useWorkbenchStore((s) => s.workspaces);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
-	const roleProfiles = useWorkbenchStore((s) => s.roleProfiles);
-	const currentRoleProfile = useWorkbenchStore((s) => s.currentRoleProfile);
-	const modelRouting = useWorkbenchStore((s) => s.modelRouting);
+	const toolpacks = useWorkbenchStore((s) => s.toolpacks);
 
 	const setWorkspaces = useWorkbenchStore((s) => s.setWorkspaces);
 	const setSessions = useWorkbenchStore((s) => s.setSessions);
@@ -25,8 +24,7 @@ export function NewSessionModal() {
 	const [newWsName, setNewWsName] = useState("");
 	const [newWsRootDir, setNewWsRootDir] = useState("");
 	const [newWsExecBackend, setNewWsExecBackend] = useState<ExecBackendType>("host");
-	const [selectedRoleId, setSelectedRoleId] = useState("general");
-	const [enableToolpacks, setEnableToolpacks] = useState(true);
+	const [selectedPackIds, setSelectedPackIds] = useState<string[]>([]);
 	const [sessionTitle, setSessionTitle] = useState("");
 	const [busy, setBusy] = useState(false);
 
@@ -34,13 +32,12 @@ export function NewSessionModal() {
 		if (!open) return;
 		setWsMode("existing");
 		setPickedWsId(activeWsId || workspaces[0]?.id || "");
-		setSelectedRoleId(currentRoleProfile || "general");
-		setEnableToolpacks(true);
+		setSelectedPackIds(toolpacks.filter((p) => p.enabled).map((p) => p.id));
 		setSessionTitle("");
 		setNewWsName("");
 		setNewWsRootDir("");
 		setNewWsExecBackend("host");
-	}, [open, activeWsId, currentRoleProfile, workspaces]);
+	}, [open, activeWsId, workspaces, toolpacks]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -56,21 +53,32 @@ export function NewSessionModal() {
 
 	if (!open) return null;
 
-	const selectedRole =
-		roleProfiles.find((r) => r.id === selectedRoleId) || roleProfiles[0] || null;
-	const pickedWorkspace =
-		workspaces.find((w) => w.id === pickedWsId) || workspaces[0] || null;
+	const pickedWorkspace = workspaces.find((w) => w.id === pickedWsId) || workspaces[0] || null;
 
-	const tierText =
-		selectedRole?.defaultTier === "reasoning"
-			? modelRouting.reasoningModel
-				? `推理模型 (${modelRouting.reasoningModel})`
-				: "推理分层 (沿用工作区默认)"
-			: selectedRole?.defaultTier === "fast"
-				? modelRouting.fastModel
-					? `快速模型 (${modelRouting.fastModel})`
-					: "快速分层 (沿用工作区默认)"
-				: "继承当前会话默认模型";
+	function togglePack(packId: string) {
+		setSelectedPackIds((prev) =>
+			prev.includes(packId) ? prev.filter((id) => id !== packId) : [...prev, packId],
+		);
+	}
+
+	async function applySelectedPacks(workspaceId: string) {
+		const selectedSet = new Set(selectedPackIds);
+		let latestPacks = toolpacks;
+		for (const pack of toolpacks) {
+			const shouldEnable = selectedSet.has(pack.id);
+			if (wsMode === "existing" && workspaceId === activeWsId && pack.enabled === shouldEnable) {
+				continue;
+			}
+			if (wsMode === "new-folder" && !shouldEnable) continue;
+			try {
+				const r = await api.updateToolpack(workspaceId, pack.id, { enabled: shouldEnable });
+				latestPacks = r.toolpacks;
+			} catch {
+				/* ignore unavailable pack */
+			}
+		}
+		return latestPacks;
+	}
 
 	async function handleSubmit(e: FormEvent) {
 		e.preventDefault();
@@ -85,37 +93,33 @@ export function NewSessionModal() {
 					name: newWsName.trim(),
 					root_dir: newWsRootDir.trim() || undefined,
 					exec_backend: newWsExecBackend,
-					role_profile: selectedRoleId,
+					role_profile: "general",
 				});
-				if (enableToolpacks && selectedRole && selectedRole.recommendedToolpacks.length > 0) {
-					for (const packId of selectedRole.recommendedToolpacks) {
-						await api.updateToolpack(wsRes.workspace.id, packId, { enabled: true }).catch(() => {});
-					}
-				}
-				const targetSession =
-					sessionTitle.trim()
-						? (await api.renameSession(wsRes.initialSession.id, sessionTitle.trim())).session
-						: wsRes.initialSession;
+				await applySelectedPacks(wsRes.workspace.id);
+				const targetSession = sessionTitle.trim()
+					? (await api.renameSession(wsRes.initialSession.id, sessionTitle.trim())).session
+					: wsRes.initialSession;
 
 				setWorkspaces((prev) => [...prev, wsRes.workspace]);
 				useWorkbenchStore.setState({ activeWsId: wsRes.workspace.id, activeSessionId: targetSession.id });
 				await loadWorkspaceResources(wsRes.workspace.id);
 				selectSession(targetSession.id);
 				closeModal();
-				showToast(`已绑定工作区「${wsRes.workspace.name}」并由「${selectedRole?.name || selectedRoleId}」启动会话`);
+				showToast(`已创建战场「${wsRes.workspace.name}」，挂载 ${selectedPackIds.length} 个能力包`);
 				return;
 			}
 
 			if (!pickedWorkspace) return;
+			const updatedPacks = await applySelectedPacks(pickedWorkspace.id);
 			const res = await api.createSession(pickedWorkspace.id, {
 				title: sessionTitle.trim() || undefined,
-				roleProfile: selectedRoleId,
-				enableRecommendedToolpacks: enableToolpacks,
+				roleProfile: "general",
+				enableRecommendedToolpacks: false,
 			});
 
 			if (pickedWorkspace.id === activeWsId) {
 				setSessions((prev) => [res.session, ...prev]);
-				if (res.toolpacks) setToolpacks(res.toolpacks);
+				setToolpacks(updatedPacks);
 				selectSession(res.session.id);
 			} else {
 				useWorkbenchStore.setState({ activeWsId: pickedWorkspace.id, activeSessionId: res.session.id });
@@ -123,7 +127,7 @@ export function NewSessionModal() {
 				selectSession(res.session.id);
 			}
 			closeModal();
-			showToast(`已由「${selectedRole?.name || selectedRoleId}」在「${pickedWorkspace.name}」启动会话`);
+			showToast(`已在「${pickedWorkspace.name}」启动新会话（已挂载 ${selectedPackIds.length} 个能力包）`);
 		} catch (err) {
 			showToast(`创建失败：${err instanceof Error ? err.message : String(err)}`);
 		} finally {
@@ -144,13 +148,13 @@ export function NewSessionModal() {
 				id="newSessionModal"
 				role="dialog"
 				aria-modal="true"
-				aria-label="新建会话与开局装配台"
+				aria-label="新建会话与战场装配台"
 				onSubmit={handleSubmit}
 			>
 				<div className="modal-header">
 					<div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-						<h3 style={{ margin: 0 }}>开局装配台：选工作区与助手</h3>
-						<span className="badge">Session 仅存记忆，助手决定能力与技能</span>
+						<h3 style={{ margin: 0 }}>新建会话 · 战场与能力栈装配</h3>
+						<span className="badge ok">Session 仅存记忆 · 能力包自由叠加</span>
 					</div>
 					<button type="button" id="btnCloseNewSessionModal" className="btn-xs" onClick={closeModal}>
 						取消 (Esc)
@@ -160,7 +164,10 @@ export function NewSessionModal() {
 				<div className="guide-modal-body">
 					<section style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
 						<div className="onboarding-section-title">
-							<span>1. 归属战场（工作区 = 目标文件夹 + scope.json 边界）</span>
+							<span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+								<FolderKanban size={13} strokeWidth={1.7} aria-hidden="true" />
+								1. 归属战场（工作区 = 目标目录 + scope.json 边界 + 沙箱后端）
+							</span>
 							<div style={{ display: "flex", gap: "6px" }}>
 								<button
 									type="button"
@@ -231,7 +238,7 @@ export function NewSessionModal() {
 									</label>
 								</div>
 								<label className="form-field">
-									<span>绑定本地文件夹路径（可选，留空则在 data/workspaces 下自动创建；运行文件收敛至 .secdeck/）</span>
+									<span>绑定本地文件夹路径（可选，运行元数据自动收敛至 .secdeck/）</span>
 									<input
 										id="launcherWsRootDir"
 										className="input-control"
@@ -246,7 +253,10 @@ export function NewSessionModal() {
 
 					<section style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
 						<div className="onboarding-section-title">
-							<span>2. 指定开场助手（与 spawn_subagent 子代理共享同一套预设）</span>
+							<span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+								<Boxes size={13} strokeWidth={1.7} aria-hidden="true" />
+								2. 多选叠加垂直能力包（支持跨领域混装，如 Web + 逆向 + Pwn）
+							</span>
 							<button
 								type="button"
 								className="btn-xs"
@@ -255,81 +265,66 @@ export function NewSessionModal() {
 									openSettings("assistants");
 								}}
 							>
-								自定义助手与技能
+								管理能力包与 MCP
 							</button>
 						</div>
 
-						<div className="guide-grid">
-							{roleProfiles.map((rp) => {
-								const active = rp.id === selectedRoleId;
-								const skillCount = rp.activeSkillCount ?? 0;
+						<div className="pack-select-grid">
+							{toolpacks.map((pack) => {
+								const armed = selectedPackIds.includes(pack.id);
 								return (
 									<button
-										key={rp.id}
+										key={pack.id}
 										type="button"
-										id={`launcherRole-${rp.id}`}
-										className="mission-card"
-										style={
-											active
-												? {
-														borderColor: "var(--accent)",
-														background: "var(--accent-light)",
-													}
-												: undefined
-										}
-										onClick={() => setSelectedRoleId(rp.id)}
+										id={`launcherPack-${pack.id}`}
+										className="pack-select-card"
+										aria-pressed={armed}
+										onClick={() => togglePack(pack.id)}
 									>
-										<div className="mission-card-top">
-											<span>{rp.name}</span>
-											<span className={`badge ${active ? "ok" : ""}`}>
-												{skillCount} 项技能
+										<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+											<span style={{ fontWeight: 600, fontSize: 12.5 }}>{pack.name}</span>
+											<span className={`badge ${armed ? "ok" : ""}`}>
+												{armed ? (
+													<span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
+														<Check size={11} strokeWidth={2.2} aria-hidden="true" />
+														已选
+													</span>
+												) : pack.ready ? (
+													"就绪"
+												) : (
+													"可选"
+												)}
 											</span>
 										</div>
-										<div className="mission-card-desc">{rp.description}</div>
-										<div className="mono-sm" style={{ marginTop: "2px" }}>
-											推荐能力包：{rp.recommendedToolpacks.join(", ") || "无"}
-										</div>
+										<span className="settings-row-desc">{pack.description}</span>
 									</button>
 								);
 							})}
 						</div>
 					</section>
 
-					{selectedRole && (
-						<section className="inspector-card" style={{ gap: "8px" }}>
-							<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-								<span className="mono-sm">
-									将装配 <strong>{selectedRole.activeSkillCount ?? 0}</strong> 项专属技能（不再全量灌入全部技能），模型策略：{tierText}
-								</span>
-								<label className="mono-sm" style={{ display: "flex", alignItems: "center", gap: "5px" }}>
-									<input
-										id="launcherEnableToolpacks"
-										type="checkbox"
-										checked={enableToolpacks}
-										onChange={(e) => setEnableToolpacks(e.target.checked)}
-									/>
-									自动开启推荐能力包 ({selectedRole.recommendedToolpacks.join(", ") || "无"})
-								</label>
-							</div>
-							<label className="form-field">
-								<span>会话备注标题（可选，留空按首条指令自动命名）</span>
-								<input
-									id="launcherSessionTitle"
-									className="input-control"
-									value={sessionTitle}
-									onChange={(e) => setSessionTitle(e.target.value)}
-									placeholder={`例如：${selectedRole.shortLabel} - 首轮摸底`}
-								/>
-							</label>
-						</section>
-					)}
+					<section className="inspector-card" style={{ gap: "8px" }}>
+						<div className="mono-sm" style={{ color: "var(--text-secondary)" }}>
+							主会话统一使用「主控编排」核心（保持系统提示词静态可缓存，直连工具精简至 15 个以内）；需要深挖、只读审计或异构证伪时，主控将按 <code className="mono-sm">explore / worker / verify</code> 正交模式自动派发隔离分支。
+						</div>
+						<label className="form-field">
+							<span>会话标题（可选，留空将根据首条指令自动命名）</span>
+							<input
+								id="launcherSessionTitle"
+								className="input-control"
+								value={sessionTitle}
+								onChange={(e) => setSessionTitle(e.target.value)}
+								placeholder="例如：首轮攻击面测绘与入口分析"
+							/>
+						</label>
+					</section>
 
 					<div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
 						<button type="button" className="btn-secondary" onClick={closeModal}>
 							取消
 						</button>
 						<button type="submit" id="btnConfirmNewSession" className="btn-primary" disabled={busy}>
-							{busy ? "装配中..." : "启动新会话"}
+							{busy ? "装配中..." : `启动新会话（已挂 ${selectedPackIds.length} 包）`}
 						</button>
 					</div>
 				</div>

@@ -120,50 +120,50 @@
 [data-theme="midnight"] {
   color-scheme: dark;
 
-  /* Surfaces — precise dark ladder */
-  --bg-canvas: #07080c;
-  --bg: #0b0d13;
-  --bg-surface: #11141e;
-  --bg-elevated: #171b28;
-  --bg-hover: rgba(255, 255, 255, 0.048);
-  --bg-active: rgba(255, 255, 255, 0.082);
-  --bg-inset: #070910;
-  --bg-subtle: #0e1119;
-  --sidebar-bg: #090b10;
-  --topbar-bg: rgba(11, 13, 19, 0.80);
+  /* Surfaces — OLED Obsidian precision ladder */
+  --bg-canvas: #070a10;
+  --bg: #0b0f19;
+  --bg-surface: #111827;
+  --bg-elevated: #172033;
+  --bg-hover: rgba(255, 255, 255, 0.05);
+  --bg-active: rgba(16, 185, 129, 0.11);
+  --bg-inset: #060911;
+  --bg-subtle: #0e1422;
+  --sidebar-bg: #090d16;
+  --topbar-bg: rgba(11, 15, 25, 0.84);
 
   /* Borders */
-  --border: rgba(255, 255, 255, 0.075);
-  --border-subtle: rgba(255, 255, 255, 0.045);
-  --border-strong: rgba(255, 255, 255, 0.14);
-  --border-focus: rgba(99, 102, 241, 0.58);
+  --border: rgba(148, 163, 184, 0.13);
+  --border-subtle: rgba(148, 163, 184, 0.075);
+  --border-strong: rgba(148, 163, 184, 0.22);
+  --border-focus: rgba(16, 185, 129, 0.62);
 
   /* Text */
-  --text: #eef1f7;
-  --text-secondary: #a2acc0;
-  --text-muted: #8b96ab;
-  --text-muted-rgb: 139, 150, 171;
-  --text-inverse: #ffffff;
+  --text: #f1f5f9;
+  --text-secondary: #a8b5c8;
+  --text-muted: #8a99b0;
+  --text-muted-rgb: 138, 153, 176;
+  --text-inverse: #07120e;
   --edge-dim-opacity: 0.34;
-  --canvas-dot-grid: rgba(255, 255, 255, 0.08);
+  --canvas-dot-grid: rgba(148, 163, 184, 0.11);
 
-  /* Accent & semantic */
-  --accent: #6366f1;
-  --accent-hover: #7c80f8;
-  --accent-rgb: 99, 102, 241;
-  --accent-light: rgba(99, 102, 241, 0.14);
-  --accent-soft: rgba(99, 102, 241, 0.08);
-  --accent-glow: rgba(99, 102, 241, 0.16);
+  /* Accent & semantic — Signal Emerald × Tactical Cyan */
+  --accent: #10b981;
+  --accent-hover: #22c55e;
+  --accent-rgb: 16, 185, 129;
+  --accent-light: rgba(16, 185, 129, 0.14);
+  --accent-soft: rgba(16, 185, 129, 0.08);
+  --accent-glow: rgba(16, 185, 129, 0.18);
   --cyan: #38bdf8;
   --cyan-rgb: 56, 189, 248;
-  --green: #10b981;
-  --green-rgb: 16, 185, 129;
+  --green: #22c55e;
+  --green-rgb: 34, 197, 94;
   --amber: #f59e0b;
   --amber-rgb: 245, 158, 11;
   --danger: #f43f5e;
   --danger-rgb: 244, 63, 94;
-  --violet: #a78bfa;
-  --violet-rgb: 167, 139, 250;
+  --violet: #38bdf8;
+  --violet-rgb: 56, 189, 248;
   --blue: #60a5fa;
   --blue-rgb: 96, 165, 250;
 
@@ -177,28 +177,28 @@
   --overlay-strong: rgba(255, 255, 255, 0.16);
 
   /* Selection & input affordances */
-  --selection-bg: rgba(99, 102, 241, 0.32);
-  --user-bg: rgba(99, 102, 241, 0.10);
+  --selection-bg: rgba(16, 185, 129, 0.30);
+  --user-bg: rgba(16, 185, 129, 0.09);
   --tool-bg: var(--overlay-1);
-  --code-bg: #080a10;
-  --code-inline-bg: rgba(255, 255, 255, 0.065);
-  --terminal-bg: #05060a;
-  --terminal-text: #d8e0f0;
-  --terminal-muted: #69758c;
+  --code-bg: #070a12;
+  --code-inline-bg: rgba(148, 163, 184, 0.10);
+  --terminal-bg: #05070c;
+  --terminal-text: #d8e2f2;
+  --terminal-muted: #6c7a91;
 
   /* Surface light — hairline top highlight on glass cards */
   --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.055);
   --surface-highlight-strong: inset 0 1px 0 rgba(255, 255, 255, 0.09);
 
   /* Shadows (color + elevation tokens) */
-  --shadow: rgba(0, 0, 0, 0.5);
-  --shadow-color: rgba(0, 0, 0, 0.48);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.34), 0 1px 1px rgba(0, 0, 0, 0.22);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28);
-  --shadow-lg: 0 20px 54px rgba(0, 0, 0, 0.56), 0 4px 14px rgba(0, 0, 0, 0.32);
-  --shadow-popover: 0 28px 72px rgba(0, 0, 0, 0.64), 0 8px 20px rgba(0, 0, 0, 0.36),
-    0 0 0 1px rgba(255, 255, 255, 0.06);
-  --shadow-glow: 0 0 0 1px rgba(99, 102, 241, 0.22), 0 12px 36px rgba(99, 102, 241, 0.16);
+  --shadow: rgba(0, 0, 0, 0.55);
+  --shadow-color: rgba(0, 0, 0, 0.50);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.36), 0 1px 1px rgba(0, 0, 0, 0.24);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.46), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 20px 54px rgba(0, 0, 0, 0.58), 0 4px 14px rgba(0, 0, 0, 0.34);
+  --shadow-popover: 0 28px 72px rgba(0, 0, 0, 0.66), 0 8px 20px rgba(0, 0, 0, 0.38),
+    0 0 0 1px rgba(148, 163, 184, 0.10);
+  --shadow-glow: 0 0 0 1px rgba(16, 185, 129, 0.26), 0 12px 36px rgba(16, 185, 129, 0.14);
 
   /* Glass surfaces */
   --glass-bg: rgba(17, 20, 30, 0.82);
@@ -274,10 +274,10 @@
   --topbar-bg: rgba(255, 255, 255, 0.84);
 
   /* Borders */
-  --border: rgba(15, 23, 42, 0.08);
-  --border-subtle: rgba(15, 23, 42, 0.05);
-  --border-strong: rgba(15, 23, 42, 0.15);
-  --border-focus: rgba(99, 102, 241, 0.5);
+  --border: rgba(15, 23, 42, 0.09);
+  --border-subtle: rgba(15, 23, 42, 0.055);
+  --border-strong: rgba(15, 23, 42, 0.16);
+  --border-focus: rgba(5, 150, 105, 0.55);
 
   /* Text */
   --text: #0f172a;
@@ -288,13 +288,13 @@
   --edge-dim-opacity: 0.42;
   --canvas-dot-grid: #cbd5e1;
 
-  /* Accent & semantic */
-  --accent: #6366f1;
-  --accent-hover: #4f46e5;
-  --accent-rgb: 99, 102, 241;
-  --accent-light: rgba(99, 102, 241, 0.10);
-  --accent-soft: rgba(99, 102, 241, 0.06);
-  --accent-glow: rgba(99, 102, 241, 0.12);
+  /* Accent & semantic — Deep Forest Emerald × Cobalt */
+  --accent: #059669;
+  --accent-hover: #047857;
+  --accent-rgb: 5, 150, 105;
+  --accent-light: rgba(5, 150, 105, 0.11);
+  --accent-soft: rgba(5, 150, 105, 0.06);
+  --accent-glow: rgba(5, 150, 105, 0.14);
   --cyan: #0284c7;
   --cyan-rgb: 2, 132, 199;
   --green: #059669;
@@ -303,8 +303,8 @@
   --amber-rgb: 217, 119, 6;
   --danger: #e11d48;
   --danger-rgb: 225, 29, 72;
-  --violet: #7c3aed;
-  --violet-rgb: 124, 58, 237;
+  --violet: #0284c7;
+  --violet-rgb: 2, 132, 199;
   --blue: #2563eb;
   --blue-rgb: 37, 99, 235;
 
@@ -318,8 +318,8 @@
   --overlay-strong: rgba(15, 23, 42, 0.16);
 
   /* Selection & input affordances */
-  --selection-bg: rgba(99, 102, 241, 0.2);
-  --user-bg: rgba(99, 102, 241, 0.07);
+  --selection-bg: rgba(5, 150, 105, 0.20);
+  --user-bg: rgba(5, 150, 105, 0.07);
   --tool-bg: var(--overlay-1);
   --code-bg: #f6f8fb;
   --code-inline-bg: rgba(15, 23, 42, 0.055);

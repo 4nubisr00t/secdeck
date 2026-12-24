@@ -3,6 +3,7 @@ import {
 	CircleQuestionMark,
 	Columns2,
 	Command,
+	Cpu,
 	FolderKanban,
 	MessageSquare,
 	Network,
@@ -33,12 +34,12 @@ const BRAND_MARK_STYLE: CSSProperties = {
 	display: "inline-flex",
 	alignItems: "center",
 	justifyContent: "center",
-	width: 20,
-	height: 20,
+	width: 21,
+	height: 21,
 	borderRadius: 6,
 	flexShrink: 0,
-	background: "linear-gradient(135deg, var(--accent), var(--violet))",
-	boxShadow: "var(--shadow-sm)",
+	background: "linear-gradient(135deg, var(--accent), var(--cyan))",
+	boxShadow: "0 0 12px rgba(var(--accent-rgb), 0.28), var(--shadow-sm)",
 };
 
 const BRAND_MARK_CORE_STYLE: CSSProperties = {
@@ -86,6 +87,7 @@ export function AppTitlebar() {
 	const pendingApprovals = useWorkbenchStore((s) => s.pendingApprovals);
 	const workflows = useWorkbenchStore((s) => s.workflows);
 	const subagents = useWorkbenchStore((s) => s.subagents);
+	const toolpacks = useWorkbenchStore((s) => s.toolpacks);
 
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
 	const openGuide = useWorkbenchStore((s) => s.openGuide);
@@ -122,6 +124,8 @@ export function AppTitlebar() {
 			st.openPreview("browser");
 		}
 	};
+
+	const enabledPackCount = toolpacks.filter((p) => p.enabled).length;
 
 	return (
 		<header className="titlebar">
@@ -160,7 +164,9 @@ export function AppTitlebar() {
 					{MODE_OPTIONS.map((opt) => {
 						const active = workspaceMode === opt.mode;
 						const ModeIcon = opt.Icon;
-						return (
+						const enabledPackCount = toolpacks.filter((p) => p.enabled).length;
+
+	return (
 							<button
 								key={opt.mode}
 								type="button"
@@ -192,6 +198,17 @@ export function AppTitlebar() {
 			</div>
 
 			<div className="tb-right-group">
+				<button
+					type="button"
+					className="tb-runtime-pill"
+					id="tbOpenRuntime"
+					title="打开并发调度器、三档异构模型路由与 Trace 评测中心"
+					onClick={() => openSettings("runtime")}
+				>
+					<Cpu size={12} strokeWidth={ICON_STROKE} aria-hidden="true" style={{ color: "var(--accent)" }} />
+					<span>能力包 {enabledPackCount}</span>
+				</button>
+
 				<button
 					type="button"
 					className="tb-pill"

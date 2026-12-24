@@ -223,7 +223,7 @@ export function PacksRolesSettingsTab({
 					onClick={() => setSubTab("packs")}
 				>
 					<Boxes size={13} strokeWidth={1.65} aria-hidden="true" />
-					<span>垂直能力包 ({toolpacks.length})</span>
+					<span>可叠加能力包 ({toolpacks.length})</span>
 				</button>
 				<button
 					type="button"
@@ -234,7 +234,7 @@ export function PacksRolesSettingsTab({
 					onClick={() => setSubTab("roles")}
 				>
 					<Users size={13} strokeWidth={1.65} aria-hidden="true" />
-					<span>专精角色预设 ({roleProfiles.length})</span>
+					<span>正交执行原型 ({roleProfiles.length})</span>
 				</button>
 			</div>
 
