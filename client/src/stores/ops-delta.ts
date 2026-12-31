@@ -33,21 +33,41 @@ function recomputeStats(
 	const reports = nodes.filter((n) => n.node_type === "report");
 	const groups = nodes.filter((n) => n.node_type === "group");
 
+	const closedIntentStatuses = new Set([
+		"completed",
+		"confirmed",
+		"verified_poc",
+		"dropped",
+		"dead_end",
+		"false_positive",
+		"disabled",
+		"out_of_scope",
+	]);
+	const isConfirmedFinding = (f: OpsNode) =>
+		f.status === "verified_poc" ||
+		f.status === "confirmed" ||
+		f.status === "verified" ||
+		f.status === "submitted" ||
+		f.status === "solved" ||
+		f.human_verdict === "confirmed";
+	const isRuledOutFinding = (f: OpsNode) =>
+		f.status === "false_positive" || f.status === "dead_end" || f.human_verdict === "refuted";
+
 	return {
 		assetsTotal: assets.length,
 		assetsCovered: assets.filter((a) => a.status === "covered" || a.status === "completed").length,
-		intentsOpen: intents.filter((i) => i.status === "pending" || i.status === "in_progress").length,
+		intentsOpen: intents.filter(
+			(i) => !closedIntentStatuses.has(i.status) && i.human_verdict !== "refuted" && i.human_verdict !== "waived",
+		).length,
 		stepsTotal: steps.length,
-		findingsConfirmed: findings.filter(
-			(f) => f.status === "confirmed" || f.status === "verified" || f.human_verdict === "confirmed",
-		).length,
-		findingsHypothesis: findings.filter(
-			(f) => f.status === "hypothesis" || f.status === "signal",
-		).length,
+		findingsConfirmed: findings.filter(isConfirmedFinding).length,
+		findingsHypothesis: findings.filter((f) => !isConfirmedFinding(f) && !isRuledOutFinding(f)).length,
 		reportsTotal: reports.length,
 		groupsTotal: groups.length,
 		capabilitiesActive: capabilities.filter((c) => c.status === "active").length,
-		frontierOpen: frontier.filter((cell) => cell.state === "untested" || cell.state === "running").length,
+		frontierOpen: frontier.filter(
+			(cell) => cell.state === "untested" || cell.state === "running" || cell.state === "vulnerable",
+		).length,
 		humanConfirmed: nodes.filter((n) => n.human_verdict === "confirmed").length,
 	};
 }

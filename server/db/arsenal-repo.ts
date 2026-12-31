@@ -13,8 +13,30 @@ import type {
 // ── MCP Servers ──
 
 export function listMcpServersByWorkspace(workspaceId: string): McpServerRow[] {
+	const rows = toPlainList<McpServerRow>(
+		db
+			.prepare(
+				`SELECT * FROM mcp_servers
+         WHERE workspace_id = ? OR is_global = 1
+         ORDER BY CASE WHEN workspace_id = ? THEN 0 ELSE 1 END ASC, created_at ASC`,
+			)
+			.all(workspaceId, workspaceId),
+	);
+	// Deduplicate by server name (workspace-specific entry overrides a same-named global entry)
+	const seenNames = new Set<string>();
+	const out: McpServerRow[] = [];
+	for (const row of rows) {
+		const key = row.name.trim().toLowerCase();
+		if (seenNames.has(key)) continue;
+		seenNames.add(key);
+		out.push(row);
+	}
+	return out;
+}
+
+export function listGlobalMcpServers(): McpServerRow[] {
 	return toPlainList<McpServerRow>(
-		db.prepare("SELECT * FROM mcp_servers WHERE workspace_id = ? ORDER BY created_at ASC").all(workspaceId),
+		db.prepare("SELECT * FROM mcp_servers WHERE is_global = 1 ORDER BY created_at ASC").all(),
 	);
 }
 
@@ -28,15 +50,17 @@ export function insertMcpServer(input: {
 	transport: McpTransport;
 	command?: string | null;
 	args?: string[];
+	env?: Record<string, string>;
 	url?: string | null;
 	headers?: Record<string, string>;
 	enabled?: boolean;
+	is_global?: boolean;
 }): McpServerRow {
 	const id = `mcp_${crypto.randomUUID().slice(0, 10)}`;
 	const now = Date.now();
 	db.prepare(`
-    INSERT INTO mcp_servers (id, workspace_id, name, transport, command, args_json, url, headers_json, enabled, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO mcp_servers (id, workspace_id, name, transport, command, args_json, env_json, url, headers_json, enabled, is_global, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
 		id,
 		input.workspace_id,
@@ -44,9 +68,11 @@ export function insertMcpServer(input: {
 		input.transport,
 		input.command ?? null,
 		JSON.stringify(input.args ?? []),
+		JSON.stringify(input.env ?? {}),
 		input.url ?? null,
 		JSON.stringify(input.headers ?? {}),
 		input.enabled === false ? 0 : 1,
+		input.is_global ? 1 : 0,
 		now,
 		now,
 	);
@@ -58,7 +84,16 @@ export function updateMcpServer(
 	patch: Partial<
 		Pick<
 			McpServerRow,
-			"name" | "transport" | "command" | "args_json" | "url" | "headers_json" | "enabled" | "disabled_tools_json"
+			| "name"
+			| "transport"
+			| "command"
+			| "args_json"
+			| "env_json"
+			| "url"
+			| "headers_json"
+			| "enabled"
+			| "is_global"
+			| "disabled_tools_json"
 		>
 	>,
 ): McpServerRow | undefined {
@@ -67,16 +102,18 @@ export function updateMcpServer(
 	const now = Date.now();
 	db.prepare(`
     UPDATE mcp_servers
-    SET name = ?, transport = ?, command = ?, args_json = ?, url = ?, headers_json = ?, enabled = ?, disabled_tools_json = ?, updated_at = ?
+    SET name = ?, transport = ?, command = ?, args_json = ?, env_json = ?, url = ?, headers_json = ?, enabled = ?, is_global = ?, disabled_tools_json = ?, updated_at = ?
     WHERE id = ?
   `).run(
 		patch.name ?? cur.name,
 		patch.transport ?? cur.transport,
 		patch.command !== undefined ? patch.command : cur.command,
 		patch.args_json ?? cur.args_json,
+		patch.env_json ?? cur.env_json ?? "{}",
 		patch.url !== undefined ? patch.url : cur.url,
 		patch.headers_json ?? cur.headers_json,
 		patch.enabled ?? cur.enabled,
+		patch.is_global !== undefined ? patch.is_global : (cur.is_global ?? 0),
 		patch.disabled_tools_json ?? cur.disabled_tools_json ?? "[]",
 		now,
 		id,
@@ -121,6 +158,13 @@ export function updateMcpServerProbe(
 	if (sets.length === 0) return cur;
 	values.push(id);
 	db.prepare(`UPDATE mcp_servers SET ${sets.join(", ")} WHERE id = ?`).run(...values);
+	return getMcpServerById(id);
+}
+
+export function updateMcpServerOAuth(id: string, oauthJson: string): McpServerRow | undefined {
+	const cur = getMcpServerById(id);
+	if (!cur) return undefined;
+	db.prepare("UPDATE mcp_servers SET oauth_json = ?, updated_at = ? WHERE id = ?").run(oauthJson, Date.now(), id);
 	return getMcpServerById(id);
 }
 

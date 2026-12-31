@@ -113,7 +113,7 @@ export function NewSessionModal() {
 			const updatedPacks = await applySelectedPacks(pickedWorkspace.id);
 			const res = await api.createSession(pickedWorkspace.id, {
 				title: sessionTitle.trim() || undefined,
-				roleProfile: "general",
+				roleProfile: "worker",
 				enableRecommendedToolpacks: false,
 			});
 

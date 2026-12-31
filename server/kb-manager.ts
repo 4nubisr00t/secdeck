@@ -200,6 +200,11 @@ export class KbManager {
 		return items;
 	}
 
+	invalidateCache(sourceId?: string): void {
+		if (sourceId) this.indexCache.delete(sourceId);
+		else this.indexCache.clear();
+	}
+
 	listSources(workspaceId: string): KbSourceRow[] {
 		return this.ensureDefaultSources(workspaceId);
 	}

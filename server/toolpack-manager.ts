@@ -1641,15 +1641,6 @@ export class ToolpackManager {
 					pushPending(`环境变量 ${key} 的值依赖未设置的占位（当前为 ${value}）；请设置对应环境变量后重新绑定或手动填写`);
 				}
 			}
-			if (Object.keys(expandedEnv).length > 0) {
-				const assignments = Object.entries(expandedEnv)
-					.map(([key, value]) => `${key}=${value}`)
-					.join("; ");
-				pushPending(
-					`当前 MCP 存储不支持持久化 env，请手动在运行时配置 ${assignments}；该条目不会自动带上这些环境变量`,
-				);
-				notes.push("模板声明了 env，但 mcp_servers 表暂无 env 列（db.ts 属 B 的范围），本次绑定未写入 env。");
-			}
 		} else {
 			const target = parseLoopbackTarget(template.url);
 			const port = template.portHint ?? target?.port;
@@ -1679,12 +1670,19 @@ export class ToolpackManager {
 			serverId = existing.id;
 			notes.push("已存在同名或同 URL 的 MCP 条目，复用现有绑定（未重复创建）");
 		} else {
+			const persistedEnv: Record<string, string> = {};
+			for (const [key, value] of Object.entries(expandedEnv)) {
+				if (value && !hasUnresolvedPlaceholder(value)) {
+					persistedEnv[key] = value;
+				}
+			}
 			const row = insertMcpServer({
 				workspace_id: workspaceId,
 				name: template.name,
 				transport: template.transport,
 				command: template.transport === "stdio" ? dbCommand : null,
 				args: template.transport === "stdio" ? dbArgs : [],
+				env: template.transport === "stdio" ? persistedEnv : {},
 				url: template.transport === "http" ? template.url ?? null : null,
 				enabled: true,
 			});
@@ -1722,12 +1720,29 @@ export class ToolpackManager {
 		return tools;
 	}
 
-	getEnabledPromptAddon(workspaceId: string, focusPacks?: string[]): string {
+	getEnabledPromptAddon(
+		workspaceId: string,
+		focusPacks?: string[],
+		opts?: { compact?: boolean },
+	): string {
 		const defs = resolveToolpackDefinitions();
 		const stateMap = this.getMergedState(workspaceId, defs);
 		const focusSet = focusPacks && focusPacks.length > 0 ? new Set(focusPacks) : null;
 		const isPackActive = (packId: string) =>
 			focusSet ? focusSet.has(packId) : Boolean(stateMap.get(packId)?.enabled);
+
+		// Compact lean index for main combat sessions (cuts ~3KB boilerplate -> ~180 chars)
+		// while preserving full domain SOP when focusPacks are explicitly scoped or compact=false.
+		if (opts?.compact && !focusSet) {
+			const enabledIds = defs.filter((d) => isPackActive(d.id)).map((d) => d.id);
+			if (enabledIds.length === 0) return "";
+			return [
+				"<enabled_toolpacks>",
+				`已启能力包：${enabledIds.join(", ")}（专项工具或方法论按需通过 tool_search / skill_search 查询；日常分析直接用 bash、文件工具与直连 MCP）。`,
+				"</enabled_toolpacks>",
+			].join("\n");
+		}
+
 		const mcpServers = listMcpServersByWorkspace(workspaceId);
 		const activeNotes: string[] = [];
 		if (isPackActive("codec-pack")) {

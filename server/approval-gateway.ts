@@ -53,8 +53,11 @@ const READ_ONLY_TOOLS = new Set([
 	"skill_search",
 	"skill_read",
 	"browser_snapshot",
+	"browser_screenshot",
 	"browser_network",
 	"browser_get_cookies",
+	"web_search",
+	"web_fetch",
 	"todo_write",
 	"kb_list",
 	"kb_search",
@@ -80,8 +83,19 @@ const NON_HOST_EXTENSIONS = new Set([
 	"ts", "tsx", "js", "jsx", "mjs", "cjs", "json", "md", "txt", "log", "sh", "bash", "py", "rb", "go",
 	"yaml", "yml", "toml", "ini", "conf", "cfg", "xml", "html", "htm", "css", "csv",
 	"nmap", "gnmap", "lst", "list", "wordlists", "db", "sqlite", "tar", "gz", "zip",
-	"png", "jpg", "jpeg", "svg", "pdf", "ps1", "bat", "cmd", "exe", "dll", "so",
+	"png", "jpg", "jpeg", "svg", "pdf", "ps1", "bat", "cmd", "exe", "dll", "so", "elf", "bin", "o", "a",
+	"c", "h", "cpp", "hpp", "rs", "java", "class", "jar", "pyc", "asm", "s",
 	"lock", "env", "pid", "out", "err", "tmp", "bak", "pcap", "cap",
+]);
+
+// Common network TLDs & local suffixes used when scanning bare non-URL tokens in shell commands.
+// URLs (http/https) and IPv4 addresses are always extracted unconditionally.
+const KNOWN_NETWORK_TLDS = new Set([
+	"com", "org", "net", "edu", "gov", "mil", "int", "io", "co", "ai", "dev", "app", "cloud",
+	"tech", "xyz", "me", "info", "biz", "top", "vip", "site", "online", "store", "shop", "pro",
+	"cc", "tv", "gg", "sh", "to", "uk", "us", "cn", "jp", "de", "fr", "ru", "kr", "hk", "tw", "sg",
+	"eu", "au", "ca", "in", "br", "nl", "se", "ch", "it", "es", "pl", "ua",
+	"local", "localhost", "lan", "internal", "corp", "home", "arpa", "test", "example", "invalid", "onion",
 ]);
 
 const DESTRUCTIVE_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
@@ -96,9 +110,34 @@ const DESTRUCTIVE_PATTERNS: Array<{ pattern: RegExp; label: string }> = [
 ];
 
 const MNT_WRITE_PATTERNS: RegExp[] = [
-	/(?:>>?|tee\s+(?:-a\s+)?|--output(?:=|\s+)|-o[NXGSA]?\s+|-w\s+|--log(?:=|\s+))\s*['"]?\/mnt\/[a-z]\//i,
-	/\b(?:cp|mv|curl\s+[^|]*-o|wget\s+[^|]*-O)\b[^\n]*['"]?\/mnt\/[a-z]\//i,
+	/(?:>>?|tee\s+(?:-a\s+)?|--output(?:=|\s+)|-o[NXGSA]?\s+|-w\s+|--log(?:=|\s+))\s*['"]?(\/mnt\/[a-z]\/[^\s'"|;&)]*)/gi,
+	/\b(?:cp|mv|curl\s+[^|]*-o|wget\s+[^|]*-O)\b[^\n]*['"]?(\/mnt\/[a-z]\/[^\s'"|;&)]*)/gi,
 ];
+
+function windowsDirToWslPrefix(winDir: string): string | null {
+	const m = /^([a-zA-Z]):[\\/](.*)$/.exec(winDir.trim());
+	if (!m) return null;
+	const drive = m[1].toLowerCase();
+	const rest = m[2].replace(/\\/g, "/").replace(/\/+$/, "");
+	return `/mnt/${drive}/${rest}`.toLowerCase();
+}
+
+function hasForbiddenMntWrite(command: string, workspaceRootDir?: string): boolean {
+	const allowedPrefix = workspaceRootDir ? windowsDirToWslPrefix(workspaceRootDir) : null;
+	for (const pattern of MNT_WRITE_PATTERNS) {
+		pattern.lastIndex = 0;
+		let match: RegExpExecArray | null;
+		while ((match = pattern.exec(command)) !== null) {
+			const targetPath = (match[1] || "").toLowerCase().replace(/\/+$/, "");
+			if (!targetPath) continue;
+			if (allowedPrefix && (targetPath === allowedPrefix || targetPath.startsWith(`${allowedPrefix}/`))) {
+				continue;
+			}
+			return true;
+		}
+	}
+	return false;
+}
 
 function ipv4ToUint32(ip: string): number | null {
 	const parts = ip.split(".");
@@ -163,9 +202,14 @@ function extractNetworkTargets(command: string, ignoredTokens: Set<string>): { i
 	const domainRegex = /(?<![a-zA-Z0-9_.\/-])([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+)(?::\d{1,5})?(?![a-zA-Z0-9_.-])/g;
 	while ((match = domainRegex.exec(cleaned)) !== null) {
 		const host = match[1].toLowerCase();
+		const afterIdx = match.index + match[0].length;
+		const trailing = cleaned.slice(afterIdx, afterIdx + 4);
+		// Skip code method calls / indexing / member assignment like bytes.fromhex(...), elf.got[...]
+		if (/^\s*[(\[=]/.test(trailing)) continue;
 		if (ipv4ToUint32(host) !== null || ignoredTokens.has(host)) continue;
 		const lastLabel = host.split(".").pop() ?? "";
 		if (NON_HOST_EXTENSIONS.has(lastLabel) || /^\d+(?:\.\d+)+$/.test(host)) continue;
+		if (!KNOWN_NETWORK_TLDS.has(lastLabel)) continue;
 		domains.add(host);
 	}
 
@@ -201,15 +245,11 @@ export function checkCommandBoundary(command: string, ws: WorkspaceRow): { ok: b
 		}
 	}
 
-	if (backend !== "docker") {
-		for (const pattern of MNT_WRITE_PATTERNS) {
-			if (pattern.test(command)) {
-				return {
-					ok: false,
-					reason: "Writing WSL2 outputs to /mnt/<drive>/ is forbidden. Store WSL2 outputs under ~/pentest-workspace/output/.",
-				};
-			}
-		}
+	if (backend !== "docker" && hasForbiddenMntWrite(command, ws.root_dir)) {
+		return {
+			ok: false,
+			reason: "Writing WSL2 outputs outside the workspace onto /mnt/<drive>/ is forbidden. Write inside the workspace or under /tmp / ~/pentest-workspace/output/.",
+		};
 	}
 
 	const { config, error } = loadWorkspaceScope(ws);
@@ -292,14 +332,30 @@ export function checkUrlAgainstWorkspaceScope(ws: WorkspaceRow, targetUrl: strin
 	return { ok: true };
 }
 
+/**
+ * Translates WSL `/mnt/<drive>/...` paths into Windows `<DRIVE>:\...` paths when running
+ * on a Windows host so built-in host tools (`read`, `write`, `edit`, `grep`, `find`, `ls`)
+ * and `checkFileWriteBoundary` seamlessly accept Linux paths produced during WSL2 workflows.
+ */
+export function normalizeWslHostPath(rawTarget: string, platform: NodeJS.Platform = process.platform): string {
+	const trimmed = String(rawTarget || "").trim();
+	if (!trimmed || platform !== "win32") return trimmed;
+	const m = /^\/mnt\/([a-zA-Z])(?:\/(.*))?$/.exec(trimmed);
+	if (!m) return trimmed;
+	const drive = m[1].toUpperCase();
+	const rest = (m[2] || "").replace(/\//g, "\\");
+	return rest ? `${drive}:\\${rest}` : `${drive}:\\`;
+}
+
 export function checkFileWriteBoundary(
 	rawTarget: string,
 	ws: WorkspaceRow,
 ): { ok: boolean; canonicalTarget?: string; reason?: string } {
-	if (!rawTarget.trim()) return { ok: true };
-	const resolvedRaw = path.isAbsolute(rawTarget)
-		? rawTarget
-		: path.resolve(ws.root_dir, rawTarget);
+	const normalizedInput = normalizeWslHostPath(rawTarget);
+	if (!normalizedInput) return { ok: true };
+	const resolvedRaw = path.isAbsolute(normalizedInput)
+		? normalizedInput
+		: path.resolve(ws.root_dir, normalizedInput);
 	const canonicalTarget = canonicalFilesystemPathSync(resolvedRaw);
 	const canonicalRoot = canonicalFilesystemPathSync(ws.root_dir);
 
@@ -412,6 +468,21 @@ export class ApprovalGateway {
 				}
 
 				const inputObj = (event.input ?? {}) as Record<string, unknown>;
+				// Normalize WSL `/mnt/<drive>/...` paths in-place for host-side filesystem tools
+				if (
+					(event.toolName === "read" ||
+						event.toolName === "write" ||
+						event.toolName === "edit" ||
+						event.toolName === "grep" ||
+						event.toolName === "find" ||
+						event.toolName === "ls") &&
+					typeof inputObj.path === "string"
+				) {
+					const converted = normalizeWslHostPath(inputObj.path);
+					if (converted && converted !== inputObj.path) {
+						inputObj.path = converted;
+					}
+				}
 				const argsPreview = formatArgsPreview(inputObj);
 				const command = typeof inputObj.command === "string" ? inputObj.command : undefined;
 

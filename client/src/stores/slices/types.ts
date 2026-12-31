@@ -9,6 +9,7 @@ import type {
 	ContextUsageInfo,
 	DeferredTask,
 	ExecutionEnvProbe,
+	ExportModalTarget,
 	KbPreset,
 	KbSource,
 	McpPreset,
@@ -72,10 +73,12 @@ export interface UiSlice {
 	guideOpen: boolean;
 	newSessionModalOpen: boolean;
 	folderPickerOpen: boolean;
+	exportModalTarget: ExportModalTarget | null;
 	browserCardCollapsed: boolean;
 	toast: string | null;
 	theme: UiTheme;
 	pinnedModels: string[];
+	webSearchEnabled: boolean;
 	commandPaletteOpen: boolean;
 
 	toggleSidebar: () => void;
@@ -102,26 +105,35 @@ export interface UiSlice {
 	closeNewSessionModal: () => void;
 	openFolderPicker: () => void;
 	closeFolderPicker: () => void;
+	openExportModal: (target: ExportModalTarget) => void;
+	closeExportModal: () => void;
 	resetLayout: () => void;
 	setBrowserCardCollapsed: (collapsed: boolean) => void;
 	showToast: (msg: string) => void;
 	setWorkspaceMode: (mode: WorkspaceMode) => void;
 	setTheme: (theme: UiTheme) => void;
 	togglePinnedModel: (modelKey: string) => void;
+	setWebSearchEnabled: (enabled: boolean) => void;
+	toggleWebSearch: () => void;
 	setCommandPaletteOpen: (open: boolean) => void;
 	toggleCommandPalette: () => void;
 }
+
+export type OpsGraphScopeMode = "session" | "workspace";
 
 export interface OpsCanvasSlice {
 	opsOpen: boolean;
 	opsFullscreen: boolean;
 	opsWidth: number;
 	opsViewMode: OpsViewMode;
+	opsGraphScope: OpsGraphScopeMode;
 	selectedOpsNodeId: string | null;
 	openNodeWindows: string[];
 	activeNodeWindowId: string | null;
 	ledgerDrawerOpen: boolean;
 	opsGraph: OpsGraphSnapshot | null;
+	opsGraphCache: Record<string, OpsGraphSnapshot>;
+	opsGraphOwnerKey: string | null;
 	branchLiveStreams: Record<string, BranchLiveStream>;
 	workspaceEventSeq: number;
 
@@ -131,6 +143,8 @@ export interface OpsCanvasSlice {
 	toggleOpsFullscreen: () => void;
 	setOpsWidth: (w: number) => void;
 	setOpsViewMode: (mode: OpsViewMode) => void;
+	setOpsGraphScope: (scope: OpsGraphScopeMode) => void;
+	refreshActiveOpsGraph: () => Promise<void>;
 	setSelectedOpsNodeId: (nodeId: string | null) => void;
 	openNodeWindow: (nodeId: string) => void;
 	closeNodeWindow: (nodeId: string) => void;
@@ -208,6 +222,9 @@ export interface WorkspaceSlice {
 
 export interface SessionChatSlice {
 	wsConnected: boolean;
+	sessionLoading: boolean;
+	turnsLoadedSessionId: string | null;
+	turnsCache: Record<string, ChatTurnItem[]>;
 	currentModel: { provider: string; id: string; name?: string } | null;
 	thinkingLevel: ThinkingLevel;
 	currentRoleProfile: string;
@@ -219,15 +236,17 @@ export interface SessionChatSlice {
 	sessionStats: SessionUsageStats | null;
 	pendingApprovals: ApprovalRequest[];
 	subagents: SubagentRun[];
+	activeSubagentRunId: string | null;
 	subagentProgress: Record<string, { role: string; toolName: string; eventType: string }>;
 	deferredTasks: DeferredTask[];
 	streamRetryNotice: StreamRetryNotice | null;
 
 	setWsConnected: (connected: boolean) => void;
-	resetSessionRuntimeState: () => void;
+	resetSessionRuntimeState: (nextSessionId?: string | null) => void;
 	handleWsMessage: (msg: Record<string, unknown>) => void;
 	appendUserTurn: (text: string, images?: PromptImageAttachment[]) => void;
 	setSubagents: (fn: (prev: SubagentRun[]) => SubagentRun[]) => void;
+	setActiveSubagentRunId: (runId: string | null) => void;
 	setCurrentRoleProfile: (profileId: string) => void;
 }
 

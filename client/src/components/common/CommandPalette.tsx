@@ -86,6 +86,7 @@ const NODE_TYPE_LABEL: Record<OpsNodeType, string> = {
 	report: "报告",
 	group: "分组",
 	analysis: "分析",
+	leader: "领域指挥",
 };
 
 const GROUP_ICON: Record<CommandGroupId, LucideIcon> = {
@@ -106,6 +107,7 @@ const NODE_TYPE_ICON: Record<OpsNodeType, LucideIcon> = {
 	report: FileText,
 	group: FolderTree,
 	analysis: Brain,
+	leader: Sparkles,
 };
 
 const MAX_RECENT_SESSIONS = 30;
@@ -335,10 +337,10 @@ export function CommandPalette(props: CommandPaletteProps): React.ReactElement |
 			{
 				id: "session:export",
 				group: "session",
-				title: "导出当前会话为 Markdown",
+				title: "导出对话日志（MD / PDF / JSON / JSONL）",
 				icon: Download,
-				desc: "将当前会话记录导出为 Markdown 文档",
-				keywords: "export markdown md 导出 保存 下载 会话 报告",
+				desc: "导出完整主会话与子代理对话日志，方便提交比赛材料",
+				keywords: "export markdown md pdf html json jsonl 导出 保存 下载 会话 报告 日志 比赛 材料",
 				run: onExportSession,
 			},
 		);

@@ -118,19 +118,26 @@ test("Lean direct tools: partitions 44+ workspace tools into <= 16 direct core t
 		makeStub(`mcp__ida__fn_${i}`, `IDA Pro reverse helper ${i}`),
 	);
 
-	// Without mounted target source, source_grep/source_read are deferred too
+	// Without mounted target source, only ultra-lean combat/orchestration core tools are direct;
+	// canvas/kb/skill/browser/codec/ops/memory/source are deferred behind tool_search + tool_invoke.
 	const split = agentFactoryMod.partitionWorkspaceCustomTools(allCustom, { hasTargetSource: false });
-	assert.equal(split.directCoreTools.length, 12);
-	assert.equal(split.deferredDomainTools.length, 12);
+	assert.equal(split.directCoreTools.length, 2);
+	assert.deepEqual(
+		split.directCoreTools.map((t) => t.name).sort(),
+		["list_subagents", "spawn_subagent"],
+	);
+	assert.equal(split.deferredDomainTools.length, 22);
 
 	const part = toolSearchMod.buildDynamicToolSearch({
 		coreTools: split.directCoreTools,
 		deferredTools: split.deferredDomainTools,
 		mcpTools,
 	});
-	// 12 core + 4 direct MCP = 16 direct tools (+ 2 search/invoke meta-tools), 18 deferred tools!
+	// 2 core + 4 direct MCP = 6 direct tools (+ 2 search/invoke meta-tools), 28 deferred tools!
 	assert.ok(part.directTools.length <= toolSearchMod.MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS);
-	assert.equal(part.deferredCount, 18);
+	assert.equal(part.deferredCount, 28);
+	assert.ok(part.deferredNames.includes("canvas_upsert_node"));
+	assert.ok(part.deferredNames.includes("skill_search"));
 	assert.ok(part.deferredNames.includes("browser_navigate"));
 	assert.ok(part.deferredNames.includes("codec_jwt_decode"));
 	assert.ok(part.deferredNames.includes("ops_asset_upsert"));

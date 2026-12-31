@@ -60,12 +60,19 @@ function execFileAsync(
 	file: string,
 	args: string[],
 	timeoutMs = 1800,
+	extraEnv?: Record<string, string>,
 ): Promise<{ ok: boolean; stdout: string; stderr: string; code: number | null }> {
 	return new Promise((resolve) => {
 		execFile(
 			file,
 			args,
-			{ timeout: timeoutMs, windowsHide: true, encoding: "buffer", maxBuffer: 512 * 1024 },
+			{
+				timeout: timeoutMs,
+				windowsHide: true,
+				encoding: "buffer",
+				maxBuffer: 512 * 1024,
+				...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}),
+			},
 			(err, stdoutBuf, stderrBuf) => {
 				const rawOut = Buffer.isBuffer(stdoutBuf) ? stdoutBuf : Buffer.from(String(stdoutBuf || ""));
 				const rawErr = Buffer.isBuffer(stderrBuf) ? stderrBuf : Buffer.from(String(stderrBuf || ""));
@@ -82,6 +89,42 @@ function execFileAsync(
 			},
 		);
 	});
+}
+
+function parseWslDistroLines(stdout: string): string[] {
+	return stdout
+		.split(/\r?\n/)
+		.map((s) => s.replace(/^\uFEFF/, "").replace(/\u0000/g, "").trim())
+		.filter(Boolean);
+}
+
+function parseWslVerboseDistros(stdout: string): string[] {
+	const out: string[] = [];
+	for (const rawLine of stdout.split(/\r?\n/)) {
+		const line = rawLine.replace(/^\uFEFF/, "").replace(/\u0000/g, "").trim();
+		if (!line || /^NAME\s+STATE/i.test(line)) continue;
+		const cleaned = line.replace(/^\*\s*/, "").trim();
+		const name = cleaned.split(/\s+/)[0]?.trim();
+		if (name && DISTRO_RE.test(name)) out.push(name);
+	}
+	return out;
+}
+
+async function probeWslDistrosOnWin32(): Promise<{ ok: boolean; distros: string[] }> {
+	// Windows WslService cold-start after sleep/idle routinely takes 2-5s; allow 6s + 1 retry.
+	const wslEnv = { WSL_UTF8: "1" };
+	let res = await execFileAsync("wsl.exe", ["-l", "-q"], 6000, wslEnv);
+	let distros = res.ok ? parseWslDistroLines(res.stdout) : [];
+	if (distros.length > 0) return { ok: true, distros };
+
+	// Retry once on cold-start timeout / transient empty stdout, falling back to `-l -v`.
+	res = await execFileAsync("wsl.exe", ["-l", "-q"], 5000, wslEnv);
+	distros = res.ok ? parseWslDistroLines(res.stdout) : [];
+	if (distros.length > 0) return { ok: true, distros };
+
+	const verbose = await execFileAsync("wsl.exe", ["-l", "-v"], 5000, wslEnv);
+	distros = verbose.ok ? parseWslVerboseDistros(verbose.stdout) : [];
+	return { ok: verbose.ok && distros.length > 0, distros };
 }
 
 function killWindowsProcessTree(pid: number): void {
@@ -199,6 +242,76 @@ export function validateExecBackendUpdate(
 	return { backend: nextBackend, config: merged };
 }
 
+export const DEFAULT_BASH_TIMEOUT_SEC = 120;
+export const MAX_BASH_TIMEOUT_SEC = 300;
+
+export function resolveEffectiveBashTimeoutSec(requestedTimeout?: number): number {
+	if (typeof requestedTimeout === "number" && Number.isFinite(requestedTimeout) && requestedTimeout > 0) {
+		return Math.min(Math.max(1, Math.ceil(requestedTimeout)), MAX_BASH_TIMEOUT_SEC);
+	}
+	return DEFAULT_BASH_TIMEOUT_SEC;
+}
+
+/**
+ * Guard against accidental whole-filesystem root scans under WSL2 (where `/` traverses
+ * Windows DrvFs `/mnt/c..g` and stalls the shell for 15-30 minutes).
+ */
+export function detectDangerousRootScan(command: string, backend: ExecBackendType): string | null {
+	if (backend !== "wsl") return null;
+	const raw = String(command || "").trim();
+	if (!raw) return null;
+
+	const stripped = raw
+		.replace(/'[^']*'/g, "''")
+		.replace(/"(?:\\.|[^"\\])*"/g, '""');
+
+	const segments = stripped.split(/(?:&&|\|\||[;|\n])+/);
+	for (const seg of segments) {
+		const s = seg.trim();
+		if (!s) continue;
+
+		if (/(?:^|\s)(?:sudo\s+)?find\s+(?:-[HLP]\s+)*\/(?:\s|$)/.test(s)) {
+			const hasSafeGuard =
+				/(?:^|\s)-(?:xdev|mount)\b/.test(s) ||
+				/\/mnt\b[\s\S]*-prune\b/.test(s) ||
+				/-maxdepth\s+[01]\b/.test(s);
+			if (!hasSafeGuard) {
+				return (
+					"安全超时拦截（WSL2 防扫根保护）：检测到在 WSL2 下对根目录 `/` 执行无限制 `find /`。" +
+					"WSL2 的 `/` 包含 Windows 磁盘挂载点 `/mnt/c..g`，全盘扫描会导致终端卡死 10-30 分钟。" +
+					"请改用限定目录（如 `find .`、`find /tmp`、`find /usr`）或加上 `-xdev` 参数。"
+				);
+			}
+		}
+
+		if (/(?:^|\s)(?:sudo\s+)?(?:grep|egrep|fgrep)\b/.test(s)) {
+			const isRecursive = /(?:^|\s)-[a-zA-Z]*[rR][a-zA-Z]*\b/.test(s) || /--recursive\b/.test(s);
+			const targetsRoot = /(?:^|\s)\/(?:\s|$)/.test(s);
+			const excludesMnt = /--exclude-dir(?:=|\s+)['"]?\/?mnt\b/.test(raw);
+			if (isRecursive && targetsRoot && !excludesMnt) {
+				return (
+					"安全超时拦截（WSL2 防扫根保护）：检测到在 WSL2 下对根目录 `/` 执行递归 `grep -r/-R ... /`。" +
+					"这会递归扫描 Windows 挂载盘 `/mnt/c..g` 并导致命令长时间挂死。" +
+					"请将搜索路径缩小到工作区 `.` 或具体目录（如 `/etc`、`/tmp`），或添加 `--exclude-dir=/mnt`。"
+				);
+			}
+		}
+
+		if (/(?:^|\s)(?:sudo\s+)?rg\b/.test(s)) {
+			const targetsRoot = /(?:^|\s)\/(?:\s|$)/.test(s);
+			const hasOneFs = /--one-file-system\b/.test(s) || /(?:^|\s)-[a-zA-Z]*x[a-zA-Z]*\b/.test(s);
+			if (targetsRoot && !hasOneFs) {
+				return (
+					"安全超时拦截（WSL2 防扫根保护）：检测到在 WSL2 下对根目录 `/` 执行 `rg ... /`。" +
+					"请将路径缩小到具体目录，或加上 `--one-file-system`。"
+				);
+			}
+		}
+	}
+
+	return null;
+}
+
 function spawnStreamingCommand(
 	file: string,
 	args: string[],
@@ -222,6 +335,7 @@ function spawnStreamingCommand(
 		let timedOut = false;
 		let timeoutHandle: NodeJS.Timeout | undefined;
 		let settled = false;
+		const effectiveTimeoutSec = resolveEffectiveBashTimeoutSec(options.timeout);
 
 		const killChild = () => {
 			if (!child.pid) return;
@@ -240,12 +354,10 @@ function spawnStreamingCommand(
 			}
 		};
 
-		if (options.timeout !== undefined && options.timeout > 0) {
-			timeoutHandle = setTimeout(() => {
-				timedOut = true;
-				killChild();
-			}, options.timeout * 1000);
-		}
+		timeoutHandle = setTimeout(() => {
+			timedOut = true;
+			killChild();
+		}, effectiveTimeoutSec * 1000);
 
 		child.stdout?.on("data", (chunk: Buffer) => options.onData(chunk));
 		child.stderr?.on("data", (chunk: Buffer) => options.onData(chunk));
@@ -279,7 +391,7 @@ function spawnStreamingCommand(
 				return;
 			}
 			if (timedOut) {
-				reject(new Error(`timeout:${options.timeout}`));
+				reject(new Error(`timeout:${effectiveTimeoutSec}`));
 				return;
 			}
 			resolve({ exitCode: code });
@@ -291,24 +403,19 @@ export { generateDockerScopeFirewallScript } from "./scope-firewall.js";
 
 export class ExecutionBackendManager {
 	async probeEnvironment(): Promise<ExecutionEnvProbe> {
-		const [wslRes, dockerVerRes, dockerPsRes] = await Promise.all([
+		const [wslProbe, dockerVerRes, dockerPsRes] = await Promise.all([
 			process.platform === "win32"
-				? execFileAsync("wsl.exe", ["-l", "-q"], 1500)
-				: Promise.resolve({ ok: false, stdout: "", stderr: "", code: null }),
-			execFileAsync("docker", ["--version"], 1500),
+				? probeWslDistrosOnWin32()
+				: Promise.resolve({ ok: false, distros: [] as string[] }),
+			execFileAsync("docker", ["--version"], 3000),
 			execFileAsync(
 				"docker",
 				["ps", "-a", "--format", "{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.State}}\t{{.Label \"secdeck.managed\"}}"],
-				2000,
+				4000,
 			),
 		]);
 
-		const allDistros = wslRes.ok
-			? wslRes.stdout
-					.split(/\r?\n/)
-					.map((s) => s.trim())
-					.filter(Boolean)
-			: [];
+		const allDistros = wslProbe.ok ? wslProbe.distros : [];
 		const filteredDistros = allDistros.filter(
 			(d) => d !== "docker-desktop" && d !== "docker-desktop-data",
 		);
@@ -332,7 +439,7 @@ export class ExecutionBackendManager {
 
 		return {
 			platform: process.platform,
-			wslAvailable: process.platform === "win32" && wslRes.ok && wslDistros.length > 0,
+			wslAvailable: process.platform === "win32" && wslProbe.ok && wslDistros.length > 0,
 			wslDistros,
 			dockerAvailable: dockerVerRes.ok,
 			dockerVersion: dockerVerRes.ok ? dockerVerRes.stdout.trim() : "",
@@ -491,15 +598,29 @@ export class ExecutionBackendManager {
 		const config = parseExecConfig(ws);
 
 		if (backend === "host") {
-			return createLocalBashOperations();
+			const localOps = createLocalBashOperations();
+			return {
+				exec: (command, cwd, options) =>
+					localOps.exec(command, cwd, {
+						...options,
+						timeout: resolveEffectiveBashTimeoutSec(options.timeout),
+					}),
+			};
 		}
 
 		if (backend === "wsl") {
 			return {
 				exec: async (command, cwd, options) => {
+					const rootScanBlock = detectDangerousRootScan(command, "wsl");
+					if (rootScanBlock) {
+						options.onData(Buffer.from(`${rootScanBlock}\n`, "utf8"));
+						return { exitCode: 126 };
+					}
+					// Use `--exec` (execve directly) rather than `--` so wsl.exe never runs an extra outer shell
+					// that prematurely expands `$?`, `\"`, or heredoc variables.
 					const wslArgs = config.wslWorkdir
-						? ["-d", config.wslDistro, "--", "bash", "-lc", `${formatLinuxCd(config.wslWorkdir)} && ${command}`]
-						: ["-d", config.wslDistro, "--cd", cwd, "--", "bash", "-lc", command];
+						? ["-d", config.wslDistro, "--exec", "bash", "-lc", `${formatLinuxCd(config.wslWorkdir)} && ${command}`]
+						: ["-d", config.wslDistro, "--cd", cwd, "--exec", "bash", "-lc", command];
 					return spawnStreamingCommand("wsl.exe", wslArgs, cwd, options);
 				},
 			};
@@ -525,8 +646,6 @@ export class ExecutionBackendManager {
 	}
 
 	createBashToolForWorkspace(ws: WorkspaceRow): ToolDefinition | null {
-		const backend: ExecBackendType = ws.exec_backend || "host";
-		if (backend === "host") return null;
 		return createBashToolDefinition(ws.root_dir, {
 			operations: this.createBashOperations(ws),
 		}) as unknown as ToolDefinition;
@@ -555,7 +674,7 @@ export class ExecutionBackendManager {
 						"网络视角提示：http_inspect 与内置浏览器运行在宿主机进程；若目标仅在 WSL2 内部网络可达，请直接在 bash 中使用 curl/Python 发包。",
 						config.wslWorkdir
 							? `默认工作目录：${config.wslWorkdir}。`
-							: `当前工作区已自动映射为命令工作目录（扫描产物建议写至 ~/pentest-workspace/output/）。`,
+							: `当前工作区已自动映射为 bash 工作目录（对应宿主目录 ${ws.root_dir}）；用 write/edit 工具写临时脚本时请写到工作区内（如 .scratch/solve.py），用 bash 重定向大文件时请写到 /tmp 或 ~/pentest-workspace/output/。`,
 					);
 				} else {
 					lines.push(

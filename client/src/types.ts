@@ -10,6 +10,7 @@ export interface UserPreferences {
 	defaultModel: string;
 	pinnedModels: string[];
 	compactThresholdPct: number;
+	webSearchEnabled?: boolean;
 }
 
 export interface StreamRetryNotice {
@@ -109,6 +110,7 @@ export interface SubagentRun {
 	id: string;
 	workspace_id: string;
 	parent_session_id: string;
+	branch_node_id?: string | null;
 	role: string;
 	task: string;
 	provider: string | null;
@@ -119,6 +121,24 @@ export interface SubagentRun {
 	error: string | null;
 	started_at: number;
 	ended_at: number | null;
+}
+
+export interface SubagentTranscriptMessage {
+	role: string;
+	content: string;
+	thinking?: string;
+	toolCalls?: Array<{ id?: string; name: string; argsText: string }>;
+	timestamp: number | string | null;
+	toolName?: string;
+	isError?: boolean;
+	entryType?: string;
+}
+
+export interface SubagentRunTranscript {
+	run: SubagentRun | null;
+	isLive: boolean;
+	messages: SubagentTranscriptMessage[];
+	siblings: SubagentRun[];
 }
 
 export interface DeferredTask {
@@ -164,9 +184,11 @@ export interface McpServerRow {
 	transport: "stdio" | "http";
 	command: string | null;
 	args_json: string;
+	env_json?: string;
 	url: string | null;
 	headers_json: string;
 	enabled: number;
+	is_global?: number;
 	disabled_tools_json?: string;
 	created_at: number;
 	updated_at: number;
@@ -177,6 +199,18 @@ export interface McpToolSchema {
 	description?: string;
 	/** 原样透传的 JSON Schema（用于从 required 提炼必填参数摘要）。 */
 	inputSchema?: Record<string, unknown>;
+}
+
+export type McpOAuthStatus = "none" | "needs_auth" | "authorized" | "expired";
+
+export interface McpOAuthState {
+	status: McpOAuthStatus;
+	authorized: boolean;
+	hasRefreshToken: boolean;
+	expiresAt: number | null;
+	scope?: string;
+	authorizationServer?: string;
+	clientIdSource?: string;
 }
 
 export interface McpServerState {
@@ -192,6 +226,7 @@ export interface McpServerState {
 	discoveredTools: McpToolPreview[];
 	toolCount: number;
 	lastError: McpErrorInfo | null;
+	oauth?: McpOAuthState;
 }
 
 export type McpProbeStatus = "unverified" | "connected" | "degraded" | "error";
@@ -570,7 +605,8 @@ export type OpsNodeType =
 	| "finding"
 	| "report"
 	| "group"
-	| "analysis";
+	| "analysis"
+	| "leader";
 export type PentestPhase = "recon" | "attack_surface" | "exploitation" | "verification" | "reporting";
 
 export type HumanVerdict = "unreviewed" | "confirmed" | "refuted" | "waived";
@@ -674,6 +710,21 @@ export interface OpsNode {
 	human_verdict?: HumanVerdict;
 	human_hints_json?: string;
 	domain_payload_json?: string;
+	owner_leader_id?: string | null;
+	claimed_by_run_id?: string | null;
+	claimed_by_role?: string | null;
+	claim_expires_at?: number | null;
+	board_rev?: number;
+}
+
+export interface DistilledExperienceDraft {
+	suggestedSlug: string;
+	suggestedTitle: string;
+	targetKind: "skill" | "kb";
+	domain: string;
+	markdown: string;
+	sourceNodeId: string;
+	sourceLabel: string;
 }
 
 export interface OpsEdge {
@@ -813,4 +864,39 @@ export interface ModelTierRouting {
 	reasoningModel: string;
 	fastModel: string;
 	criticModel?: string;
+	reasoningFallbacks?: string[];
+	fastFallbacks?: string[];
+	criticFallbacks?: string[];
 }
+
+export type LogExportFormat = "markdown" | "html" | "json" | "jsonl";
+
+export interface LogExportOptions {
+	format: LogExportFormat;
+	includeSubagents?: boolean;
+	includeThinking?: boolean;
+	includeToolOutputs?: boolean;
+	includeOpsGraph?: boolean;
+}
+
+export interface LogExportStats {
+	mainMessages: number;
+	subagentCount: number;
+	subagentMessages: number;
+	toolCalls: number;
+	opsNodes: number;
+	sha256: string;
+	bytes: number;
+}
+
+export interface LogExportResponse {
+	filename: string;
+	mimeType: string;
+	format: LogExportFormat;
+	content: string;
+	stats: LogExportStats;
+}
+
+export type ExportModalTarget =
+	| { kind: "session"; sessionId: string; title?: string }
+	| { kind: "subagent"; runId: string; role?: string; parentSessionId?: string | null };

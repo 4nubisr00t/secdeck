@@ -21,10 +21,12 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 	guideOpen: false,
 	newSessionModalOpen: false,
 	folderPickerOpen: false,
+	exportModalTarget: null,
 	browserCardCollapsed: false,
 	toast: null,
 	theme: "dark",
 	pinnedModels: [],
+	webSearchEnabled: true,
 	commandPaletteOpen: false,
 
 	toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
@@ -81,6 +83,20 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 		}));
 		api.savePreferences({ pinnedModels: get().pinnedModels }).catch(() => {});
 	},
+	setWebSearchEnabled: (enabled) => {
+		set({ webSearchEnabled: Boolean(enabled) });
+		api.savePreferences({ webSearchEnabled: Boolean(enabled) }).catch(() => {});
+	},
+	toggleWebSearch: () => {
+		const next = !get().webSearchEnabled;
+		set({ webSearchEnabled: next });
+		api.savePreferences({ webSearchEnabled: next }).catch(() => {});
+		get().showToast(
+			next
+				? "已开启联网搜索（web_search / web_fetch 即刻生效）"
+				: "已关闭联网搜索（当前为离线模式）",
+		);
+	},
 	setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
 	toggleCommandPalette: () => set((s) => ({ commandPaletteOpen: !s.commandPaletteOpen })),
 	queueComposerDraft: (text) => set({ pendingComposerDraft: text }),
@@ -110,9 +126,20 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 			settingsOpen: false,
 			guideOpen: false,
 			newSessionModalOpen: false,
+			exportModalTarget: null,
 			folderPickerOpen: true,
 		}),
 	closeFolderPicker: () => set({ folderPickerOpen: false }),
+	openExportModal: (target) =>
+		set({
+			activePanel: null,
+			settingsOpen: false,
+			guideOpen: false,
+			newSessionModalOpen: false,
+			folderPickerOpen: false,
+			exportModalTarget: target,
+		}),
+	closeExportModal: () => set({ exportModalTarget: null }),
 	resetLayout: () =>
 		set({
 			sidebarOpen: true,

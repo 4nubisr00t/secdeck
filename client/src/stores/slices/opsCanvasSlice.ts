@@ -1,17 +1,30 @@
+import { api } from "../../api";
 import type { WorkspaceMode } from "../../types";
 import { applyOpsGraphDelta } from "../ops-delta";
-import type { BranchLiveStream, OpsCanvasSlice, WorkbenchSliceCreator } from "./types";
+import type { BranchLiveStream, OpsCanvasSlice, OpsGraphScopeMode, WorkbenchSliceCreator } from "./types";
 
-export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set) => ({
+export function makeOpsGraphKey(
+	wsId: string | null,
+	scope: OpsGraphScopeMode,
+	sessionId: string | null,
+): string | null {
+	if (!wsId) return null;
+	return scope === "session" ? `${wsId}:session:${sessionId || "none"}` : `${wsId}:workspace`;
+}
+
+export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set, get) => ({
 	opsOpen: false,
 	opsFullscreen: false,
 	opsWidth: 600,
 	opsViewMode: "all",
+	opsGraphScope: "session",
 	selectedOpsNodeId: null,
 	openNodeWindows: [],
 	activeNodeWindowId: null,
 	ledgerDrawerOpen: false,
 	opsGraph: null,
+	opsGraphCache: {},
+	opsGraphOwnerKey: null,
 	branchLiveStreams: {},
 	workspaceEventSeq: 0,
 
@@ -53,6 +66,43 @@ export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set)
 		}),
 	setOpsWidth: (w) => set({ opsWidth: w }),
 	setOpsViewMode: (mode) => set({ opsViewMode: mode }),
+	setOpsGraphScope: (scope) => {
+		const s = get();
+		const nextKey = makeOpsGraphKey(s.activeWsId, scope, s.activeSessionId);
+		const cached = nextKey ? s.opsGraphCache[nextKey] ?? null : null;
+		set({
+			opsGraphScope: scope,
+			selectedOpsNodeId: null,
+			...(cached ? { opsGraph: cached, opsGraphOwnerKey: nextKey } : {}),
+		});
+		void get().refreshActiveOpsGraph();
+	},
+	refreshActiveOpsGraph: async () => {
+		const wsId = get().activeWsId;
+		if (!wsId) return;
+		const sessionId = get().activeSessionId;
+		const scope = get().opsGraphScope;
+		const key = makeOpsGraphKey(wsId, scope, sessionId);
+		try {
+			const res = await api.getOpsGraph(wsId, {
+				sessionId: scope === "session" ? sessionId : undefined,
+				scope,
+			});
+			if (
+				get().activeWsId === wsId &&
+				get().opsGraphScope === scope &&
+				(scope === "workspace" || get().activeSessionId === sessionId)
+			) {
+				set((s) => ({
+					opsGraph: res.graph,
+					opsGraphOwnerKey: key,
+					opsGraphCache: key ? { ...s.opsGraphCache, [key]: res.graph } : s.opsGraphCache,
+				}));
+			}
+		} catch {
+			/* ignore transient graph fetch error */
+		}
+	},
 	setSelectedOpsNodeId: (nodeId) => set({ selectedOpsNodeId: nodeId }),
 	openNodeWindow: (nodeId) =>
 		set((s) => {
@@ -126,11 +176,24 @@ export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set)
 			delete next[nodeId];
 			return { branchLiveStreams: next };
 		}),
-	setOpsGraph: (graph) => set({ opsGraph: graph }),
+	setOpsGraph: (graph) =>
+		set((s) => {
+			const key = makeOpsGraphKey(s.activeWsId, s.opsGraphScope, s.activeSessionId);
+			return {
+				opsGraph: graph,
+				opsGraphOwnerKey: graph ? key : null,
+				opsGraphCache: graph && key ? { ...s.opsGraphCache, [key]: graph } : s.opsGraphCache,
+			};
+		}),
 	applyOpsDelta: (patch) =>
 		set((s) => {
 			if (!s.opsGraph) return {};
-			return { opsGraph: applyOpsGraphDelta(s.opsGraph, patch) };
+			const nextGraph = applyOpsGraphDelta(s.opsGraph, patch);
+			const key = s.opsGraphOwnerKey ?? makeOpsGraphKey(s.activeWsId, s.opsGraphScope, s.activeSessionId);
+			return {
+				opsGraph: nextGraph,
+				opsGraphCache: key ? { ...s.opsGraphCache, [key]: nextGraph } : s.opsGraphCache,
+			};
 		}),
 	recordWorkspaceEventSeq: (seq) =>
 		set((s) => (Number.isFinite(seq) && seq > s.workspaceEventSeq ? { workspaceEventSeq: seq } : {})),

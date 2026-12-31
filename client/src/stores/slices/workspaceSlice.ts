@@ -1,5 +1,6 @@
 import { api } from "../../api";
 import type { UiTheme, WorkspaceMode } from "../../types";
+import { makeOpsGraphKey } from "./opsCanvasSlice";
 import type { WorkbenchSliceCreator, WorkspaceSlice } from "./types";
 
 let workspaceLoadSeq = 0;
@@ -72,6 +73,7 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 			activeWsId: firstWsId,
 			theme: loadedTheme,
 			pinnedModels: Array.isArray(prefs?.pinnedModels) ? prefs.pinnedModels : [],
+			webSearchEnabled: typeof prefs?.webSearchEnabled === "boolean" ? prefs.webSearchEnabled : true,
 			workspaceMode: loadedMode,
 			opsOpen: loadedMode !== "chat",
 			opsFullscreen: loadedMode === "canvas",
@@ -149,61 +151,114 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 			fileContent = "";
 		}
 
+		const nextActiveSessionId =
+			get().activeSessionId && sesRes.sessions.some((ses) => ses.id === get().activeSessionId)
+				? get().activeSessionId
+				: sesRes.sessions[0]?.id || null;
+
+		const currentScope = get().opsGraphScope;
+		let scopedGraph = opsRes.graph;
+		if (currentScope === "session" && nextActiveSessionId) {
+			try {
+				const scopedRes = await api.getOpsGraph(wsId, {
+					sessionId: nextActiveSessionId,
+					scope: "session",
+				});
+				scopedGraph = scopedRes.graph;
+			} catch {
+				/* fallback to workspace snapshot */
+			}
+		}
+
 		if (reqSeq !== workspaceLoadSeq || get().activeWsId !== wsId) return;
 
-		set((s) => ({
-			sessions: sesRes.sessions,
-			sessionsByWorkspace: { ...s.sessionsByWorkspace, [wsId]: sesRes.sessions },
-			files: filesRes.files,
-			workspaceDirPath: "",
-			targetSourceFiles: sourceRes.files,
-			targetSourceDirPath: "",
-			skills: skillsRes.skills,
-			skillBundles: skillsRes.bundles,
-			skillSources: skillsRes.sources,
-			auditLogs: auditRes.logs,
-			checkpoints: chkRes.checkpoints,
-			memoryItems: memRes.items,
-			mcpServers: mcpRes.servers,
-			kbSources: kbRes.sources,
-			workflows: wfRes.runs,
-			browserState: brRes.state,
-			opsGraph: opsRes.graph,
-			toolpacks: tpRes.toolpacks,
-			roleProfiles: rpRes.profiles.length > 0 ? rpRes.profiles : s.roleProfiles,
-			modelRouting: rpRes.modelRouting,
-			execEnv: execRes.env ?? get().execEnv,
-			workspaceExecStatus: execRes.status,
-			selectedOpsNodeId: null,
-			selectedFilePath: selectedPath,
-			fileContent,
-			selectedFileReadOnly: false,
-			activeSessionId:
-				s.activeSessionId && sesRes.sessions.some((ses) => ses.id === s.activeSessionId)
-					? s.activeSessionId
-					: sesRes.sessions[0]?.id || null,
-		}));
+		const ownerKey = makeOpsGraphKey(wsId, currentScope, nextActiveSessionId);
+		const wsGraphKey = makeOpsGraphKey(wsId, "workspace", null);
+
+		set((s) => {
+			const nextCache = { ...s.opsGraphCache };
+			if (wsGraphKey && opsRes.graph) nextCache[wsGraphKey] = opsRes.graph;
+			if (ownerKey && scopedGraph) nextCache[ownerKey] = scopedGraph;
+			return {
+				sessions: sesRes.sessions,
+				sessionsByWorkspace: { ...s.sessionsByWorkspace, [wsId]: sesRes.sessions },
+				files: filesRes.files,
+				workspaceDirPath: "",
+				targetSourceFiles: sourceRes.files,
+				targetSourceDirPath: "",
+				skills: skillsRes.skills,
+				skillBundles: skillsRes.bundles,
+				skillSources: skillsRes.sources,
+				auditLogs: auditRes.logs,
+				checkpoints: chkRes.checkpoints,
+				memoryItems: memRes.items,
+				mcpServers: mcpRes.servers,
+				kbSources: kbRes.sources,
+				workflows: wfRes.runs,
+				browserState: brRes.state,
+				opsGraph: scopedGraph,
+				opsGraphOwnerKey: scopedGraph ? ownerKey : null,
+				opsGraphCache: nextCache,
+				toolpacks: tpRes.toolpacks,
+				roleProfiles: rpRes.profiles.length > 0 ? rpRes.profiles : s.roleProfiles,
+				modelRouting: rpRes.modelRouting,
+				execEnv: execRes.env ?? get().execEnv,
+				workspaceExecStatus: execRes.status,
+				selectedOpsNodeId: null,
+				selectedFilePath: selectedPath,
+				fileContent,
+				selectedFileReadOnly: false,
+				activeSessionId: nextActiveSessionId,
+			};
+		});
 	},
 
-	selectSession: (sessionId) => set({ activeSessionId: sessionId }),
+	selectSession: (sessionId) => {
+		const s = get();
+		if (s.activeSessionId === sessionId) return;
+		const nextKey = makeOpsGraphKey(s.activeWsId, s.opsGraphScope, sessionId);
+		const cached = nextKey ? s.opsGraphCache[nextKey] ?? null : null;
+		set({
+			activeSessionId: sessionId,
+			selectedOpsNodeId: null,
+			openNodeWindows: [],
+			activeNodeWindowId: null,
+			...(cached ? { opsGraph: cached, opsGraphOwnerKey: nextKey } : {}),
+		});
+		void get().refreshActiveOpsGraph();
+	},
 	openWorkspaceSession: async (wsId, sessionId) => {
 		if (get().activeWsId === wsId) {
-			set({ activeSessionId: sessionId });
+			get().selectSession(sessionId);
 			return;
 		}
+		const scope = get().opsGraphScope;
+		const nextKey = makeOpsGraphKey(wsId, scope, sessionId);
+		const cached = nextKey ? get().opsGraphCache[nextKey] ?? null : null;
+		const cachedSessions = get().sessionsByWorkspace[wsId];
 		set({
 			activeWsId: wsId,
 			activeSessionId: sessionId,
+			...(cachedSessions ? { sessions: cachedSessions } : {}),
 			browserState: null,
+			selectedOpsNodeId: null,
 			openNodeWindows: [],
 			activeNodeWindowId: null,
 			branchLiveStreams: {},
 			workspaceEventSeq: 0,
+			...(cached ? { opsGraph: cached, opsGraphOwnerKey: nextKey } : {}),
 		});
 		try {
 			await get().loadWorkspaceResources(wsId);
 			if (get().activeWsId === wsId) {
-				set({ activeSessionId: sessionId });
+				const st = get();
+				const expectedKey = makeOpsGraphKey(wsId, st.opsGraphScope, sessionId);
+				if (st.activeSessionId !== sessionId) {
+					set({ activeSessionId: sessionId, selectedOpsNodeId: null });
+					void get().refreshActiveOpsGraph();
+				} else if (st.opsGraphOwnerKey !== expectedKey) {
+					void get().refreshActiveOpsGraph();
+				}
 			}
 		} catch (err) {
 			get().showToast(`切换工作区失败：${err instanceof Error ? err.message : String(err)}`);

@@ -1,26 +1,32 @@
-import type { CSSProperties } from "react";
-import {
-	CircleQuestionMark,
-	Columns2,
-	Command,
-	Cpu,
-	FolderKanban,
-	MessageSquare,
-	Network,
-	PanelRight,
-	Search,
-	Settings,
-} from "lucide-react";
-import type { LucideIcon } from "lucide-react";
+import type { ComponentType, CSSProperties } from "react";
+import { Download, FolderKanban } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { WorkspaceMode } from "../../types";
+import { CyberGlitchText } from "../dedsec/CyberGlitchText";
+import { DedSecSigil } from "../dedsec/DedSecSigil";
+import {
+	IconArsenal,
+	IconCommand,
+	IconDrawer,
+	IconGuideBook,
+	IconModeCanvas,
+	IconModeChat,
+	IconModeSplit,
+	IconSettingsHex,
+	type TacticalIconProps,
+} from "../icons/SecDeckIcons";
 
-const ICON_STROKE = 1.65;
+const ICON_STROKE = 1.6;
 
-const MODE_OPTIONS: Array<{ mode: WorkspaceMode; label: string; title: string; Icon: LucideIcon }> = [
-	{ mode: "chat", label: "对话", title: "对话模式 · 专注主对话 (Ctrl+1)", Icon: MessageSquare },
-	{ mode: "split", label: "分屏", title: "分屏模式 · 对话与画布并排 (Ctrl+2)", Icon: Columns2 },
-	{ mode: "canvas", label: "画布", title: "画布模式 · 作战图谱全屏展开 (Ctrl+3)", Icon: Network },
+const MODE_OPTIONS: Array<{
+	mode: WorkspaceMode;
+	label: string;
+	title: string;
+	Icon: ComponentType<TacticalIconProps>;
+}> = [
+	{ mode: "chat", label: "对话", title: "对话模式 · 专注主对话 (Ctrl+1)", Icon: IconModeChat },
+	{ mode: "split", label: "分屏", title: "分屏模式 · 对话与画布并排 (Ctrl+2)", Icon: IconModeSplit },
+	{ mode: "canvas", label: "画布", title: "画布模式 · 作战图谱全屏展开 (Ctrl+3)", Icon: IconModeCanvas },
 ];
 
 function detectMacPlatform(): boolean {
@@ -29,26 +35,6 @@ function detectMacPlatform(): boolean {
 	const userAgent = navigator.userAgent || "";
 	return /Mac|iPhone|iPad|iPod/i.test(`${platform} ${userAgent}`);
 }
-
-const BRAND_MARK_STYLE: CSSProperties = {
-	display: "inline-flex",
-	alignItems: "center",
-	justifyContent: "center",
-	width: 21,
-	height: 21,
-	borderRadius: 6,
-	flexShrink: 0,
-	background: "linear-gradient(135deg, var(--accent), var(--cyan))",
-	boxShadow: "0 0 12px rgba(var(--accent-rgb), 0.28), var(--shadow-sm)",
-};
-
-const BRAND_MARK_CORE_STYLE: CSSProperties = {
-	width: 7,
-	height: 7,
-	borderRadius: 1.5,
-	background: "var(--bg)",
-	transform: "rotate(45deg)",
-};
 
 const ACTIVITY_CAPSULE_STYLE: CSSProperties = {
 	display: "inline-flex",
@@ -87,10 +73,12 @@ export function AppTitlebar() {
 	const pendingApprovals = useWorkbenchStore((s) => s.pendingApprovals);
 	const workflows = useWorkbenchStore((s) => s.workflows);
 	const subagents = useWorkbenchStore((s) => s.subagents);
+	const activeSubagentRunId = useWorkbenchStore((s) => s.activeSubagentRunId);
 	const toolpacks = useWorkbenchStore((s) => s.toolpacks);
 
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
 	const openGuide = useWorkbenchStore((s) => s.openGuide);
+	const openExportModal = useWorkbenchStore((s) => s.openExportModal);
 	const setWorkspaceMode = useWorkbenchStore((s) => s.setWorkspaceMode);
 	const setCommandPaletteOpen = useWorkbenchStore((s) => s.setCommandPaletteOpen);
 
@@ -126,14 +114,18 @@ export function AppTitlebar() {
 	};
 
 	const enabledPackCount = toolpacks.filter((p) => p.enabled).length;
+	const activeModeIdx = Math.max(
+		0,
+		MODE_OPTIONS.findIndex((o) => o.mode === workspaceMode),
+	);
 
 	return (
 		<header className="titlebar">
 			<div className="tb-left-group">
-				<span className="tb-brand-mark" style={BRAND_MARK_STYLE} aria-hidden="true">
-					<span style={BRAND_MARK_CORE_STYLE} />
+				<span className="tb-brand-wrap" title="SecDeck // DEDSEC Cyber-Ops Workbench">
+					<DedSecSigil size="sm" />
+					<CyberGlitchText text="SECDECK" className="tb-brand" scrambleOnMount={false} />
 				</span>
-				<span className="tb-brand">SecDeck</span>
 				{activeWorkspace && (
 					<>
 						<span className="tb-breadcrumb-sep" style={BREADCRUMB_SEP_STYLE} aria-hidden="true">
@@ -160,7 +152,12 @@ export function AppTitlebar() {
 			</div>
 
 			<div className="tb-center-group">
-				<div className="mode-segmented" role="tablist" aria-label="工作台三态布局">
+				<div className="mode-segmented has-slider" role="tablist" aria-label="工作台三态布局">
+					<span
+						className="mode-seg-slider"
+						aria-hidden="true"
+						style={{ transform: `translateX(${activeModeIdx * 100}%)` }}
+					/>
 					{MODE_OPTIONS.map((opt) => {
 						const active = workspaceMode === opt.mode;
 						const ModeIcon = opt.Icon;
@@ -198,12 +195,41 @@ export function AppTitlebar() {
 			<div className="tb-right-group">
 				<button
 					type="button"
+					className="tb-pill"
+					id="tbExportLog"
+					disabled={!activeSessionId && !activeSubagentRunId}
+					title="导出对话日志（Markdown / PDF 打印版 / JSON / JSONL，含子代理与思考链）"
+					aria-label="导出对话日志"
+					onClick={() => {
+						if (activeSubagentRunId) {
+							const run = subagents.find((r) => r.id === activeSubagentRunId);
+							openExportModal({
+								kind: "subagent",
+								runId: activeSubagentRunId,
+								role: run?.role,
+								parentSessionId: activeSessionId,
+							});
+						} else if (activeSessionId) {
+							openExportModal({
+								kind: "session",
+								sessionId: activeSessionId,
+								title: activeSession?.title,
+							});
+						}
+					}}
+				>
+					<Download size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
+					<span>导出日志</span>
+				</button>
+
+				<button
+					type="button"
 					className="tb-runtime-pill"
 					id="tbOpenRuntime"
-					title="打开并发调度器、三档异构模型路由与 Trace 评测中心"
-					onClick={() => openSettings("runtime")}
+					title="打开统一能力中心（能力包 / MCP / Skills）"
+					onClick={() => openSettings("assistants")}
 				>
-					<Cpu size={12} strokeWidth={ICON_STROKE} aria-hidden="true" style={{ color: "var(--accent)" }} />
+					<IconArsenal size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
 					<span>能力包 {enabledPackCount}</span>
 				</button>
 
@@ -216,11 +242,7 @@ export function AppTitlebar() {
 					aria-keyshortcuts="Control+K Meta+K"
 					onClick={() => setCommandPaletteOpen(true)}
 				>
-					{detectMacPlatform() ? (
-						<Command size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-					) : (
-						<Search size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-					)}
+					<IconCommand size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
 					<span>{paletteShortcutLabel}</span>
 				</button>
 
@@ -233,7 +255,7 @@ export function AppTitlebar() {
 					aria-pressed={secondaryDrawerOpen}
 					onClick={toggleSecondaryDrawer}
 				>
-					<PanelRight size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+					<IconDrawer size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
 				</button>
 
 				<button
@@ -244,7 +266,7 @@ export function AppTitlebar() {
 					aria-label="打开上手指南"
 					onClick={openGuide}
 				>
-					<CircleQuestionMark size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+					<IconGuideBook size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
 				</button>
 
 				<button
@@ -255,7 +277,7 @@ export function AppTitlebar() {
 					aria-label="设置"
 					onClick={() => openSettings("providers")}
 				>
-					<Settings size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+					<IconSettingsHex size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
 				</button>
 			</div>
 		</header>

@@ -35,8 +35,11 @@ export interface McpPresetTemplate {
 
 const WSL_COMMAND = process.platform === "win32" ? "wsl.exe" : "wsl";
 
-/** Ghidra install root placeholder injected through GHIDRA_INSTALL_DIR. */
-const GHIDRA_ENV: Record<string, string> = { GHIDRA_INSTALL_DIR: "%SEC_GHIDRA_HOME%" };
+/** Ghidra install root placeholder + safe 2-core / 2GB JVM ceiling so decompile.exe never exhausts host RAM. */
+const GHIDRA_ENV: Record<string, string> = {
+	GHIDRA_INSTALL_DIR: "%SEC_GHIDRA_HOME%",
+	JAVA_TOOL_OPTIONS: "-XX:ActiveProcessorCount=2 -Dcpu.core.override=2 -Xmx2g",
+};
 
 const RE_MCP: McpPresetTemplate = {
 	name: "re-mcp",
@@ -103,10 +106,10 @@ export const PACK_MCP_PRESETS: Record<string, McpPresetTemplate[]> = {
 			name: "pwndbg-mcp",
 			transport: "stdio",
 			command: WSL_COMMAND,
-			args: ["-d", "kali-linux", "--", "/usr/local/bin/pwndbg-mcp"],
+			args: ["-d", "kali-linux", "--", "/usr/local/bin/pwndbg-mcp", "--gdb", "gdb-multiarch"],
 			description:
-				"luantq0/pwndbg-mcp：PTY 驱动 WSL2 Kali 中的 GDB+pwndbg，支持 breakpoint、telescope、vmmap、heap、canary 与 cyclic 偏移实测。",
-			serviceName: "WSL 发行版 kali-linux（含 pwndbg-mcp）",
+				"luantq0/pwndbg-mcp：PTY 驱动 WSL2 Kali 中的 gdb-multiarch+pwndbg（支持 x86/x64/ARM64/MIPS），提供 breakpoint、telescope、vmmap、heap、canary 与 cyclic 偏移实测。",
+			serviceName: "WSL 发行版 kali-linux（含 pwndbg-mcp 与 gdb-multiarch）",
 		},
 	],
 	"web-pentest-pack": [

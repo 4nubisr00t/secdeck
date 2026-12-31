@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ChevronUp } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { PromptImageAttachment, ThinkingLevel } from "../../types";
 import { FloatingPanelHost } from "../panels/FloatingPanelHost";
@@ -6,6 +7,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { BrowserCard } from "./BrowserCard";
 import { ComposerBox, type ComposerBoxHandle } from "./ComposerBox";
 import { EmptyStage } from "./EmptyStage";
+import { SubagentWindowView } from "./SubagentWindowView";
 import { TurnCard } from "./TurnCard";
 
 export interface ChatPageProps {
@@ -19,6 +21,30 @@ export interface ChatPageProps {
 }
 
 const NEAR_BOTTOM_PX = 72;
+const INITIAL_VISIBLE_TURNS = 20;
+const LOAD_MORE_TURNS_STEP = 24;
+
+function ChatLoadingSkeleton() {
+	return (
+		<div className="chat-loading-skeleton" role="status" aria-busy="true" aria-label="正在载入对话内容">
+			<div className="chat-skel-turn is-user">
+				<div className="chat-skel-line" style={{ width: "58%" }} />
+				<div className="chat-skel-line" style={{ width: "36%" }} />
+			</div>
+			<div className="chat-skel-turn is-assistant">
+				<div className="chat-skel-pill" />
+				<div className="chat-skel-line" style={{ width: "92%" }} />
+				<div className="chat-skel-line" style={{ width: "84%" }} />
+				<div className="chat-skel-line" style={{ width: "62%" }} />
+			</div>
+			<div className="chat-skel-turn is-assistant">
+				<div className="chat-skel-line" style={{ width: "78%" }} />
+				<div className="chat-skel-line" style={{ width: "48%" }} />
+			</div>
+			<div className="chat-skel-caption">DECRYPTING SESSION STREAM // 正在载入会话…</div>
+		</div>
+	);
+}
 
 export function ChatPage({
 	onSendPrompt,
@@ -35,8 +61,10 @@ export function ChatPage({
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const models = useWorkbenchStore((s) => s.models);
 	const turns = useWorkbenchStore((s) => s.turns);
+	const sessionLoading = useWorkbenchStore((s) => s.sessionLoading);
 	const pendingApprovals = useWorkbenchStore((s) => s.pendingApprovals);
 	const isStreaming = useWorkbenchStore((s) => s.isStreaming);
+	const activeSubagentRunId = useWorkbenchStore((s) => s.activeSubagentRunId);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
 
 	const workspace = workspaces.find((w) => w.id === activeWsId) || null;
@@ -46,11 +74,30 @@ export function ChatPage({
 	const [findQuery, setFindQuery] = useState("");
 	const [findCursor, setFindCursor] = useState(0);
 	const [showJump, setShowJump] = useState(false);
+	const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_TURNS);
 
 	const listRef = useRef<HTMLDivElement | null>(null);
 	const findInputRef = useRef<HTMLInputElement | null>(null);
 	const composerRef = useRef<ComposerBoxHandle | null>(null);
 	const nearBottomRef = useRef(true);
+	const initialScrolledSessionRef = useRef<string | null>(null);
+	const pendingPrependRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
+
+	const effectiveLimit = findOpen ? turns.length : visibleLimit;
+	const hiddenTurnCount = Math.max(0, turns.length - effectiveLimit);
+	const visibleTurns = useMemo(
+		() => (hiddenTurnCount > 0 ? turns.slice(hiddenTurnCount) : turns),
+		[turns, hiddenTurnCount],
+	);
+
+	const loadEarlierTurns = useCallback(() => {
+		if (hiddenTurnCount <= 0) return;
+		const el = listRef.current;
+		if (el && !pendingPrependRef.current) {
+			pendingPrependRef.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+		}
+		setVisibleLimit((prev) => prev + LOAD_MORE_TURNS_STEP);
+	}, [hiddenTurnCount]);
 
 	const matchedTurnIds = useMemo(() => {
 		const q = findQuery.trim().toLowerCase();
@@ -96,21 +143,53 @@ export function ChatPage({
 			const next = !nearBottom;
 			return prev === next ? prev : next;
 		});
+		if (
+			initialScrolledSessionRef.current === activeSessionId &&
+			hiddenTurnCount > 0 &&
+			el.scrollTop < 220
+		) {
+			loadEarlierTurns();
+		}
 	}
 
-	// Reset scroll position when switching sessions.
+	// Reset tail window & scroll state when switching sessions.
 	useEffect(() => {
+		setVisibleLimit(INITIAL_VISIBLE_TURNS);
 		nearBottomRef.current = true;
+		initialScrolledSessionRef.current = null;
+		pendingPrependRef.current = null;
 		setShowJump(false);
-		scrollToBottomInstant();
 	}, [activeSessionId]);
 
-	// Smart auto-scroll: follow new output only while the user is near the bottom.
-	useEffect(() => {
+	// Preserve exact scroll offset before paint when prepending earlier turns in a long session.
+	useLayoutEffect(() => {
+		const pending = pendingPrependRef.current;
+		const el = listRef.current;
+		if (!pending || !el) return;
+		pendingPrependRef.current = null;
+		const delta = el.scrollHeight - pending.prevHeight;
+		if (delta > 0) {
+			const prevBehavior = el.style.scrollBehavior;
+			el.style.scrollBehavior = "auto";
+			el.scrollTop = pending.prevTop + delta;
+			el.style.scrollBehavior = prevBehavior;
+		}
+	}, [visibleTurns.length]);
+
+	// Pre-paint scroll to bottom when a session finishes loading or receives new output near bottom.
+	useLayoutEffect(() => {
 		if (findOpen) return;
-		if (!nearBottomRef.current) return;
-		scrollToBottomInstant();
-	}, [turns, pendingApprovals, findOpen]);
+		if (pendingPrependRef.current) return;
+		if (sessionLoading) return;
+		if (turns.length === 0) {
+			initialScrolledSessionRef.current = activeSessionId;
+			return;
+		}
+		if (initialScrolledSessionRef.current !== activeSessionId || nearBottomRef.current) {
+			scrollToBottomInstant();
+			initialScrolledSessionRef.current = activeSessionId;
+		}
+	}, [activeSessionId, sessionLoading, turns, pendingApprovals, findOpen]);
 
 	// Ctrl+F opens the in-conversation floating find bar; Escape closes it.
 	useEffect(() => {
@@ -152,7 +231,11 @@ export function ChatPage({
 			<FloatingPanelHost />
 			<BrowserCard />
 
-			{findOpen && (
+			{activeSubagentRunId ? (
+				<SubagentWindowView runId={activeSubagentRunId} />
+			) : (
+				<>
+					{findOpen && (
 				<div
 					className="chat-find-bar"
 					id="chatFindBar"
@@ -211,8 +294,13 @@ export function ChatPage({
 			)}
 
 			<div className="chat-scroll" ref={listRef} onScroll={handleScroll}>
-				<div className="chat-column" key={activeSessionId || "no-session"}>
-					{turns.length === 0 ? (
+				<div
+					className={`chat-column${!sessionLoading && turns.length === 0 ? " is-empty-stage" : ""}`}
+					key={activeSessionId || "no-session"}
+				>
+					{sessionLoading && turns.length === 0 ? (
+						<ChatLoadingSkeleton />
+					) : turns.length === 0 ? (
 						<EmptyStage
 							workspaceName={workspace?.name || "默认工作区"}
 							activeSession={activeSession}
@@ -221,14 +309,28 @@ export function ChatPage({
 							onPickStarter={(prompt) => composerRef.current?.setDraft(prompt)}
 						/>
 					) : (
-						turns.map((turn) => (
-							<TurnCard
-								key={turn.id}
-								turn={turn}
-								isFindHit={activeFindTurnId === turn.id}
-								onResend={(text, images) => onSendPrompt(text, undefined, images)}
-							/>
-						))
+						<div className="chat-turns-stage" key={`turns-${activeSessionId || "none"}`}>
+							{hiddenTurnCount > 0 && (
+								<div className="chat-load-more-row">
+									<button
+										type="button"
+										className="chat-load-more-btn"
+										onClick={loadEarlierTurns}
+									>
+										<ChevronUp size={13} strokeWidth={1.9} aria-hidden="true" />
+										<span>还有 {hiddenTurnCount} 条更早对话 · 点击或上滑加载</span>
+									</button>
+								</div>
+							)}
+							{visibleTurns.map((turn) => (
+								<TurnCard
+									key={turn.id}
+									turn={turn}
+									isFindHit={activeFindTurnId === turn.id}
+									onResend={(text, images) => onSendPrompt(text, undefined, images)}
+								/>
+							))}
+						</div>
 					)}
 
 					{pendingApprovals.map((approval) => (
@@ -272,6 +374,8 @@ export function ChatPage({
 				onSelectThinking={onSelectThinking}
 				onSelectRoleProfile={onSelectRoleProfile}
 			/>
+				</>
+			)}
 		</main>
 	);
 }

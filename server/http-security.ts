@@ -150,7 +150,12 @@ export function requiresAuthToken(method: string, pathname: string): boolean {
 	if (!pathname.startsWith("/api/")) {
 		return false;
 	}
-	if (m === "GET" && (pathname === "/api/health" || pathname === "/api/auth/bootstrap")) {
+	if (
+		m === "GET" &&
+		(pathname === "/api/health" ||
+			pathname === "/api/auth/bootstrap" ||
+			pathname === "/api/mcp/oauth/callback")
+	) {
 		return false;
 	}
 	return true;
@@ -187,8 +192,11 @@ export function createSecurityGuardMiddleware(options: SecurityGuardOptions): Mi
 		}
 
 		// 2. Fetch Metadata cross-site block (blocks CSRF / cross-site fetch & script tags)
+		// Exempt top-level OAuth 2.1 redirect callback which is protected by one-time cryptographic `state` + PKCE.
+		const isOAuthCallbackNav =
+			c.req.method.toUpperCase() === "GET" && c.req.path === "/api/mcp/oauth/callback";
 		const secFetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
-		if (secFetchSite === "cross-site") {
+		if (secFetchSite === "cross-site" && !isOAuthCallbackNav) {
 			return c.json(
 				{ error: "Cross-site requests are blocked.", code: "CROSS_SITE_BLOCKED" },
 				403,
@@ -196,8 +204,9 @@ export function createSecurityGuardMiddleware(options: SecurityGuardOptions): Mi
 		}
 
 		// 3. Strict Origin allowlist when present (blocks CSWSH and cross-origin browser requests)
+		// Cross-site POST -> 302 OAuth consent redirects can carry Origin: null or the IdP origin on GET callback.
 		const originHeader = c.req.header("origin");
-		if (originHeader !== undefined && !isAllowedOriginHeader(originHeader, options.configuredHost)) {
+		if (!isOAuthCallbackNav && originHeader !== undefined && !isAllowedOriginHeader(originHeader, options.configuredHost)) {
 			return c.json(
 				{ error: "Origin header is not allowed.", code: "ORIGIN_NOT_ALLOWED" },
 				403,

@@ -23,8 +23,8 @@ export interface WorkspaceFileEntry {
 }
 
 const DEFAULT_SCOPE_JSON = {
-	enabled: true,
-	strictMode: true,
+	enabled: false,
+	strictMode: false,
 	allowedDomains: ["localhost", "*.local", "*.lab", "*.ctf", "*.internal"],
 	allowedIPs: ["127.0.0.1", "::1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"],
 	blockedTargets: ["169.254.169.254", "metadata.google.internal"],
@@ -34,10 +34,10 @@ const DEFAULT_SCOPE_JSON = {
 function defaultAgentsMd(name: string, slug: string): string {
 	return `# Workspace: ${name} (${slug})
 
-## Isolation & Execution Rules
-- Working directory: this workspace root (\`state/\` holds structured state; \`sessions/\` and \`subagents/\` hold session transcripts).
+## Isolation & Working Rhythm
+- Working directory: this workspace root (\`.secdeck/state/\` holds structured state; put temporary scripts in \`.scratch/\` or \`/tmp\`).
 - Target scope is enforced deterministically by \`scope.json\` via ApprovalGateway.
-- Keep notes, discovered assets, and verified findings inside \`state/\`.
+- Work aloud and build the OpsGraph live as a branching investigation tree (assets -> analysis/hypotheses -> verification/findings) instead of grinding silently and summarizing only at the end.
 `;
 }
 

@@ -197,6 +197,7 @@ test("E2E live: distinct auto-named sessions, thinking persistence across WS rec
 		method: "POST",
 		headers,
 		body: JSON.stringify({
+			sessionId: ses2.id,
 			toolHint: "nmap",
 			stdout: [
 				"Nmap scan report for 10.10.20.8",
@@ -216,6 +217,26 @@ test("E2E live: distinct auto-named sessions, thinking persistence across WS rec
 	assert.ok(ingestBody.summary.frontierUpserted >= 2, "Expected >= 2 frontier rows from nmap output");
 	const deltaMsg = await waitDelta;
 	assert.equal(deltaMsg.workspaceId, wsId);
+
+	// 4b. Verify per-session OpsGraph isolation vs workspace-wide aggregation
+	const gSes2Res = await fetch(
+		`${baseUrl}/api/workspaces/${wsId}/ops-graph?sessionId=${encodeURIComponent(ses2.id)}&scope=session`,
+		{ headers },
+	);
+	const gSes2 = ((await gSes2Res.json()) as { graph: { nodes: Array<{ node_type: string }> } }).graph;
+	assert.ok(gSes2.nodes.length >= 3, `Expected ses2 canvas to contain scope + >=2 assets, got ${gSes2.nodes.length}`);
+
+	const gSes3Res = await fetch(
+		`${baseUrl}/api/workspaces/${wsId}/ops-graph?sessionId=${encodeURIComponent(ses3.id)}&scope=session`,
+		{ headers },
+	);
+	const gSes3 = ((await gSes3Res.json()) as { graph: { nodes: Array<{ node_type: string }> } }).graph;
+	assert.equal(gSes3.nodes.length, 1, "Brand-new ses3 session canvas must only contain its scope root node");
+	assert.equal(gSes3.nodes[0].node_type, "scope");
+
+	const gWsRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/ops-graph?scope=workspace`, { headers });
+	const gWs = ((await gWsRes.json()) as { graph: { nodes: Array<{ node_type: string }> } }).graph;
+	assert.ok(gWs.nodes.length >= 3, "Workspace-wide graph must include ses2 nodes");
 
 	conn1.ws.close();
 

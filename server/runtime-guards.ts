@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import type { ExtensionFactory } from "@mariozechner/pi-coding-agent";
 import { stripOrphanToolResults } from "../hanako/core/provider-compat/tool-pairing.js";
 import { truncateTextHeadTailUtf8 } from "./compaction-guard.js";
@@ -5,10 +6,18 @@ import { truncateTextHeadTailUtf8 } from "./compaction-guard.js";
 const DEFAULT_MAX_TOOL_RESULT_BYTES = 32 * 1024;
 
 export interface RuntimeGuardsOptions {
-	/** Maximum tool calls allowed in a single prompt run before forcing wrap-up. 0 disables. */
+	/** Maximum tool calls allowed in a single prompt run before forcing wrap-up. 0 disables (default). */
 	maxToolCallsPerRun?: number;
-	/** Maximum consecutive tool errors before tripping the circuit breaker. 0 disables. */
+	/** Hard assistant turn budget for bounded workers (0 disables). */
+	maxTurns?: number;
+	/** Hard context token ceiling for bounded workers before forcing wrap-up (0 disables). */
+	maxTokens?: number;
+	/** Maximum consecutive tool errors before nudging the model to switch strategy. Default: 3. 0 disables. */
 	maxConsecutiveToolErrors?: number;
+	/** Maximum identical tool+args repetitions inside the recent window before blocking the duplicate. 0 disables. */
+	maxDuplicateToolCalls?: number;
+	/** Maximum repeated identical error signatures (even with minor arg tweaks) before forcing pivot. Default: 3. */
+	maxRepeatedErrorHash?: number;
 	/** Maximum byte size for a single text tool result block before head/tail truncation. */
 	maxToolResultBytes?: number;
 }
@@ -114,34 +123,137 @@ function stripDisabledReasoningEffort(payload: Record<string, unknown>): {
 	return { payload, changed: false };
 }
 
+const POLLING_EXEMPT_TOOLS = /(?:status|list_subagents|check_background|analysis_status)/i;
+
+function canonicalToolSignature(toolName: string, input: unknown): string {
+	try {
+		const normalized =
+			input && typeof input === "object" && !Array.isArray(input)
+				? Object.keys(input as Record<string, unknown>)
+						.sort()
+						.reduce<Record<string, unknown>>((acc, k) => {
+							acc[k] = (input as Record<string, unknown>)[k];
+							return acc;
+						}, {})
+				: input;
+		return `${toolName}::${JSON.stringify(normalized ?? {})}`;
+	} catch {
+		return `${toolName}::${String(input ?? "")}`;
+	}
+}
+
+export function computeSemanticErrorHash(toolName: string, rawErrorText: string): string {
+	const normalized = String(rawErrorText || "")
+		.toLowerCase()
+		.replace(/0x[0-9a-f]+/g, "0xHEX")
+		.replace(/\b\d{2,}\b/g, "NUM")
+		.replace(/\s+/g, " ")
+		.trim()
+		.slice(0, 260);
+	return crypto.createHash("sha1").update(`${toolName}::${normalized}`).digest("hex").slice(0, 12);
+}
+
+function extractResultText(result: unknown): string {
+	if (!result || typeof result !== "object") return String(result ?? "");
+	const r = result as { content?: unknown; message?: unknown };
+	if (Array.isArray(r.content)) {
+		return r.content
+			.filter((b): b is { type?: string; text?: string } => Boolean(b && typeof b === "object"))
+			.map((b) => b.text || "")
+			.join("\n");
+	}
+	if (typeof r.message === "string") return r.message;
+	return "";
+}
+
 export function createRuntimeGuardsExtensionFactory(options: RuntimeGuardsOptions = {}): ExtensionFactory {
-	const maxToolCallsPerRun = options.maxToolCallsPerRun ?? 48;
-	const maxConsecutiveToolErrors = options.maxConsecutiveToolErrors ?? 6;
+	// Default 0 (uncapped) for productive multi-step work; guard against degenerate loops,
+	// repeated error hashes, and explicit worker turn/token budgets instead.
+	const maxToolCallsPerRun = options.maxToolCallsPerRun ?? 0;
+	const maxTurns = options.maxTurns ?? 0;
+	const maxTokens = options.maxTokens ?? 0;
+	const maxConsecutiveToolErrors = options.maxConsecutiveToolErrors ?? 3;
+	const maxDuplicateToolCalls = options.maxDuplicateToolCalls ?? 3;
+	const maxRepeatedErrorHash = options.maxRepeatedErrorHash ?? 3;
 	const maxToolResultBytes = options.maxToolResultBytes ?? DEFAULT_MAX_TOOL_RESULT_BYTES;
 
 	return (pi) => {
 		let toolCallsInRun = 0;
+		let turnsInRun = 0;
 		let consecutiveToolErrors = 0;
-		let circuitTripped = false;
+		let lastFailedToolName = "";
+		let recentSignatures: string[] = [];
+		let recentErrorHashes: string[] = [];
+		let repeatedErrorLockTool = "";
 
 		pi.on("before_agent_start", () => {
 			toolCallsInRun = 0;
+			turnsInRun = 0;
 			consecutiveToolErrors = 0;
-			circuitTripped = false;
+			lastFailedToolName = "";
+			recentSignatures = [];
+			recentErrorHashes = [];
+			repeatedErrorLockTool = "";
 		});
 
-		pi.on("tool_call", (event) => {
-			if (maxToolCallsPerRun > 0 && toolCallsInRun >= maxToolCallsPerRun) {
+		pi.on("turn_start", () => {
+			turnsInRun += 1;
+		});
+
+		pi.on("tool_call", (event, ctx) => {
+			if (maxTurns > 0 && turnsInRun > maxTurns) {
 				return {
 					block: true,
-					reason: `[runtime_guard] 已达到单轮最大工具调用上限 (${maxToolCallsPerRun})。请停止继续调用工具，直接汇总当前已获取的证据、结论与阻塞点。`,
+					reason: `[runtime_guard] 已达到本任务轮次硬预算上限 (${maxTurns} 轮)。请停止调用新工具，立即按结构化回报契约汇总当前已证实 Facts、产物路径、Dead-Ends 与下一步提案。`,
 				};
 			}
 
-			if (circuitTripped) {
+			if (maxTokens > 0) {
+				const usage = ctx?.getContextUsage?.();
+				if (usage && typeof usage.tokens === "number" && usage.tokens >= maxTokens) {
+					return {
+						block: true,
+						reason: `[runtime_guard] 已达到本任务 Token 硬预算上限 (${usage.tokens}/${maxTokens})。请停止继续调用工具，立即提交精炼结构化回报并释放控制权。`,
+					};
+				}
+			}
+
+			if (maxToolCallsPerRun > 0 && toolCallsInRun >= maxToolCallsPerRun) {
 				return {
 					block: true,
-					reason: `[runtime_guard] 连续工具失败熔断已触发（连续 ${consecutiveToolErrors} 次失败，最近工具：${event.toolName}）。请停止盲目重试，分析根因并向用户汇报当前状态或更换思路。`,
+					reason: `[runtime_guard] 已达到本次任务工具调用上限 (${maxToolCallsPerRun})。请停止继续调用工具，直接汇总当前已获取的证据、结论与阻塞点。`,
+				};
+			}
+
+			if (maxDuplicateToolCalls > 0 && !POLLING_EXEMPT_TOOLS.test(event.toolName)) {
+				const sig = canonicalToolSignature(event.toolName, (event as { input?: unknown }).input);
+				const repeatCount = recentSignatures.filter((s) => s === sig).length;
+				if (repeatCount >= maxDuplicateToolCalls) {
+					return {
+						block: true,
+						reason: `[runtime_guard] 检测到死循环：工具 ${event.toolName} 已使用完全相同的参数重复调用 ${repeatCount + 1} 次。请停止重复执行，检查参数是否正确（例如 PIE 地址换算或 schema 参数名），或切换新思路/工具继续推进。`,
+					};
+				}
+				recentSignatures.push(sig);
+				if (recentSignatures.length > 12) recentSignatures.shift();
+			}
+
+			if (repeatedErrorLockTool && event.toolName === repeatedErrorLockTool) {
+				repeatedErrorLockTool = "";
+				return {
+					block: true,
+					reason: `[runtime_guard] 检测到语义死循环：工具 ${event.toolName} 已连续 ${maxRepeatedErrorHash} 次命中相同错误根因（即使微调了参数）。请停止原地打转，换一种验证路径、切换工具，或调用 spawn_kb_scout 启动逆风局只读查库换思路 / 向 Leader 回报阻塞。`,
+				};
+			}
+
+			if (
+				maxConsecutiveToolErrors > 0 &&
+				consecutiveToolErrors >= maxConsecutiveToolErrors &&
+				event.toolName === lastFailedToolName
+			) {
+				return {
+					block: true,
+					reason: `[runtime_guard] 工具 ${event.toolName} 已连续失败 ${consecutiveToolErrors} 次。请先分析报错根因，改用其他工具或调整方案后再继续（允许切换其他工具恢复）。`,
 				};
 			}
 
@@ -152,12 +264,21 @@ export function createRuntimeGuardsExtensionFactory(options: RuntimeGuardsOption
 		pi.on("tool_execution_end", (event) => {
 			if (event.isError) {
 				consecutiveToolErrors += 1;
-				if (maxConsecutiveToolErrors > 0 && consecutiveToolErrors >= maxConsecutiveToolErrors) {
-					circuitTripped = true;
+				lastFailedToolName = event.toolName;
+				if (maxRepeatedErrorHash > 0) {
+					const errText = extractResultText((event as { result?: unknown }).result);
+					const hash = computeSemanticErrorHash(event.toolName, errText);
+					recentErrorHashes.push(hash);
+					if (recentErrorHashes.length > 10) recentErrorHashes.shift();
+					const sameCount = recentErrorHashes.filter((h) => h === hash).length;
+					if (sameCount >= maxRepeatedErrorHash) {
+						repeatedErrorLockTool = event.toolName;
+					}
 				}
 			} else {
 				consecutiveToolErrors = 0;
-				circuitTripped = false;
+				lastFailedToolName = "";
+				repeatedErrorLockTool = "";
 			}
 		});
 

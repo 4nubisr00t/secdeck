@@ -8,11 +8,13 @@ import {
 	type OpsNodeRow,
 	deleteOpsNodeRow,
 	getOpsNodeById,
+	getPrimaryActivitySessionId,
 	getWorkspaceById,
 	listCapabilitiesByWorkspace,
 	listFrontierByWorkspace,
 	listOpsEdgesByWorkspace,
 	listOpsNodesByWorkspace,
+	listSessionsByWorkspace,
 	setOpsNodeGroup,
 	updateOpsNodeRow,
 	upsertCapabilityItem,
@@ -31,7 +33,7 @@ import type {
 import type { WorkflowStepSpec } from "./types-runtime.js";
 import { getWorkspaceScopePath, getWorkspaceStateDir } from "./workspace-manager.js";
 
-export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report" | "group" | "analysis";
+export type OpsNodeType = "scope" | "asset" | "intent" | "step" | "finding" | "report" | "group" | "analysis" | "leader";
 export type PentestPhase = "recon" | "attack_surface" | "exploitation" | "verification" | "reporting";
 
 export const PENTEST_PHASES: Array<{ id: PentestPhase; label: string; guidance: string }> = [
@@ -278,13 +280,45 @@ export class OpsGraphManager {
 		return this.getWorkspaceGraph(workspaceId);
 	}
 
-	getWorkspaceGraph(workspaceId: string): OpsGraphSnapshot {
+	getWorkspaceGraph(
+		workspaceId: string,
+		opts?: { sessionId?: string | null; scopeMode?: "session" | "workspace" },
+	): OpsGraphSnapshot {
 		this.ensureScopeNodes(workspaceId);
 		const scope = this.getScopeConfig(workspaceId);
-		const nodes = listOpsNodesByWorkspace(workspaceId);
-		const edges = listOpsEdgesByWorkspace(workspaceId);
-		const capabilities = listCapabilitiesByWorkspace(workspaceId);
-		const frontier = listFrontierByWorkspace(workspaceId);
+		const allNodes = listOpsNodesByWorkspace(workspaceId);
+		const allEdges = listOpsEdgesByWorkspace(workspaceId);
+		const allCapabilities = listCapabilitiesByWorkspace(workspaceId);
+		const allFrontier = listFrontierByWorkspace(workspaceId);
+
+		let nodes = allNodes;
+		let edges = allEdges;
+		let capabilities = allCapabilities;
+		let frontier = allFrontier;
+
+		if (opts?.scopeMode === "session" && opts.sessionId) {
+			const sid = opts.sessionId;
+			const allSessions = listSessionsByWorkspace(workspaceId, true);
+			const primaryLegacySessionId = this.resolvePrimaryLegacySessionId(workspaceId, allSessions);
+			const isPrimaryLegacySession = Boolean(primaryLegacySessionId && sid === primaryLegacySessionId);
+
+			nodes = allNodes.filter((n) => {
+				if (n.node_type === "scope") return true;
+				if (n.session_id === sid || n.branch_session_id === sid) return true;
+				if (!n.session_id && isPrimaryLegacySession) return true;
+				return false;
+			});
+			const visibleIds = new Set(nodes.map((n) => n.id));
+			edges = allEdges.filter((e) => visibleIds.has(e.source_id) && visibleIds.has(e.target_id));
+			capabilities = allCapabilities.filter((c) => {
+				if (c.source_node_id) return visibleIds.has(c.source_node_id);
+				return isPrimaryLegacySession;
+			});
+			frontier = allFrontier.filter((f) => {
+				if (f.linked_node_id) return visibleIds.has(f.linked_node_id);
+				return isPrimaryLegacySession;
+			});
+		}
 
 		const assets = nodes.filter((n) => n.node_type === "asset");
 		const intents = nodes.filter((n) => n.node_type === "intent");
@@ -293,13 +327,35 @@ export class OpsGraphManager {
 		const reports = nodes.filter((n) => n.node_type === "report");
 		const groups = nodes.filter((n) => n.node_type === "group");
 
+		const isConfirmedFinding = (f: OpsNodeRow) =>
+			f.status === "verified_poc" ||
+			f.status === "confirmed" ||
+			f.status === "verified" ||
+			f.status === "submitted" ||
+			f.status === "solved" ||
+			f.human_verdict === "confirmed";
+		const isRuledOutFinding = (f: OpsNodeRow) =>
+			f.status === "false_positive" || f.status === "dead_end" || f.human_verdict === "refuted";
+		const CLOSED_INTENT_STATUSES = new Set([
+			"completed",
+			"confirmed",
+			"verified_poc",
+			"dropped",
+			"dead_end",
+			"false_positive",
+			"disabled",
+			"out_of_scope",
+		]);
+		const isOpenIntent = (i: OpsNodeRow) =>
+			!CLOSED_INTENT_STATUSES.has(i.status) && i.human_verdict !== "refuted" && i.human_verdict !== "waived";
+
 		const stats: OpsGraphStats = {
 			assetsTotal: assets.length,
-			assetsCovered: assets.filter((a) => a.status === "covered").length,
-			intentsOpen: intents.filter((i) => i.status === "pending" || i.status === "in_progress").length,
+			assetsCovered: assets.filter((a) => a.status === "covered" || a.status === "completed").length,
+			intentsOpen: intents.filter(isOpenIntent).length,
 			stepsTotal: steps.length,
-			findingsConfirmed: findings.filter((f) => f.status === "verified_poc").length,
-			findingsHypothesis: findings.filter((f) => f.status === "hypothesis").length,
+			findingsConfirmed: findings.filter(isConfirmedFinding).length,
+			findingsHypothesis: findings.filter((f) => !isConfirmedFinding(f) && !isRuledOutFinding(f)).length,
 			reportsTotal: reports.length,
 			groupsTotal: groups.length,
 			capabilitiesActive: capabilities.filter((c) => c.status === "active").length,
@@ -311,6 +367,47 @@ export class OpsGraphManager {
 
 		const currentPhase = this.getWorkspacePhase(workspaceId);
 		return { scope, currentPhase, nodes, edges, capabilities, frontier, stats };
+	}
+
+	private resolvePrimaryLegacySessionId(
+		workspaceId: string,
+		allSessions: Array<{ id: string; title: string; session_file: string; created_at: number }>,
+	): string | null {
+		if (allSessions.length === 0) return null;
+		const validIds = new Set(allSessions.map((s) => s.id));
+
+		// 1. Prefer the session that actually executed tools (audit_logs activity)
+		const auditOwner = getPrimaryActivitySessionId(workspaceId);
+		if (auditOwner && validIds.has(auditOwner)) return auditOwner;
+
+		// 2. Otherwise prefer sessions that actually have a persisted non-empty transcript file
+		const withTranscript: Array<{ id: string; size: number; createdAt: number }> = [];
+		for (const s of allSessions) {
+			if (!s.session_file) continue;
+			try {
+				const st = fs.statSync(s.session_file);
+				if (st.isFile() && st.size > 0) {
+					withTranscript.push({ id: s.id, size: st.size, createdAt: s.created_at });
+				}
+			} catch {
+				/* session file not yet created */
+			}
+		}
+		if (withTranscript.length > 0) {
+			withTranscript.sort((a, b) => b.size - a.size || a.createdAt - b.createdAt);
+			return withTranscript[0].id;
+		}
+
+		// 3. Otherwise prefer a named session over auto-created generic empty sessions
+		const genericTitles = new Set(["新会话", "session 1", "new session", ""]);
+		const named = allSessions
+			.filter((s) => !genericTitles.has(s.title.trim().toLowerCase()))
+			.sort((a, b) => a.created_at - b.created_at);
+		if (named.length > 0) return named[0].id;
+
+		// 4. Only fall back to earliest session when the workspace has a single session
+		if (allSessions.length === 1) return allSessions[0].id;
+		return null;
 	}
 
 	getWorkspacePhase(workspaceId: string): PentestPhase {
@@ -427,6 +524,7 @@ export class OpsGraphManager {
 		workspaceId: string,
 		input: {
 			id?: string;
+			sessionId?: string | null;
 			node_type: OpsNodeType;
 			subtype?: string;
 			label: string;
@@ -448,6 +546,7 @@ export class OpsGraphManager {
 		upsertOpsNode({
 			id: nodeId,
 			workspace_id: workspaceId,
+			session_id: input.sessionId ?? undefined,
 			node_type: input.node_type,
 			subtype: input.subtype || "",
 			label: input.label,
@@ -516,9 +615,15 @@ export class OpsGraphManager {
 		const graph = this.getWorkspaceGraph(workspaceId);
 		const assets = graph.nodes.filter((n) => n.node_type === "asset");
 		const allFindings = graph.nodes.filter((n) => n.node_type === "finding");
-		const verifiedFindings = allFindings.filter((n) => n.status === "verified_poc");
-		const hypothesisFindings = allFindings.filter((n) => n.status !== "verified_poc" && n.status !== "false_positive");
-		const falsePositiveFindings = allFindings.filter((n) => n.status === "false_positive");
+		const verifiedFindings = allFindings.filter((n) => n.status === "verified_poc" || n.status === "confirmed");
+		const hypothesisFindings = allFindings.filter(
+			(n) =>
+				n.status !== "verified_poc" &&
+				n.status !== "confirmed" &&
+				n.status !== "false_positive" &&
+				n.status !== "dead_end",
+		);
+		const falsePositiveFindings = allFindings.filter((n) => n.status === "false_positive" || n.status === "dead_end");
 		const findings = [...verifiedFindings, ...hypothesisFindings];
 		const reports = graph.nodes.filter((n) => n.node_type === "report");
 		const steps = graph.nodes.filter((n) => n.node_type === "step");
@@ -645,11 +750,17 @@ export class OpsGraphManager {
 		return { format: "markdown", filename: `${slug}-ops-report.md`, content: markdown };
 	}
 
-	createTools(workspaceId: string, broadcast: (event: unknown) => void): ToolDefinition[] {
+	createTools(
+		workspaceId: string,
+		broadcast: (event: unknown) => void,
+		sessionId?: string,
+		opts?: { includeLegacyOps?: boolean },
+	): ToolDefinition[] {
 		const self = this;
+		const stampSession = sessionId || undefined;
 		const emitGraph = () => {
 			const graph = self.getWorkspaceGraph(workspaceId);
-			broadcast({ type: "ops_graph_updated", workspaceId, graph });
+			broadcast({ type: "ops_graph_updated", workspaceId, sessionId: stampSession, graph });
 			return graph;
 		};
 
@@ -700,6 +811,7 @@ export class OpsGraphManager {
 					upsertOpsNode({
 						id: nodeId,
 						workspace_id: workspaceId,
+						session_id: stampSession,
 						node_type: "asset",
 						subtype: item.subtype || "host",
 						label: item.label,
@@ -753,6 +865,7 @@ export class OpsGraphManager {
 				upsertOpsNode({
 					id: nodeId,
 					workspace_id: workspaceId,
+					session_id: stampSession,
 					node_type: "intent",
 					subtype: "hypothesis",
 					label: params.label,
@@ -802,6 +915,7 @@ export class OpsGraphManager {
 				upsertOpsNode({
 					id: nodeId,
 					workspace_id: workspaceId,
+					session_id: stampSession,
 					node_type: "step",
 					subtype: params.toolName || "probe",
 					label: params.label,
@@ -854,6 +968,8 @@ export class OpsGraphManager {
 					nodeType: "finding",
 					requestedStatus: params.status,
 					humanVerdict: existingFinding?.human_verdict,
+					workspaceId,
+					sessionId: stampSession,
 					reproCmd: params.reproCommand,
 					httpExchange: params.reproHttpUrl && params.expectedIndicator ? `${params.reproHttpUrl} -> ${params.expectedIndicator}` : undefined,
 					bodyMd: params.pocMarkdown || existingFinding?.body_md,
@@ -861,6 +977,7 @@ export class OpsGraphManager {
 				upsertOpsNode({
 					id: nodeId,
 					workspace_id: workspaceId,
+					session_id: stampSession,
 					node_type: "finding",
 					subtype: params.cwe || "vuln",
 					label: params.title,
@@ -934,6 +1051,7 @@ export class OpsGraphManager {
 				upsertOpsNode({
 					id: nodeId,
 					workspace_id: workspaceId,
+					session_id: stampSession,
 					node_type: "report",
 					subtype: params.phase || "阶段报告",
 					label: params.title,
@@ -1005,6 +1123,11 @@ export class OpsGraphManager {
 			},
 		});
 
+		const canvasTools = createOpsGraphTools(self, workspaceId, broadcast, stampSession);
+		if (opts?.includeLegacyOps === false) {
+			return [opsScopeGet, ...canvasTools];
+		}
+
 		return [
 			opsScopeGet,
 			opsAssetUpsert,
@@ -1013,7 +1136,7 @@ export class OpsGraphManager {
 			opsFindingUpsert,
 			opsPhaseReport,
 			opsPhaseAdvance,
-			...createOpsGraphTools(self, workspaceId, broadcast),
+			...canvasTools,
 		];
 	}
 
@@ -1125,10 +1248,12 @@ export function createOpsGraphTools(
 	managerOrWorkspaceId: OpsGraphManager | string,
 	workspaceIdOrBroadcast?: string | ((event: unknown) => void),
 	maybeBroadcast?: (event: unknown) => void,
+	sessionId?: string,
 ): ToolDefinition[] {
 	let manager: OpsGraphManager;
 	let workspaceId: string;
 	let broadcast: (event: unknown) => void;
+	const stampSession = sessionId || undefined;
 	if (typeof managerOrWorkspaceId === "string") {
 		manager = new OpsGraphManager();
 		workspaceId = managerOrWorkspaceId;
@@ -1141,7 +1266,7 @@ export function createOpsGraphTools(
 
 	const emitGraph = () => {
 		const graph = manager.getWorkspaceGraph(workspaceId);
-		broadcast({ type: "ops_graph_updated", workspaceId, graph });
+		broadcast({ type: "ops_graph_updated", workspaceId, sessionId: stampSession, graph });
 		return graph;
 	};
 
@@ -1149,7 +1274,7 @@ export function createOpsGraphTools(
 		name: "canvas_upsert_node",
 		label: "写入/更新画布节点",
 		description:
-			"Canvas-First standard node upsert compatible with reverse-engineering / pwn skill contracts. Stores domain payload incrementally in domain_payload_json and optionally links parent_ids as directed edges.",
+			"Live Canvas-First node upsert: create the asset node and initial branches IMMEDIATELY after triage (first 2-3 calls, NEVER backfill at the end). Always provide a crisp label (8-24 chars), a human-readable 1-2 sentence summary (30-90 chars for card preview), and structured Markdown body_md (### 目标与动作 / ### 关键发现 / ### 关键证据 / ### 结论与下一步) so single-clicking the node renders complete readable notes.",
 		parameters: Type.Object({
 			id: Type.Optional(Type.String({ description: "Optional existing node ID" })),
 			node_type: Type.Optional(
@@ -1159,12 +1284,12 @@ export function createOpsGraphTools(
 				}),
 			),
 			subtype: Type.Optional(Type.String({ description: "Optional subtype / skill category" })),
-			label: Type.String({ description: "Node display label" }),
-			status: Type.Optional(Type.String({ description: "Node status" })),
+			label: Type.String({ description: "Concise, self-explanatory title (8-24 chars, e.g. 'FUN_00401070 异或差分校验')" }),
+			status: Type.Optional(Type.String({ description: "Node status (e.g. analyzing, in_progress, confirmed, verified_poc, dead_end, false_positive, submitted)" })),
 			severity: Type.Optional(Type.String({ description: "critical | high | medium | low | info" })),
 			priority: Type.Optional(Type.String({ description: "P0 | P1 | P2 | P3 | high | medium | low" })),
-			summary: Type.Optional(Type.String({ description: "Short summary" })),
-			body_md: Type.Optional(Type.String({ description: "Markdown body" })),
+			summary: Type.Optional(Type.String({ description: "Required-quality 1-2 sentence plain summary (30-90 chars) for card preview: what was done + key finding/next step (no raw hex dumps)" })),
+			body_md: Type.Optional(Type.String({ description: "Structured Markdown detail shown on single-click: ### 目标与动作 / ### 关键发现 / ### 关键证据 / ### 结论与下一步" })),
 			parent_ids: Type.Optional(Type.Array(Type.String(), { description: "Parent node IDs to link from" })),
 			edge_label: Type.Optional(Type.String({ description: "Label for created edges" })),
 			edge_relation: Type.Optional(Type.String({ description: "Relation for created edges (default links)" })),
@@ -1191,8 +1316,10 @@ export function createOpsGraphTools(
 		async execute(_id, params) {
 			const existing = params.id?.trim() ? getOpsNodeById(params.id.trim()) : undefined;
 			const nodeType = params.node_type?.trim() || "analysis";
-			const nodeId =
-				params.id?.trim() || makeDeterministicId(nodeType, workspaceId, `${params.subtype || "item"}:${params.label}`);
+			const idSeed = stampSession
+				? `${stampSession}:${params.subtype || "item"}:${params.label}`
+				: `${params.subtype || "item"}:${params.label}`;
+			const nodeId = params.id?.trim() || makeDeterministicId(nodeType, workspaceId, idSeed);
 			const mergedDomain = parseJsonObject(existing?.domain_payload_json);
 			const paramRecord = params as unknown as Record<string, unknown>;
 			for (const field of CANVAS_DOMAIN_FIELDS) {
@@ -1203,6 +1330,8 @@ export function createOpsGraphTools(
 				nodeType,
 				requestedStatus: params.status,
 				humanVerdict: existing?.human_verdict,
+				workspaceId,
+				sessionId: stampSession,
 				reproCmd: typeof mergedDomain.repro_cmd === "string" ? mergedDomain.repro_cmd : undefined,
 				httpExchange: typeof mergedDomain.http_exchange === "string" ? mergedDomain.http_exchange : undefined,
 				sourceRef: typeof mergedDomain.source_ref === "string" ? mergedDomain.source_ref : undefined,
@@ -1216,6 +1345,7 @@ export function createOpsGraphTools(
 			upsertOpsNode({
 				id: nodeId,
 				workspace_id: workspaceId,
+				session_id: stampSession,
 				node_type: nodeType,
 				subtype: params.subtype,
 				label: params.label,
@@ -1244,14 +1374,43 @@ export function createOpsGraphTools(
 				});
 				linkedParents.push(parentId);
 			}
+			// Prevent disconnected orphan islands on OpsGraph when agent omits parent_ids
+			if (linkedParents.length === 0 && nodeType !== "scope" && nodeType !== "group") {
+				const hasIncoming = listOpsEdgesByWorkspace(workspaceId).some((e) => e.target_id === nodeId);
+				if (!hasIncoming) {
+					manager.ensureScopeNodes(workspaceId);
+					const scopeRootId = manager.getScopeRootId(workspaceId);
+					if (scopeRootId && scopeRootId !== nodeId && getOpsNodeById(scopeRootId)) {
+						upsertOpsEdge({
+							workspace_id: workspaceId,
+							source_id: scopeRootId,
+							target_id: nodeId,
+							relation: "contains",
+							label: "",
+						});
+						linkedParents.push(scopeRootId);
+					}
+				}
+			}
 			emitGraph();
 			const row = getOpsNodeById(nodeId);
 			const gateNotice = gate.downgraded && gate.reason ? `\n${gate.reason}` : "";
+			// Soft Nudge (non-blocking): if a single long analysis/intent node is carrying the whole session,
+			// gently remind the agent that splitting distinct modules/hypotheses into sibling branches improves clarity.
+			let softNudge = "";
+			if ((nodeType === "analysis" || nodeType === "intent") && (params.body_md?.length ?? 0) >= 450) {
+				const sessionNodes = listOpsNodesByWorkspace(workspaceId).filter(
+					(n) => n.node_type !== "scope" && (!stampSession || n.session_id === stampSession),
+				);
+				if (sessionNodes.length <= 2) {
+					softNudge = `\n（软提示：当前会话画布仅 ${sessionNodes.length} 个节点，如已拆出多个独立子模块或待测方向，建议按「1 模块/假设 = 1 分支节点」拆开挂在 asset 下，便于人工审阅与热插拔纠偏。）`;
+				}
+			}
 			return {
 				content: [
 					{
 						type: "text" as const,
-						text: `已写入画布节点 [${nodeId}] (${nodeType}) ${params.label}，父节点 ${linkedParents.length} 个。${gateNotice}`,
+						text: `已写入画布节点 [${nodeId}] (${nodeType}) ${params.label}，父节点 ${linkedParents.length} 个。${gateNotice}${softNudge}`,
 					},
 				],
 				details: {
@@ -1301,6 +1460,7 @@ export function createOpsGraphTools(
 			upsertOpsNode({
 				id: groupId,
 				workspace_id: workspaceId,
+				session_id: stampSession,
 				node_type: "group",
 				subtype: existing?.subtype || "group",
 				label: params.label,

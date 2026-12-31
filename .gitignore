@@ -11,3 +11,6 @@ data/
 *.db-wal
 qa-reports/
 sec-arsenal/inventory/
+evals/results/
+evals/radar/
+evals/radar_seen.json

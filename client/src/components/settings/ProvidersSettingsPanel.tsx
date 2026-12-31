@@ -650,6 +650,7 @@ export function ProvidersSettingsPanel({
 		setRoutingNote("保存中...");
 		try {
 			const res = await api.saveModelRouting({
+				...modelRouting,
 				reasoningModel: nextReasoning,
 				fastModel: nextFast,
 			});

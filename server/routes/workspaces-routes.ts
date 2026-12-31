@@ -1,3 +1,4 @@
+import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -46,7 +47,11 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 		const homePath = os.homedir();
 		const requested = (c.req.query("path") || "").trim();
 		let targetDir = requested ? path.resolve(requested) : homePath;
+		let warning: string | null = null;
 
+		if (requested && !fs.existsSync(targetDir)) {
+			return c.json({ error: `目录不存在：${targetDir}` }, 404);
+		}
 		if (!fs.existsSync(targetDir)) {
 			targetDir = homePath;
 		}
@@ -56,10 +61,54 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 			}
 		} catch {
 			targetDir = homePath;
+			warning = "无法访问目标目录，已回退到主目录";
 		}
 
 		const parent = path.dirname(targetDir);
 		const parentPath = parent && parent !== targetDir ? parent : null;
+
+		// Detect available drives on Windows so users can jump between C:, D:, F:, G: in 1 click.
+		const drives: string[] = [];
+		if (process.platform === "win32") {
+			for (let code = 65; code <= 90; code++) {
+				const driveRoot = `${String.fromCharCode(code)}:\\`;
+				try {
+					if (fs.existsSync(driveRoot)) drives.push(driveRoot);
+				} catch {
+					/* ignore inaccessible drive */
+				}
+			}
+		}
+
+		// Curated quick-jump shortcuts (Home / Desktop / Downloads / Documents + existing workspace parent roots).
+		const quickPaths: Array<{ label: string; path: string }> = [];
+		const seenQuick = new Set<string>();
+		const pushQuick = (label: string, candidate: string) => {
+			if (!candidate) return;
+			const resolved = path.resolve(candidate);
+			const key = resolved.toLowerCase();
+			if (seenQuick.has(key)) return;
+			try {
+				if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+					seenQuick.add(key);
+					quickPaths.push({ label, path: resolved });
+				}
+			} catch {
+				/* ignore */
+			}
+		};
+		pushQuick("主目录", homePath);
+		pushQuick("桌面", path.join(homePath, "Desktop"));
+		pushQuick("下载", path.join(homePath, "Downloads"));
+		pushQuick("文档", path.join(homePath, "Documents"));
+		for (const ws of listWorkspaces()) {
+			const wsParent = path.dirname(ws.root_dir);
+			if (wsParent && wsParent !== ws.root_dir) {
+				const base = path.basename(wsParent) || wsParent;
+				pushQuick(base, wsParent);
+			}
+			if (quickPaths.length >= 8) break;
+		}
 
 		const entries: Array<{ name: string; path: string; hasSecdeck: boolean; hasGit: boolean }> = [];
 		try {
@@ -90,7 +139,91 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 			return c.json({ error: err instanceof Error ? err.message : "Failed to read directory" }, 403);
 		}
 
-		return c.json({ currentPath: targetDir, parentPath, homePath, entries });
+		return c.json({
+			currentPath: targetDir,
+			parentPath,
+			homePath,
+			drives,
+			quickPaths,
+			warning,
+			entries,
+		});
+	});
+
+	app.post("/api/fs/mkdir", async (c) => {
+		const body = (await c.req.json().catch(() => ({}))) as { parentPath?: string; name?: string };
+		const parentPath = (body.parentPath || "").trim();
+		const name = (body.name || "").trim();
+		if (!parentPath || !name) {
+			return c.json({ error: "parentPath 和文件夹名称不能为空" }, 400);
+		}
+		if (/[\\/:*?"<>|]/.test(name) || name === "." || name === "..") {
+			return c.json({ error: "文件夹名称包含非法字符" }, 400);
+		}
+		const resolvedParent = path.resolve(parentPath);
+		if (!fs.existsSync(resolvedParent) || !fs.statSync(resolvedParent).isDirectory()) {
+			return c.json({ error: "父目录不存在" }, 404);
+		}
+		const target = path.join(resolvedParent, name);
+		try {
+			fs.mkdirSync(target, { recursive: true });
+			return c.json({ ok: true, path: target, name }, 201);
+		} catch (err) {
+			return c.json({ error: err instanceof Error ? err.message : "创建目录失败" }, 500);
+		}
+	});
+
+	app.post("/api/fs/pick-native", async (c) => {
+		const body = (await c.req.json().catch(() => ({}))) as { initialPath?: string };
+		const initialPath = (body.initialPath || "").trim();
+
+		const runPicker = (cmd: string, args: string[], timeoutMs = 120_000): Promise<string | null> =>
+			new Promise((resolve, reject) => {
+				execFile(cmd, args, { timeout: timeoutMs, windowsHide: false, maxBuffer: 256 * 1024 }, (err, stdout) => {
+					if (err) {
+						reject(err);
+						return;
+					}
+					const picked = String(stdout || "").trim();
+					resolve(picked || null);
+				});
+			});
+
+		try {
+			if (process.platform === "win32") {
+				const safeInit = initialPath && fs.existsSync(initialPath) ? path.resolve(initialPath) : "";
+				const psScript = [
+					"Add-Type -AssemblyName System.Windows.Forms",
+					"$d = New-Object System.Windows.Forms.FolderBrowserDialog",
+					"$d.Description = '选择 SecDeck 工作区文件夹'",
+					"$d.UseDescriptionForTitle = $true",
+					"$d.ShowNewFolderButton = $true",
+					safeInit ? `$d.SelectedPath = '${safeInit.replace(/'/g, "''")}'` : "",
+					"$owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }",
+					"$owner.Show(); $owner.Activate()",
+					"$res = $d.ShowDialog($owner)",
+					"$owner.Dispose()",
+					"if ($res -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $d.SelectedPath }",
+				]
+					.filter(Boolean)
+					.join("; ");
+				const picked = await runPicker("powershell.exe", ["-NoProfile", "-STA", "-Command", psScript]);
+				return c.json({ supported: true, cancelled: !picked, path: picked });
+			}
+			if (process.platform === "darwin") {
+				const picked = await runPicker("osascript", [
+					"-e",
+					'POSIX path of (choose folder with prompt "选择 SecDeck 工作区文件夹")',
+				]);
+				return c.json({ supported: true, cancelled: !picked, path: picked });
+			}
+			// Linux desktop fallback (zenity)
+			const picked = await runPicker("zenity", ["--file-selection", "--directory", "--title=选择 SecDeck 工作区文件夹"]);
+			return c.json({ supported: true, cancelled: !picked, path: picked });
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			return c.json({ supported: false, cancelled: true, path: null, error: msg });
+		}
 	});
 
 	app.get("/api/workspaces", (c) => {
@@ -131,7 +264,7 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 				default_model: body.default_model,
 				default_thinking: body.default_thinking,
 			});
-			const initialSession = runtime.createSessionRecord(ws, "新会话", body.role_profile || "general");
+			const initialSession = runtime.createSessionRecord(ws, "新会话", body.role_profile || "worker");
 			return c.json({ workspace: ws, initialSession }, 201);
 		} catch (err) {
 			return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);

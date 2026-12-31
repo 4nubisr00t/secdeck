@@ -48,9 +48,12 @@ function normalizeContextUsage(raw: unknown): ContextUsageInfo | null {
 
 export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (set, get) => ({
 	wsConnected: false,
+	sessionLoading: false,
+	turnsLoadedSessionId: null,
+	turnsCache: {},
 	currentModel: null,
 	thinkingLevel: "medium",
-	currentRoleProfile: "general",
+	currentRoleProfile: "worker",
 	isStreaming: false,
 	streamingTurnId: null,
 	turns: [],
@@ -59,24 +62,43 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 	sessionStats: null,
 	pendingApprovals: [],
 	subagents: [],
+	activeSubagentRunId: null,
 	subagentProgress: {},
 	deferredTasks: [],
 	streamRetryNotice: null,
 
 	setWsConnected: (connected) => set({ wsConnected: connected }),
-	resetSessionRuntimeState: () =>
-		set({
-			turns: [],
-			todos: [],
-			contextUsage: null,
-			sessionStats: null,
-			subagents: [],
-			subagentProgress: {},
-			deferredTasks: [],
-			pendingApprovals: [],
-			streamingTurnId: null,
-			isStreaming: false,
-			streamRetryNotice: null,
+	resetSessionRuntimeState: (nextSessionId) =>
+		set((s) => {
+			const targetId = nextSessionId !== undefined ? nextSessionId : s.activeSessionId;
+			const nextCache =
+				s.turnsLoadedSessionId && s.turns.length > 0
+					? { ...s.turnsCache, [s.turnsLoadedSessionId]: s.turns }
+					: { ...s.turnsCache };
+			const cacheKeys = Object.keys(nextCache);
+			if (cacheKeys.length > 14) {
+				for (const oldKey of cacheKeys.slice(0, cacheKeys.length - 14)) {
+					if (oldKey !== targetId) delete nextCache[oldKey];
+				}
+			}
+			const cached = targetId ? nextCache[targetId] : undefined;
+			return {
+				turns: cached ?? [],
+				turnsCache: nextCache,
+				sessionLoading: Boolean(targetId && !cached),
+				turnsLoadedSessionId: cached && targetId ? targetId : null,
+				todos: [],
+				contextUsage: null,
+				activeSubagentRunId: null,
+				sessionStats: null,
+				subagents: [],
+				subagentProgress: {},
+				deferredTasks: [],
+				pendingApprovals: [],
+				streamingTurnId: null,
+				isStreaming: false,
+				streamRetryNotice: null,
+			};
 		}),
 
 	handleWsMessage: (msg) => {
@@ -118,6 +140,7 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 			}
 			case "session_snapshot": {
 				const st = msg.state as {
+					sessionId?: string;
 					isStreaming: boolean;
 					thinkingLevel: ThinkingLevel;
 					roleProfile?: string;
@@ -127,6 +150,10 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 					stats?: SessionUsageStats | null;
 					todos?: TodoItem[];
 				};
+				const activeId = get().activeSessionId;
+				const snapSessionId = st.sessionId || activeId || null;
+				if (snapSessionId && activeId && snapSessionId !== activeId) break;
+
 				let turns = messagesToTurns(st.messages || []);
 				let streamingTurnId: string | null = null;
 				let isStreaming = Boolean(st.isStreaming);
@@ -137,26 +164,66 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 					streamingTurnId = next.streamingTurnId;
 					if (next.isStreaming !== undefined) isStreaming = next.isStreaming;
 				}
+				// If the session is actively streaming but bufferedEvents were empty or evicted before
+				// the next delta arrives, attach a live placeholder bubble immediately so the UI shows
+				// live progress and accepts incoming deltas without waiting for agent_end.
+				if (isStreaming && !streamingTurnId) {
+					const ensured = applyStreamEventToTurns(turns, { type: "agent_start" }, null);
+					turns = ensured.turns;
+					streamingTurnId = ensured.streamingTurnId;
+				}
 				const wsSeq = typeof msg.workspaceEventSeq === "number" ? msg.workspaceEventSeq : undefined;
-				set((s) => ({
-					isStreaming,
-					streamingTurnId,
-					thinkingLevel: st.thinkingLevel || "medium",
-					currentRoleProfile: st.roleProfile || "general",
-					currentModel: st.model || null,
-					turns,
-					todos: Array.isArray(st.todos) ? st.todos : [],
-					contextUsage: st.contextUsage !== undefined ? normalizeContextUsage(st.contextUsage) : null,
-					sessionStats: st.stats ?? null,
-					pendingApprovals: (msg.pendingApprovals as ApprovalRequest[]) || [],
-					subagents: (msg.subagents as SubagentRun[]) || [],
-					deferredTasks: (msg.deferredTasks as DeferredTask[]) || [],
-					streamRetryNotice: null,
-					workspaceEventSeq: wsSeq !== undefined ? Math.max(s.workspaceEventSeq, wsSeq) : s.workspaceEventSeq,
-				}));
+				set((s) => {
+					// If we already rendered identical turns (from cache or fast JSONL preview),
+					// preserve the existing array reference to avoid re-mounting or flickering.
+					let resolvedTurns = turns;
+					if (
+						snapSessionId &&
+						s.turnsLoadedSessionId === snapSessionId &&
+						!isStreaming &&
+						s.turns.length === turns.length &&
+						s.turns.length > 0
+					) {
+						const prevLast = s.turns[s.turns.length - 1];
+						const nextLast = turns[turns.length - 1];
+						if (
+							prevLast.role === nextLast.role &&
+							prevLast.text === nextLast.text &&
+							(prevLast.thinking || "") === (nextLast.thinking || "") &&
+							(prevLast.tools?.length || 0) === (nextLast.tools?.length || 0) &&
+							!prevLast.isStreaming
+						) {
+							resolvedTurns = s.turns;
+						}
+					}
+					const nextCache =
+						snapSessionId && resolvedTurns.length > 0
+							? { ...s.turnsCache, [snapSessionId]: resolvedTurns }
+							: s.turnsCache;
+					return {
+						sessionLoading: false,
+						turnsLoadedSessionId: snapSessionId,
+						turnsCache: nextCache,
+						isStreaming,
+						streamingTurnId,
+						thinkingLevel: st.thinkingLevel || "medium",
+						currentRoleProfile: st.roleProfile || "worker",
+						currentModel: st.model || null,
+						turns: resolvedTurns,
+						todos: Array.isArray(st.todos) ? st.todos : [],
+						contextUsage: st.contextUsage !== undefined ? normalizeContextUsage(st.contextUsage) : null,
+						sessionStats: st.stats ?? null,
+						pendingApprovals: (msg.pendingApprovals as ApprovalRequest[]) || [],
+						subagents: (msg.subagents as SubagentRun[]) || [],
+						deferredTasks: (msg.deferredTasks as DeferredTask[]) || [],
+						streamRetryNotice: null,
+						workspaceEventSeq: wsSeq !== undefined ? Math.max(s.workspaceEventSeq, wsSeq) : s.workspaceEventSeq,
+					};
+				});
 				break;
 			}
 			case "agent_start":
+			case "message_start":
 			case "message_update":
 			case "tool_execution_start":
 			case "tool_execution_update":
@@ -175,8 +242,10 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 			case "agent_end": {
 				set((s) => {
 					const next = applyStreamEventToTurns(s.turns, msg, s.streamingTurnId);
+					const sid = s.activeSessionId;
 					return {
 						turns: next.turns,
+						turnsCache: sid && next.turns.length > 0 ? { ...s.turnsCache, [sid]: next.turns } : s.turnsCache,
 						streamingTurnId: null,
 						isStreaming: false,
 						streamRetryNotice: null,
@@ -354,14 +423,16 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 						};
 					});
 				}
-				if (msg.graph && typeof msg.graph === "object") {
-					set({ opsGraph: msg.graph as OpsGraphSnapshot });
+				if (get().opsGraphScope === "session") {
+					void get().refreshActiveOpsGraph();
+				} else if (msg.graph && typeof msg.graph === "object") {
+					get().setOpsGraph(msg.graph as OpsGraphSnapshot);
 				} else {
 					api
 						.getOpsGraph(wsId)
 						.then((res) => {
 							if (get().activeWsId === wsId && res.graph) {
-								set({ opsGraph: res.graph });
+								get().setOpsGraph(res.graph);
 							}
 						})
 						.catch(() => {});
@@ -370,25 +441,27 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 			}
 			case "ops_graph_delta": {
 				if (msg.workspaceId === get().activeWsId && msg.patch && typeof msg.patch === "object") {
-					if (get().opsGraph) {
+					const evSessionId = typeof msg.sessionId === "string" ? msg.sessionId : null;
+					if (get().opsGraphScope === "session") {
+						if (evSessionId && get().activeSessionId && evSessionId !== get().activeSessionId) break;
+						void get().refreshActiveOpsGraph();
+					} else if (get().opsGraph) {
 						get().applyOpsDelta(msg.patch as OpsGraphDeltaPatch);
 					} else {
-						const wsId = get().activeWsId;
-						if (wsId) {
-							api
-								.getOpsGraph(wsId)
-								.then((res) => {
-									if (get().activeWsId === wsId && res.graph) set({ opsGraph: res.graph });
-								})
-								.catch(() => {});
-						}
+						void get().refreshActiveOpsGraph();
 					}
 				}
 				break;
 			}
 			case "ops_graph_updated": {
-				if (msg.workspaceId === get().activeWsId && msg.graph) {
-					set({ opsGraph: msg.graph as OpsGraphSnapshot });
+				if (msg.workspaceId === get().activeWsId) {
+					const evSessionId = typeof msg.sessionId === "string" ? msg.sessionId : null;
+					if (get().opsGraphScope === "session") {
+						if (evSessionId && get().activeSessionId && evSessionId !== get().activeSessionId) break;
+						void get().refreshActiveOpsGraph();
+					} else if (msg.graph) {
+						get().setOpsGraph(msg.graph as OpsGraphSnapshot);
+					}
 				}
 				break;
 			}
@@ -408,8 +481,15 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 					currentRoleProfile: roleProfile,
 					currentModel: model || s.currentModel,
 				}));
-				const rpName = get().roleProfiles.find((r) => r.id === roleProfile)?.name || roleProfile;
-				get().showToast(model ? `角色已切换：${rpName}（${model.provider}/${model.id}）` : `角色已切换：${rpName}`);
+				const modeLabel =
+					roleProfile === "worker"
+						? "单兵模式"
+						: roleProfile === "general"
+							? "集群模式"
+							: get().roleProfiles.find((r) => r.id === roleProfile)?.name || roleProfile;
+				get().showToast(
+					model ? `已切换为${modeLabel}（${model.provider}/${model.id}）` : `已切换为${modeLabel}`,
+				);
 				break;
 			}
 			case "compacted": {
@@ -424,25 +504,33 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 				break;
 			}
 			case "error":
-				set({ isStreaming: false });
+				set({ isStreaming: false, sessionLoading: false });
 				get().showToast(`错误：${String(msg.message || "未知错误")}`);
 				break;
 		}
 	},
 
 	appendUserTurn: (text, images) =>
-		set((s) => ({
-			turns: [
+		set((s) => {
+			const nextTurns = [
 				...s.turns,
 				{
 					id: `u-${Date.now()}`,
-					role: "user",
+					role: "user" as const,
 					text,
 					images: images && images.length > 0 ? images : undefined,
 					timestamp: Date.now(),
 				},
-			],
-		})),
+			];
+			const sid = s.activeSessionId;
+			return {
+				turns: nextTurns,
+				sessionLoading: false,
+				turnsLoadedSessionId: sid,
+				turnsCache: sid ? { ...s.turnsCache, [sid]: nextTurns } : s.turnsCache,
+			};
+		}),
 	setSubagents: (fn) => set((s) => ({ subagents: fn(s.subagents) })),
+	setActiveSubagentRunId: (activeSubagentRunId) => set({ activeSubagentRunId }),
 	setCurrentRoleProfile: (currentRoleProfile) => set({ currentRoleProfile }),
 });

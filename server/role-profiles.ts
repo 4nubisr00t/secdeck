@@ -45,6 +45,10 @@ export interface ModelTierRouting {
 	reasoningModel: string;
 	fastModel: string;
 	criticModel: string;
+	/** Optional ordered fallback pools ("provider::modelId") used when primary provider is saturated or in 429 cooldown. */
+	reasoningFallbacks?: string[];
+	fastFallbacks?: string[];
+	criticFallbacks?: string[];
 }
 
 export interface ResolvedArchetypeAndPacks {
@@ -66,9 +70,9 @@ const ROLE_OVERRIDES_SETTING_KEY = "role_profile_overrides";
 export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 	{
 		id: "general",
-		name: "主控编排",
-		shortLabel: "主控",
-		description: "主会话默认执行原型：统筹作战黑板、按目标能力栈派发子代理并汇总已证实原语。",
+		name: "集群 · 大管家",
+		shortLabel: "集群",
+		description: "多目标严格总控大管家：不直接跑前台 bash/改文件/重型 MCP，专注多目标拆解、monitor 巡检、bg_exec 守护与并行拉起满血单兵 Worker 舰队。",
 		defaultTier: "inherit",
 		recommendedToolpacks: ["codec-pack"],
 		preferredBundles: ["pentest-core", "sec-arsenal"],
@@ -77,10 +81,9 @@ export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 		readOnlySubagentDefault: false,
 		subagentToolGroups: ["source", "ops", "toolpack", "kb", "memory", "mcp"],
 		promptAddon: [
-			"执行原型：主控编排 (general)。",
-			"1. 遵循工作区 scope.json 与已启用的能力包（Toolpacks）；需要领域专用工具或 MCP 时优先调用 tool_search 按需发现。",
-			"2. 面对多攻击面或复杂分支时，先在画布锚定节点，再调用 spawn_subagent 按正交模式派发子代理：只读侦察/审计用 mode=explore、隔离深挖/写利用用 mode=worker、独立证伪复核用 mode=verify，并传入 packs 裁剪子代理上下文。",
-			"3. 关键凭据、会话、密钥、偏移与利用原语写入 canvas_record_capability；攻击面覆盖状态同步到 canvas_update_frontier。",
+			"执行原型：集群大管家 / 严格总控 (general Coordinator)。",
+			"1. 你是**多目标总控指挥官**（本拓扑故意不挂前台 bash/写文件/重型 MCP，保护你的上下文永远清爽）。请把所有具体分析、编码、反编译、调试与验证交给并行子代理 `spawn_subagent`（mode=explore 只读快扫 / mode=worker 满血隔离单兵 / mode=verify 独立复核；多目标优先设 `async: true` 批量拉起，跑完自动唤醒你）。",
+			"2. 善用 `monitor_start` 挂载零空耗定时巡检（变化时自动唤醒）、`bg_exec` 跑后台常驻命令、`steer_subagent` 跨分支共享新情报与纠偏、`abort_subagent` 及时砍掉死胡同分支。",
 		].join("\n"),
 	},
 	{
@@ -97,15 +100,14 @@ export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 		subagentToolGroups: ["source", "ops", "toolpack", "kb", "mcp"],
 		promptAddon: [
 			"执行原型：只读探索 (explore / read-only)。",
-			"1. 严格只读：仅检索源码、静态特征、资产信息与知识库，不修改工作区文件、不发起破坏性操作。",
-			"2. 高信噪比输出：优先列出精确文件路径/行号/函数地址/入口参数，并将发现写入 canvas_upsert_node 与 canvas_update_frontier。",
+			"严格只读，高信噪比快扫：快速定位关键文件路径、行号、函数地址、入口参数或字符串线索，直接返回精炼结论（不要输出大段无关日志）。",
 		].join("\n"),
 	},
 	{
 		id: "worker",
-		name: "隔离深挖",
-		shortLabel: "深挖",
-		description: "全读写隔离原型：在独立运行目录与独立浏览器上下文中开展动态调试、漏洞验证与利用开发。",
+		name: "单兵深挖",
+		shortLabel: "单兵",
+		description: "单目标满血主力模式：全武器直接推进到底，同时可随手派轻量子代理（探索/并行/复核）与 bg_exec 分担高噪和耗时活。",
 		defaultTier: "reasoning",
 		recommendedToolpacks: [],
 		preferredBundles: ["sec-arsenal", "pentest-core"],
@@ -114,9 +116,8 @@ export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 		readOnlySubagentDefault: false,
 		subagentToolGroups: ["source", "ops", "toolpack", "kb", "browser", "mcp"],
 		promptAddon: [
-			"执行原型：隔离深挖 (worker / isolated execution)。",
-			"1. 临时脚本与实验产物写入本次专属隔离目录（scratch dir），避免与并发分支互踩；动静结合验证假设，禁止臆测。",
-			"2. 成功拿到凭据/偏移/原语/关键函数逻辑时，立即调用 canvas_record_capability 与 canvas_upsert_node 沉淀结构化证据（含原始命令或双轨逆向代码）。",
+			"执行原型：单兵深挖主力 (worker)。",
+			"直接握全武器动静结合推进到底，不空想；遇到高噪批扫、并行试错或独立复核时主动用 `spawn_subagent` 分担，长耗时任务用 `bg_exec` 挂后台跑，保持主上下文干净。",
 		].join("\n"),
 	},
 	{
@@ -133,8 +134,7 @@ export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 		subagentToolGroups: ["source", "ops", "toolpack", "kb", "browser", "mcp"],
 		promptAddon: [
 			"执行原型：独立复核官 (verify / adversarial critic)。",
-			"1. 默认怀疑一切未经独立复现的结论：不盲目扩散新攻击面，只针对目标假设执行最小化复现并核查前置条件、边界与影响面。",
-			"2. 只有当具备可复现证据（命令输出/HTTP 回包/调试寄存器/源码精确行号）时才允许标记为 confirmed；否则标记为 dead_end 或 false_positive 并说明证伪原因。",
+			"默认怀疑未经独立复现的结论：用最小化脚本或命令独立实测复现，只给可复现的硬证据结论，直接指出任何边界漏洞或证伪原因。",
 		].join("\n"),
 	},
 ];
@@ -156,7 +156,9 @@ export const LEGACY_ROLE_MIGRATION_MAP: Record<
 	miniprogram: { archetypeId: "worker", impliedPacks: ["wmpf-pack", "http-pack"] },
 	"mobile-re": { archetypeId: "worker", impliedPacks: ["mobile-re-pack"] },
 	"binary-re": { archetypeId: "worker", impliedPacks: ["re-binary-pack"] },
+	"re-binary": { archetypeId: "worker", impliedPacks: ["re-binary-pack"] },
 	"pwn-exploit": { archetypeId: "worker", impliedPacks: ["pwn-pack", "re-binary-pack"] },
+	pwn: { archetypeId: "worker", impliedPacks: ["pwn-pack", "re-binary-pack"] },
 };
 
 export function normalizeExecutionArchetypeId(rawId?: string | null): ExecutionArchetypeId {
@@ -274,12 +276,20 @@ export function saveRoleProfileOverride(profileId: string, patch: RoleProfileOve
 	return getEffectiveRoleProfile(base.id);
 }
 
+function normalizeFallbackList(raw: unknown): string[] {
+	if (!Array.isArray(raw)) return [];
+	return [...new Set(raw.map((x) => String(x || "").trim()).filter(Boolean))].slice(0, 8);
+}
+
 export function getModelTierRouting(): ModelTierRouting {
 	const saved = getAppSetting<Partial<ModelTierRouting>>(MODEL_ROUTING_SETTING_KEY);
 	return {
 		reasoningModel: typeof saved?.reasoningModel === "string" ? saved.reasoningModel : "",
 		fastModel: typeof saved?.fastModel === "string" ? saved.fastModel : "",
 		criticModel: typeof saved?.criticModel === "string" ? saved.criticModel : "",
+		reasoningFallbacks: normalizeFallbackList(saved?.reasoningFallbacks),
+		fastFallbacks: normalizeFallbackList(saved?.fastFallbacks),
+		criticFallbacks: normalizeFallbackList(saved?.criticFallbacks),
 	};
 }
 
@@ -290,6 +300,16 @@ export function saveModelTierRouting(input: Partial<ModelTierRouting>): ModelTie
 			input.reasoningModel !== undefined ? String(input.reasoningModel).trim() : prev.reasoningModel,
 		fastModel: input.fastModel !== undefined ? String(input.fastModel).trim() : prev.fastModel,
 		criticModel: input.criticModel !== undefined ? String(input.criticModel).trim() : prev.criticModel,
+		reasoningFallbacks:
+			input.reasoningFallbacks !== undefined
+				? normalizeFallbackList(input.reasoningFallbacks)
+				: prev.reasoningFallbacks ?? [],
+		fastFallbacks:
+			input.fastFallbacks !== undefined ? normalizeFallbackList(input.fastFallbacks) : prev.fastFallbacks ?? [],
+		criticFallbacks:
+			input.criticFallbacks !== undefined
+				? normalizeFallbackList(input.criticFallbacks)
+				: prev.criticFallbacks ?? [],
 	};
 	setAppSetting(MODEL_ROUTING_SETTING_KEY, next);
 	return next;
@@ -336,6 +356,45 @@ export function resolveModelForTier(modelRegistry: ModelRegistry, tier: ModelTie
 
 	const rawSpec = tier === "reasoning" ? routing.reasoningModel : routing.fastModel;
 	return findSpec(rawSpec);
+}
+
+/**
+ * Concurrency-aware model resolver: returns the primary tier model when healthy, or
+ * smoothly overflows to the first healthy authenticated model in the tier's fallback pool
+ * whenever the primary provider is saturated or in 429 cooldown.
+ */
+export function resolveModelWithOverflow(
+	modelRegistry: ModelRegistry,
+	tier: ModelTier,
+	isProviderBusy?: (provider: string) => boolean,
+) {
+	if (tier === "inherit") return undefined;
+	const primary = resolveModelForTier(modelRegistry, tier);
+	const isHealthy = (m: ReturnType<typeof resolveModelForTier>) =>
+		Boolean(m) &&
+		modelRegistry.hasConfiguredAuth(m!) &&
+		(!isProviderBusy || !isProviderBusy(m!.provider));
+
+	if (isHealthy(primary)) return primary;
+
+	const routing = getModelTierRouting();
+	const fallbackSpecs =
+		tier === "reasoning"
+			? routing.reasoningFallbacks ?? []
+			: tier === "fast"
+				? routing.fastFallbacks ?? []
+				: routing.criticFallbacks ?? [];
+
+	for (const spec of fallbackSpecs) {
+		const parsed = parseModelSpec(spec);
+		if (!parsed) continue;
+		const candidate = modelRegistry.find(parsed.provider, parsed.modelId);
+		if (isHealthy(candidate)) return candidate;
+	}
+
+	// If primary exists and is authenticated (just temporarily busy) and no explicit healthy fallback matched,
+	// return primary so RunScheduler queues it cleanly rather than silently downgrading to an unrelated model.
+	return primary;
 }
 
 /**

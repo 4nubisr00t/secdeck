@@ -1,18 +1,39 @@
 import type { ExtensionFactory } from "@mariozechner/pi-coding-agent";
+import { buildBoardDeltaPrompt } from "../board-protocol.js";
+import { applyEpochObservationMasking } from "../compaction-guard.js";
+import { getAppSetting, getWorkspaceBoardRev } from "../db.js";
+import { buildEnvFingerprintPrompt } from "../env-fingerprint.js";
+import { parseNodeHumanHints } from "../graph-projection.js";
+import type { McpManager } from "../mcp-manager.js";
 import { buildWorkspaceMemoryPrompt } from "../memory-store.js";
-import { type OpsGraphManager, PENTEST_PHASES } from "../ops-graph.js";
+import { type OpsGraphManager } from "../ops-graph.js";
 import { getEffectiveRoleProfile } from "../role-profiles.js";
-import type { SkillRegistry } from "../skill-registry.js";
+import type { SkillRegistry, SkillTier } from "../skill-registry.js";
 import type { ToolpackManager } from "../toolpack-manager.js";
+import { buildLocalToolsManifest } from "../tools-manifest.js";
 
 export interface TurnContextOptions {
 	workspaceId: string;
+	sessionId?: string | null;
+	runId?: string | null;
+	workspaceRootDir?: string;
+	execBackend?: string;
+	wslDistro?: string;
+	dockerContainer?: string;
 	getRoleProfileId: () => string;
+	/** Explicit hierarchy tier for role-tiered skill index (starter=0, leader<=12, worker<=2). */
+	hierarchyTier?: SkillTier;
+	/** Optional domain specialization (reverse / pwn / web / crypto / mobile / misc). */
+	domain?: string;
+	/** Optional task text for task-matched worker skill pointer selection. */
+	taskQuery?: string;
 	focusPacks?: string[];
 	includeBlackboard: boolean;
 	opsGraph: OpsGraphManager;
 	toolpackManager: ToolpackManager;
 	skillRegistry?: SkillRegistry;
+	mcpManager?: McpManager;
+	getDirectToolNames?: () => Set<string>;
 }
 
 /**
@@ -23,16 +44,60 @@ export interface TurnContextOptions {
 export function buildStaticSystemAddendum(opts: {
 	workspaceId: string;
 	roleProfileId: string;
+	workspaceRootDir?: string;
+	execBackend?: string;
+	wslDistro?: string;
+	dockerContainer?: string;
+	hierarchyTier?: SkillTier;
+	domain?: string;
+	taskQuery?: string;
 	focusPacks?: string[];
 	includeBlackboard: boolean;
 	toolpackManager: ToolpackManager;
+	skillRegistry?: SkillRegistry;
 }): string {
 	const profile = getEffectiveRoleProfile(opts.roleProfileId);
-	const toolpacksAddon = opts.toolpackManager.getEnabledPromptAddon(opts.workspaceId, opts.focusPacks);
+	const hasExplicitFocus = Boolean(opts.focusPacks && opts.focusPacks.length > 0);
+	// Pack-as-Pure-Router (v4): normal sessions receive 0 Pack prose; only explicit focus-scoped
+	// domain subagents receive focused pack instructions. Skills are injected as a role-tiered index.
+	const toolpacksAddon = hasExplicitFocus
+		? opts.toolpackManager.getEnabledPromptAddon(opts.workspaceId, opts.focusPacks, {
+				compact: false,
+			})
+		: "";
+	const effectiveTier: SkillTier =
+		opts.hierarchyTier ??
+		(profile.id === "explore" || profile.id === "verify" ? "worker" : "leader");
+	const roleSkillIndex = opts.skillRegistry
+		? opts.skillRegistry.buildRoleSkillIndex(opts.workspaceId, {
+				tier: effectiveTier,
+				domain: opts.domain,
+				taskQuery: opts.taskQuery,
+			})
+		: "";
+	const envFingerprint = buildEnvFingerprintPrompt({
+		workspaceRootDir: opts.workspaceRootDir,
+		execBackend: opts.execBackend,
+		wslDistro: opts.wslDistro,
+		dockerContainer: opts.dockerContainer,
+	});
+	const localToolsManifest = buildLocalToolsManifest({
+		workspaceRootDir: opts.workspaceRootDir,
+		execBackend: opts.execBackend,
+	});
 	const blocks: string[] = [
 		`<execution_archetype id="${profile.id}" name="${profile.name}">\n${profile.promptAddon}\n</execution_archetype>`,
 	];
 
+	if (envFingerprint) {
+		blocks.push(envFingerprint);
+	}
+	if (localToolsManifest) {
+		blocks.push(localToolsManifest);
+	}
+	if (roleSkillIndex) {
+		blocks.push(roleSkillIndex);
+	}
 	if (toolpacksAddon) {
 		blocks.push(toolpacksAddon);
 	}
@@ -40,16 +105,27 @@ export function buildStaticSystemAddendum(opts: {
 	if (opts.includeBlackboard) {
 		blocks.push(
 			[
-				"<blackboard_discipline>",
-				"- 统一黑板写入：使用 `canvas_upsert_node` 记录资产/假设/验证/漏洞（支持双轨字段），`canvas_record_capability` 沉淀已获凭据/密钥/偏移/原语，`canvas_update_frontier` 维护攻击面覆盖矩阵，`canvas_group_nodes` 折叠已收敛子分支。",
-				"- 知识与工具优先：遇到陌生组件/漏洞先查 `skill_search` / `kb_search`；需要浏览器、IDA/WMPF/Yakit MCP、编解码、记忆或工作流等非核心工具时先调 `tool_search` 再用 `tool_invoke` 执行。",
-				"- 证据纪律：未独立复现的发现只能标为 `hypothesis` / `signal`；只有附带可复现证据（命令输出、HTTP 回包、调试寄存器或源码行号）才可标记为 `confirmed`。",
-				"</blackboard_discipline>",
+				"<working_rhythm_and_canvas_discipline>",
+				"- **自主打穿到底**：默认一路推进到最终可验证目标，不要在常规微阶段停下来等确认；仅在硬阻塞（缺凭据/环境不可达/所有方向均证伪）时向用户求助。",
+				"- **过程透明、严禁全程哑巴**：每完成一个关键微阶段，顺带用 1 句简短中文同步当前判断与下一步动作，不要连续静默跑十几轮不吐字。",
+				"- **实测优先于脑内空想**：遇到状态机、加壳、偏移、算法或运行时行为，立刻写短脚本或在 `bash`/`pwndbg-mcp` 中实测，严禁长时间脑内空转模拟；大输出会自动落盘 `.scratch/tool_outputs/`，按需 `grep`/`read` 即可。",
+				"- **画布自动同步（零文秘负担）**：作战画布由后台异步观察者自动实时维护，你**无需手动调用 `canvas_*` / `ops_*` 填表**，专注解题与实测验证即可（除非用户明确要求编辑画布）。分支的双重角色：画布分支既可挂载子代理，也是人类随时写下人工 Hint/裁决的入口——一旦下方注入了人工 Hint 或裁决，具最高优先级，必须第一时间响应。",
+				"- **单兵（CTF/单目标深挖）与集群（SRC/多攻击面）调配**：默认单点起步直接执刀（零多余指挥开销），遇到高噪批量静态探索、并行假设分支或独立复核时按需 `spawn_subagent` 扩编；若出现独立跨领域攻击面或 Worker 发现大分支需要专职统筹，可用 `spawn_leader` / `promote_to_leader`（硬上限 depth ≤ 2）；遇到卡壳/连续 3 次报错死循环或方向集体证伪时，调用 `spawn_kb_scout` 派低成本只读侦察检索静态知识库换思路（顺风局零查库）。",
+				"</working_rhythm_and_canvas_discipline>",
 			].join("\n"),
 		);
 	}
 
 	return blocks.join("\n\n");
+}
+
+const MCP_HIGHLIGHT_PATTERN =
+	/(?:import_file|analyze_program|analysis_status|list_project_files|get_decompilation|decompile|search_decompilation|get_functions|get_strings|get_symbols|find_cross_references|xref|read_memory|list_imports|call_graph|call_tree|load_executable|execute_command|debug_run|debug_continue|breakpoint_set|inspect_registers|inspect_memory|telescope|vmmap|canary|got_plt|cyclic_gen|cyclic_find|send_to_process|send_bytes_to_process|read_from_process|start_debug|launch|attach|execute_gdb|gdb|heap|challenge|submit|instance|flag|search|list)/i;
+
+function pickHighlightedMcpToolNames(toolNames: string[], limit = 12): string[] {
+	const highlighted = toolNames.filter((name) => MCP_HIGHLIGHT_PATTERN.test(name));
+	const rest = toolNames.filter((name) => !MCP_HIGHLIGHT_PATTERN.test(name));
+	return [...highlighted, ...rest].slice(0, limit);
 }
 
 /**
@@ -59,16 +135,22 @@ export function buildStaticSystemAddendum(opts: {
  */
 export function buildEphemeralTurnContext(opts: {
 	workspaceId: string;
+	sessionId?: string | null;
+	workspaceRootDir?: string;
 	includeBlackboard: boolean;
 	opsGraph: OpsGraphManager;
 	skillRegistry?: SkillRegistry;
+	mcpManager?: McpManager;
+	directToolNames?: Set<string>;
 }): string {
 	const sections: string[] = [];
 
 	if (opts.includeBlackboard) {
 		const scope = opts.opsGraph.getScopeConfig(opts.workspaceId);
-		const graph = opts.opsGraph.getWorkspaceGraph(opts.workspaceId);
-		const phaseDef = PENTEST_PHASES.find((p) => p.id === graph.currentPhase) ?? PENTEST_PHASES[0];
+		const graph = opts.opsGraph.getWorkspaceGraph(
+			opts.workspaceId,
+			opts.sessionId ? { sessionId: opts.sessionId, scopeMode: "session" } : undefined,
+		);
 
 		const priorityRank: Record<string, number> = { high: 0, medium: 1, low: 2 };
 		const topAssets = graph.nodes
@@ -76,8 +158,24 @@ export function buildEphemeralTurnContext(opts: {
 			.slice(0, 8)
 			.map((a) => `  - [${a.id}] ${a.label} (${a.subtype || "asset"}, ${a.status})`);
 
+		const closedIntentStatuses = new Set([
+			"completed",
+			"confirmed",
+			"verified_poc",
+			"dropped",
+			"dead_end",
+			"false_positive",
+			"disabled",
+			"out_of_scope",
+		]);
 		const openIntents = graph.nodes
-			.filter((n) => n.node_type === "intent" && (n.status === "pending" || n.status === "in_progress"))
+			.filter(
+				(n) =>
+					n.node_type === "intent" &&
+					!closedIntentStatuses.has(n.status) &&
+					n.human_verdict !== "refuted" &&
+					n.human_verdict !== "waived",
+			)
 			.sort((a, b) => (priorityRank[a.priority || "medium"] ?? 1) - (priorityRank[b.priority || "medium"] ?? 1))
 			.slice(0, 6)
 			.map((i) => `  - [${i.id}] (${i.priority || "medium"}) ${i.label} [${i.status}]`);
@@ -88,9 +186,58 @@ export function buildEphemeralTurnContext(opts: {
 			.map((f) => `  - [${f.id}] [${f.severity || "info"}] ${f.label} (${f.status})`);
 
 		const ruledOut = graph.nodes
-			.filter((n) => n.node_type === "finding" && (n.status === "false_positive" || n.status === "dead_end"))
-			.slice(0, 5)
-			.map((f) => `  - ${f.label}`);
+			.filter(
+				(n) =>
+					n.human_verdict === "refuted" ||
+					((n.node_type === "finding" || n.node_type === "intent" || n.node_type === "analysis") &&
+						(n.status === "false_positive" || n.status === "dead_end")),
+			)
+			.slice(0, 6)
+			.map((f) => `  - [${f.id}] ${f.label}${f.human_verdict === "refuted" ? "（人工证伪）" : ""}`);
+
+		const activeNodeHints: Array<{
+			nodeId: string;
+			nodeLabel: string;
+			author: "human" | "planner";
+			text: string;
+			createdAt: number;
+		}> = [];
+		for (const node of graph.nodes) {
+			const hints = parseNodeHumanHints(node.human_hints_json);
+			for (const hint of hints) {
+				if (!hint.active) continue;
+				activeNodeHints.push({
+					nodeId: node.id,
+					nodeLabel: node.label,
+					author: hint.author,
+					text: hint.text,
+					createdAt: hint.created_at,
+				});
+			}
+		}
+		activeNodeHints.sort((a, b) => {
+			const rankA = a.author === "human" ? 0 : 1;
+			const rankB = b.author === "human" ? 0 : 1;
+			if (rankA !== rankB) return rankA - rankB;
+			return b.createdAt - a.createdAt;
+		});
+		const topHumanHints = activeNodeHints.slice(0, 10);
+
+		const VERDICT_GUIDE: Record<string, string> = {
+			confirmed: "已确认（优先沿此分支推进）",
+			refuted: "已证伪（停止投入，勿作为前提）",
+			waived: "已跳过（暂不处理）",
+		};
+		const humanVerdicts = graph.nodes
+			.filter(
+				(n) =>
+					n.human_verdict === "confirmed" ||
+					n.human_verdict === "refuted" ||
+					n.human_verdict === "waived",
+			)
+			.sort((a, b) => b.updated_at - a.updated_at)
+			.slice(0, 8)
+			.map((n) => `  - [${n.id}] ${n.label} → 人工裁决：${VERDICT_GUIDE[n.human_verdict] || n.human_verdict}`);
 
 		const pinnedCaps = (graph.capabilities ?? [])
 			.filter((c) => c.status === "active")
@@ -102,35 +249,105 @@ export function buildEphemeralTurnContext(opts: {
 			.slice(0, 6)
 			.map((f) => `  - ${f.surface} :: ${f.risk_area}${f.vector ? ` [${f.vector}]` : ""} (${f.state})`);
 
-		const lines: string[] = [
-			"<turn_blackboard_context>",
-			`- 当前阶段：【${phaseDef.label}】(${phaseDef.id}) | 授权域名 [${scope.allowedDomains.join(", ")}] | 授权IP [${scope.allowedIPs.join(", ")}] | 种子 [${scope.seedTargets.join(", ") || "无"}]`,
-			`- 实时黑板：资产 ${graph.stats.assetsTotal}（覆盖 ${graph.stats.assetsCovered}），待测意图 ${graph.stats.intentsOpen}，已证实漏洞 ${graph.stats.findingsConfirmed}，疑似线索 ${graph.stats.findingsHypothesis}，可用能力原语 ${graph.stats.capabilitiesActive ?? pinnedCaps.length}，待测前沿 ${graph.stats.frontierOpen ?? openFrontier.length}`,
-		];
+		const hasSignal =
+			topHumanHints.length > 0 ||
+			humanVerdicts.length > 0 ||
+			pinnedCaps.length > 0 ||
+			activeFindings.length > 0 ||
+			topAssets.length > 0 ||
+			openIntents.length > 0 ||
+			ruledOut.length > 0 ||
+			openFrontier.length > 0 ||
+			Boolean(scope.enabled);
 
-		if (pinnedCaps.length > 0) lines.push("- 已有可复用能力原语（能力账本）：", ...pinnedCaps);
-		if (topAssets.length > 0) lines.push("- 已落盘关键资产：", ...topAssets);
-		if (openFrontier.length > 0) lines.push("- 未测攻击面前沿：", ...openFrontier);
-		if (openIntents.length > 0) lines.push("- 高优待测意图：", ...openIntents);
-		if (activeFindings.length > 0) lines.push("- 已有漏洞/线索：", ...activeFindings);
-		if (ruledOut.length > 0) lines.push("- 已排除误报/死胡同（勿重复验证）：", ...ruledOut);
-
-		if (opts.skillRegistry) {
-			const assetContextText = graph.nodes
-				.filter((n) => n.node_type === "asset" || n.node_type === "intent")
-				.map((n) => `${n.subtype} ${n.label} ${n.summary}`)
-				.join(" ");
-			const recSkills = opts.skillRegistry.recommendSkillsForContext(opts.workspaceId, assetContextText, 4);
-			if (recSkills.length > 0) {
+		if (hasSignal) {
+			const lines: string[] = ["<turn_blackboard_context>"];
+			if (scope.enabled) {
 				lines.push(
-					"- 命中目标特征的推荐技能（可调 skill_read 加载）：",
-					...recSkills.map((s) => `  - ${s.name}: ${s.description.slice(0, 90)}`),
+					`- 授权范围已启（${scope.strictMode ? "严格" : "宽松"}）：域名 [${scope.allowedDomains.join(", ")}] | IP [${scope.allowedIPs.join(", ")}]`,
 				);
 			}
+			if (topHumanHints.length > 0) {
+				lines.push(
+					"- **[最高优先级] 画布节点人工 Hint / 标记提醒（必须优先响应）**：",
+					...topHumanHints.map(
+						(h) => `  - [${h.author === "human" ? "HUMAN" : "PLANNER"} @ ${h.nodeLabel} (${h.nodeId})]: ${h.text}`,
+					),
+				);
+			}
+			if (humanVerdicts.length > 0) {
+				lines.push("- **[最高优先级] 画布节点人工裁决**：", ...humanVerdicts);
+			}
+			if (pinnedCaps.length > 0) lines.push("- 已有关键原语：", ...pinnedCaps.slice(0, 6));
+			if (topAssets.length > 0) lines.push("- 已识别资产：", ...topAssets.slice(0, 5));
+			if (activeFindings.length > 0) lines.push("- 已有漏洞/线索：", ...activeFindings.slice(0, 5));
+			if (openIntents.length > 0) lines.push("- 待测意图：", ...openIntents.slice(0, 4));
+			if (ruledOut.length > 0) lines.push("- 已排除死胡同（勿重复）：", ...ruledOut.slice(0, 4));
+			if (openFrontier.length > 0) lines.push("- 未测前沿：", ...openFrontier.slice(0, 4));
+			lines.push("</turn_blackboard_context>");
+			sections.push(lines.join("\n"));
 		}
+	}
 
-		lines.push("</turn_blackboard_context>");
-		sections.push(lines.join("\n"));
+	if (opts.mcpManager) {
+		const connectedServers = opts.mcpManager.getConnectedServerSummaries(opts.workspaceId);
+		if (connectedServers.length > 0) {
+			const mcpLines: string[] = [
+				"<connected_mcp_servers>",
+				"- 已连通 MCP（直连工具直接调；其余按需 `tool_search` + `tool_invoke`）：",
+			];
+			let hasDecompiler = false;
+			let hasGhidra = false;
+			let hasDebugger = false;
+			const directSet = opts.directToolNames;
+			for (const srv of connectedServers) {
+				const fmt = (name: string) => {
+					const sig = srv.toolSignatures?.[name];
+					return sig ? `${name}${sig}` : name;
+				};
+				if (directSet && directSet.size > 0) {
+					const directTools = srv.toolNames.filter((n) => directSet.has(n));
+					const deferredSamples = pickHighlightedMcpToolNames(
+						srv.toolNames.filter((n) => !directSet.has(n)),
+						6,
+					);
+					const parts: string[] = [];
+					if (directTools.length > 0) parts.push(`直连: ${directTools.map(fmt).join(", ")}`);
+					if (deferredSamples.length > 0) parts.push(`延迟: ${deferredSamples.join(", ")}`);
+					mcpLines.push(
+						`  - [${srv.name}] (${srv.toolCount} 工具, 前缀 \`${srv.toolPrefix}*\`) | ${parts.join(" ; ")}`,
+					);
+				} else {
+					const samples = pickHighlightedMcpToolNames(srv.toolNames, 8).map(fmt);
+					mcpLines.push(
+						`  - [${srv.name}] (${srv.toolCount} 工具, 前缀 \`${srv.toolPrefix}*\`): ${samples.join(", ")}`,
+					);
+				}
+				if (/ghidra|reva|ida|re[_-]?mcp/i.test(srv.name)) hasDecompiler = true;
+				if (/ghidra|reva/i.test(srv.name)) hasGhidra = true;
+				if (/pwndbg|gdb|x64dbg/i.test(srv.name)) hasDebugger = true;
+			}
+			if (hasDecompiler) {
+				const hostPathHint = opts.workspaceRootDir
+					? `（宿主路径如 \`${opts.workspaceRootDir}\`，非 \`/mnt/...\`）`
+					: "";
+				mcpLines.push(
+					`- **反编译优先纪律**${hostPathHint}：优先用反编译 MCP 拿伪代码/字符串/交叉引用，勿拿裸 \`objdump\` 硬读大段汇编。`,
+				);
+				if (hasGhidra) {
+					mcpLines.push(
+						"- Ghidra PIE 基址为 `0x00100000`（文件/RVA 偏移需减 `0x100000`）；优先从关键字符串/常量 XREF 反向切片，定位核心点后立刻写短脚本或 GDB 实测。",
+					);
+				}
+			}
+			if (hasDebugger) {
+				mcpLines.push(
+					"- 动态调试优先用持久化 `pwndbg-mcp`（WSL `/mnt/...` 路径，`load_executable` → `breakpoint_set`/`debug_run`/`execute_command`）。",
+				);
+			}
+			mcpLines.push("</connected_mcp_servers>");
+			sections.push(mcpLines.join("\n"));
+		}
 	}
 
 	const memBlock = buildWorkspaceMemoryPrompt(opts.workspaceId);
@@ -138,18 +355,54 @@ export function buildEphemeralTurnContext(opts: {
 		sections.push(memBlock);
 	}
 
+	let webSearchEnabled = true;
+	try {
+		const pref = getAppSetting<{ webSearchEnabled?: unknown }>("user_preferences");
+		if (pref && typeof pref.webSearchEnabled === "boolean") {
+			webSearchEnabled = pref.webSearchEnabled;
+		}
+	} catch {
+		/* default enabled when setting is absent */
+	}
+	sections.push(
+		webSearchEnabled
+			? '<web_search status="enabled">联网搜索已开启：仅在需要查询公开组件文档、标准协议/算法规范、开源代码、最新 CVE 或报错排查时调用 web_search / web_fetch；严禁对正在打的实时新题反复搜索题名/Writeup/Flag（新题网上不可能有题解，无效搜索会灌入大量垃圾网页加速上下文腐烂）。查看内置浏览器画面可调用 browser_screenshot（需先 browser_navigate）。</web_search>'
+			: '<web_search status="disabled">联网搜索开关当前已由用户关闭（离线模式）：严禁调用 web_search、web_fetch 或通过 bash/curl 联网检索外部资料，仅依靠本地环境、知识库与目标文件开展分析。</web_search>',
+	);
+
 	return sections.join("\n\n");
+}
+
+function appendReminderToMessage<T extends Record<string, unknown>>(msg: T, reminderText: string): T {
+	const block = { type: "text" as const, text: `\n\n<system-reminder>\n${reminderText}\n</system-reminder>` };
+	const content = msg.content;
+	if (typeof content === "string") {
+		return { ...msg, content: `${content}${block.text}` };
+	}
+	if (Array.isArray(content)) {
+		return { ...msg, content: [...content, block] };
+	}
+	return msg;
 }
 
 /**
  * Unified prompt-cache-safe extension factory:
  * 1. `before_agent_start`: appends ONLY the immutable static prefix to `systemPrompt`.
- * 2. `context`: appends fresh live blackboard + workspace memory as an ephemeral
- *    tail message for that LLM call without touching `systemPrompt` or JSONL history.
+ * 2. `context`: attaches live blackboard + connected MCP inventory as a `<system-reminder>`
+ *    WITHOUT injecting synthetic trailing `role: "user"` messages after `toolResult` (which
+ *    breaks DeepSeek/OpenAI multi-step reasoning continuity and misleads the model into
+ *    thinking a new user turn arrived).
  */
 export function createTurnContextExtensionFactory(opts: TurnContextOptions): ExtensionFactory {
 	// Capture static addendum once per session lifecycle to guarantee byte-identical prefix
 	const cachedStaticByRole = new Map<string, string>();
+	// Freeze the run-start context so the last `user` message remains byte-identical across
+	// every tool-use iteration in the same run (maximizing LLM KV prefix cache hits).
+	let runInitialContext = "";
+	// Track last observed Shared Board revision so mid-run cross-branch breakthroughs,
+	// sibling intent locks, dead ends, and human hints sync into the tail toolResult within 1 turn.
+	let lastSeenBoardRev = 0;
+
 	const getStaticAddendum = () => {
 		const roleId = opts.getRoleProfileId();
 		let cached = cachedStaticByRole.get(roleId);
@@ -157,9 +410,17 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 			cached = buildStaticSystemAddendum({
 				workspaceId: opts.workspaceId,
 				roleProfileId: roleId,
+				workspaceRootDir: opts.workspaceRootDir,
+				execBackend: opts.execBackend,
+				wslDistro: opts.wslDistro,
+				dockerContainer: opts.dockerContainer,
+				hierarchyTier: opts.hierarchyTier,
+				domain: opts.domain,
+				taskQuery: opts.taskQuery,
 				focusPacks: opts.focusPacks,
 				includeBlackboard: opts.includeBlackboard,
 				toolpackManager: opts.toolpackManager,
+				skillRegistry: opts.skillRegistry,
 			});
 			cachedStaticByRole.set(roleId, cached);
 		}
@@ -168,6 +429,8 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 
 	return (pi) => {
 		pi.on("before_agent_start", (event) => {
+			runInitialContext = "";
+			lastSeenBoardRev = getWorkspaceBoardRev(opts.workspaceId);
 			const addendum = getStaticAddendum();
 			if (!addendum) return undefined;
 			return {
@@ -178,29 +441,77 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 		pi.on("context", (event) => {
 			const dynamicText = buildEphemeralTurnContext({
 				workspaceId: opts.workspaceId,
+				sessionId: opts.sessionId,
+				workspaceRootDir: opts.workspaceRootDir,
 				includeBlackboard: opts.includeBlackboard,
 				opsGraph: opts.opsGraph,
 				skillRegistry: opts.skillRegistry,
+				mcpManager: opts.mcpManager,
+				directToolNames: opts.getDirectToolNames?.(),
 			});
 			if (!dynamicText) return undefined;
 
-			// Filter out any previously injected ephemeral turn context just in case
+			// Strip any legacy synthetic custom turn-context entries
 			const cleanMessages = event.messages.filter(
 				(m) => !(m.role === "custom" && (m as { customType?: string }).customType === "secdeck-turn-context"),
 			);
+			if (cleanMessages.length === 0) return undefined;
 
-			return {
-				messages: [
-					...cleanMessages,
-					{
-						role: "custom" as const,
-						customType: "secdeck-turn-context",
-						content: dynamicText,
-						display: false,
-						timestamp: Date.now(),
-					},
-				],
-			};
+			// M3 KV-Cache-Friendly Board-Coupled Epoch Observation Masking:
+			// Sweeps stale large toolResults in discrete batches so historical prefixes remain byte-identical
+			// across 5 of every 6 turns while reclaiming 40-52% context bloat on long sessions.
+			const masked = applyEpochObservationMasking(
+				cleanMessages as unknown as Array<Record<string, unknown>>,
+			);
+
+			if (!runInitialContext) {
+				runInitialContext = dynamicText;
+			}
+
+			const next = masked.messages as unknown as (typeof cleanMessages)[number][];
+			let lastUserIdx = -1;
+			for (let i = next.length - 1; i >= 0; i -= 1) {
+				if ((next[i] as { role?: string }).role === "user") {
+					lastUserIdx = i;
+					break;
+				}
+			}
+
+			if (lastUserIdx >= 0) {
+				const userMsg = next[lastUserIdx] as unknown as Record<string, unknown>;
+				next[lastUserIdx] = appendReminderToMessage(
+					userMsg,
+					runInitialContext,
+				) as unknown as (typeof cleanMessages)[number];
+			}
+
+			// Mid-loop after toolResult: NEVER inject a synthetic user message.
+			// 1) Push KV-cache-safe incremental `<board_delta>` if any sibling Worker/Leader/Human updated Board.
+			// 2) If ephemeral context changed since run start, attach the fresh snapshot inside the tail toolResult.
+			const lastIdx = next.length - 1;
+			const lastMsg = next[lastIdx] as unknown as Record<string, unknown>;
+			if (lastMsg.role === "toolResult") {
+				const tailChunks: string[] = [];
+				if (opts.includeBlackboard) {
+					const boardDelta = buildBoardDeltaPrompt(opts.workspaceId, lastSeenBoardRev, {
+						sessionId: opts.sessionId,
+						excludeRunId: opts.runId,
+					});
+					lastSeenBoardRev = boardDelta.latestRev;
+					if (boardDelta.text) tailChunks.push(boardDelta.text);
+				}
+				if (dynamicText !== runInitialContext) {
+					tailChunks.push(dynamicText);
+				}
+				if (tailChunks.length > 0) {
+					next[lastIdx] = appendReminderToMessage(
+						lastMsg,
+						tailChunks.join("\n\n"),
+					) as unknown as (typeof cleanMessages)[number];
+				}
+			}
+
+			return { messages: next };
 		});
 	};
 }

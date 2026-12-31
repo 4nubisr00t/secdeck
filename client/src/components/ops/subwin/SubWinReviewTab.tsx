@@ -78,17 +78,39 @@ export function SubWinReviewTab({
 	const [hintText, setHintText] = useState("");
 	const [steerIfRunning, setSteerIfRunning] = useState(true);
 	const [hintBusy, setHintBusy] = useState(false);
+	const [togglingHintId, setTogglingHintId] = useState<string | null>(null);
 
 	const hints = useMemo(() => parseHumanHints(humanHintsJson), [humanHintsJson]);
+
+	async function handleToggleHint(hint: NodeHintItem) {
+		if (!hint.id || togglingHintId) return;
+		setTogglingHintId(hint.id);
+		try {
+			await api.setOpsNodeHintActive(activeWsId, nodeId, hint.id, !hint.active);
+			await refreshOpsGraph();
+			await loadSession(true);
+			showToast(hint.active ? "已归档该 Hint（后续轮次不再置顶注入）" : "已重新激活该 Hint");
+		} catch (err) {
+			showToast(`切换 Hint 状态失败：${err instanceof Error ? err.message : String(err)}`);
+		} finally {
+			setTogglingHintId(null);
+		}
+	}
 
 	async function handleVerdict(verdict: HumanVerdict) {
 		if (verdictBusy) return;
 		setVerdictBusy(true);
 		try {
-			await api.setOpsNodeVerdict(activeWsId, nodeId, verdict);
+			const res = await api.setOpsNodeVerdict(activeWsId, nodeId, verdict);
 			onVerdictUpdated(verdict);
 			await refreshOpsGraph();
-			showToast(`人工验收状态已更新：${VERDICT_LABELS[verdict]}`);
+			const steerSuffix =
+				res.steeredTarget === "subagent"
+					? "（已即时通知节点子代理）"
+					: res.steeredTarget === "main_session"
+						? "（已即时 Steer 主会话）"
+						: "";
+			showToast(`人工验收状态已更新：${VERDICT_LABELS[verdict]}${steerSuffix}`);
 		} catch (err) {
 			showToast(`更新验收状态失败：${err instanceof Error ? err.message : String(err)}`);
 		} finally {
@@ -101,11 +123,17 @@ export function SubWinReviewTab({
 		if (!text || hintBusy) return;
 		setHintBusy(true);
 		try {
-			await api.addOpsNodeHint(activeWsId, nodeId, { text, steerIfRunning });
+			const res = await api.addOpsNodeHint(activeWsId, nodeId, { text, steerIfRunning });
 			setHintText("");
 			await refreshOpsGraph();
 			await loadSession(true);
-			showToast(steerIfRunning && isLive ? "Hint 已写入并立即 Steer" : "Hint 已写入节点");
+			if (res.steeredTarget === "subagent") {
+				showToast("Hint 已写入并立即 Steer 节点子代理");
+			} else if (res.steeredTarget === "main_session") {
+				showToast("Hint 已写入并立即 Steer 运行中的主会话");
+			} else {
+				showToast("Hint 已写入节点（将在主会话与子代理下一轮生效）");
+			}
 		} catch (err) {
 			showToast(`写入 Hint 失败：${err instanceof Error ? err.message : String(err)}`);
 		} finally {
@@ -137,7 +165,7 @@ export function SubWinReviewTab({
 			<div className="node-hint-list" style={{ flex: 1 }}>
 				{hints.length === 0 ? (
 					<div className="mono-sm">
-						当前节点暂无人工 Hint。下方写入后将持久化，并在子代理运行时即时 Steer。
+						当前节点暂无人工 Hint。写入后将持久化为画布标记，运行中会即时 Steer 节点子代理或主会话，空闲时自动注入下一轮主会话与子代理上下文。
 					</div>
 				) : (
 					hints.map((hint, idx) => (
@@ -151,10 +179,23 @@ export function SubWinReviewTab({
 									{hint.author === "planner"
 										? "AI 规划 (planner)"
 										: "人工指令 (human)"}
-									{hint.active ? "" : " · 已失效"}
+									{hint.active ? "" : " · 已归档"}
 								</span>
-								<span className="node-hint-item-meta">
-									{formatDateTime(hint.created_at)}
+								<span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+									<span className="node-hint-item-meta">
+										{formatDateTime(hint.created_at)}
+									</span>
+									{hint.id ? (
+										<button
+											type="button"
+											className="btn-xs"
+											style={{ height: 20, padding: "0 6px", fontSize: 10 }}
+											disabled={togglingHintId === hint.id}
+											onClick={() => void handleToggleHint(hint)}
+										>
+											{hint.active ? "已处理" : "重新激活"}
+										</button>
+									) : null}
 								</span>
 							</div>
 							<div style={{ whiteSpace: "pre-wrap" }}>{hint.text}</div>
@@ -169,7 +210,7 @@ export function SubWinReviewTab({
 					rows={2}
 					value={hintText}
 					onChange={(e) => setHintText(e.target.value)}
-					placeholder="输入节点 Hint（持久化写入并在运行时 Steer）…"
+					placeholder="输入节点 Hint / 主会话标记提醒（写入即持久化，主会话与子代理均可读取）…"
 				/>
 				<div
 					style={{
@@ -195,7 +236,7 @@ export function SubWinReviewTab({
 							checked={steerIfRunning}
 							onChange={(e) => setSteerIfRunning(e.target.checked)}
 						/>
-						若子代理正在运行则立即 Steer
+						运行中立即 Steer（优先节点子代理，否则主会话）
 					</label>
 					<button
 						type="button"

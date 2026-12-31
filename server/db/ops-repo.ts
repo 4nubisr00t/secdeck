@@ -14,6 +14,218 @@ import type {
 	OpsNodeRow,
 } from "./types.js";
 
+// ── Workspace Board Revision & Atomic Intent Locks ──
+
+export function getWorkspaceBoardRev(workspaceId: string): number {
+	const row = db
+		.prepare("SELECT value_json FROM app_settings WHERE key = ?")
+		.get(`board_rev:${workspaceId}`) as { value_json?: string } | undefined;
+	if (!row?.value_json) return 0;
+	const n = Number(row.value_json);
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+export function bumpWorkspaceBoardRev(workspaceId: string): number {
+	const key = `board_rev:${workspaceId}`;
+	const now = Date.now();
+	const row = db
+		.prepare(`
+      INSERT INTO app_settings (key, value_json, updated_at)
+      VALUES (?, '1', ?)
+      ON CONFLICT(key) DO UPDATE SET
+        value_json = CAST(CAST(value_json AS INTEGER) + 1 AS TEXT),
+        updated_at = excluded.updated_at
+      RETURNING value_json
+    `)
+		.get(key, now) as { value_json?: string } | undefined;
+	const n = Number(row?.value_json);
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
+}
+
+export function claimOpsIntentAtomic(input: {
+	workspaceId: string;
+	nodeId: string;
+	runId: string;
+	role?: string;
+	leaseMs?: number;
+	ownerLeaderId?: string | null;
+}): {
+	ok: boolean;
+	node?: OpsNodeRow;
+	holderRunId?: string | null;
+	holderRole?: string | null;
+	expiresAt?: number | null;
+	boardRev: number;
+} {
+	const now = Date.now();
+	const leaseMs = Math.max(30_000, Math.min(3_600_000, Math.floor(input.leaseMs ?? 600_000)));
+	const expiresAt = now + leaseMs;
+	const existing = getOpsNodeById(input.nodeId);
+	if (!existing || existing.workspace_id !== input.workspaceId) {
+		return { ok: false, boardRev: getWorkspaceBoardRev(input.workspaceId) };
+	}
+
+	const nextRev = bumpWorkspaceBoardRev(input.workspaceId);
+	const info = db
+		.prepare(`
+      UPDATE ops_nodes
+      SET claimed_by_run_id = ?,
+          claimed_by_role = ?,
+          claim_expires_at = ?,
+          owner_leader_id = COALESCE(?, owner_leader_id),
+          board_rev = ?,
+          updated_at = ?
+      WHERE id = ?
+        AND workspace_id = ?
+        AND (
+          claimed_by_run_id IS NULL
+          OR claimed_by_run_id = ''
+          OR claimed_by_run_id = ?
+          OR claim_expires_at IS NULL
+          OR claim_expires_at < ?
+        )
+    `)
+		.run(
+			input.runId,
+			input.role || "worker",
+			expiresAt,
+			input.ownerLeaderId ?? null,
+			nextRev,
+			now,
+			input.nodeId,
+			input.workspaceId,
+			input.runId,
+			now,
+		);
+
+	if (Number(info.changes) > 0) {
+		return {
+			ok: true,
+			node: getOpsNodeById(input.nodeId),
+			boardRev: nextRev,
+		};
+	}
+
+	const latest = getOpsNodeById(input.nodeId);
+	return {
+		ok: false,
+		holderRunId: latest?.claimed_by_run_id ?? null,
+		holderRole: latest?.claimed_by_role ?? null,
+		expiresAt: latest?.claim_expires_at ?? null,
+		boardRev: getWorkspaceBoardRev(input.workspaceId),
+	};
+}
+
+export function releaseOpsIntentClaim(input: {
+	workspaceId: string;
+	runId: string;
+	nodeId?: string;
+	nextStatus?: string;
+	summary?: string;
+}): { releasedCount: number; boardRev: number } {
+	const now = Date.now();
+	const nextRev = bumpWorkspaceBoardRev(input.workspaceId);
+	let info: { changes: number | bigint };
+	if (input.nodeId) {
+		info = db
+			.prepare(`
+        UPDATE ops_nodes
+        SET claimed_by_run_id = NULL,
+            claimed_by_role = NULL,
+            claim_expires_at = NULL,
+            status = COALESCE(?, status),
+            summary = CASE WHEN ? IS NOT NULL AND ? != '' THEN ? ELSE summary END,
+            board_rev = ?,
+            updated_at = ?
+        WHERE id = ? AND workspace_id = ? AND (claimed_by_run_id = ? OR subagent_run_id = ?)
+      `)
+			.run(
+				input.nextStatus ?? null,
+				input.summary ?? null,
+				input.summary ?? null,
+				input.summary ?? null,
+				nextRev,
+				now,
+				input.nodeId,
+				input.workspaceId,
+				input.runId,
+				input.runId,
+			);
+	} else {
+		info = db
+			.prepare(`
+        UPDATE ops_nodes
+        SET claimed_by_run_id = NULL,
+            claimed_by_role = NULL,
+            claim_expires_at = NULL,
+            board_rev = ?,
+            updated_at = ?
+        WHERE workspace_id = ? AND claimed_by_run_id = ?
+      `)
+			.run(nextRev, now, input.workspaceId, input.runId);
+	}
+	return { releasedCount: Number(info.changes), boardRev: nextRev };
+}
+
+export function listActiveClaimedIntents(workspaceId: string, excludeRunId?: string | null): OpsNodeRow[] {
+	const now = Date.now();
+	const rows = toPlainList<OpsNodeRow>(
+		db
+			.prepare(`
+        SELECT * FROM ops_nodes
+        WHERE workspace_id = ?
+          AND claimed_by_run_id IS NOT NULL
+          AND claimed_by_run_id != ''
+          AND (claim_expires_at IS NULL OR claim_expires_at >= ?)
+        ORDER BY updated_at DESC
+      `)
+			.all(workspaceId, now),
+	);
+	return excludeRunId ? rows.filter((r) => r.claimed_by_run_id !== excludeRunId) : rows;
+}
+
+export function listBoardDeltaSince(
+	workspaceId: string,
+	sinceRev: number,
+	opts?: { sessionId?: string | null },
+): {
+	latestRev: number;
+	nodes: OpsNodeRow[];
+	capabilities: CapabilityItemRow[];
+} {
+	const latestRev = getWorkspaceBoardRev(workspaceId);
+	if (latestRev <= sinceRev) {
+		return { latestRev, nodes: [], capabilities: [] };
+	}
+	const rawNodes = toPlainList<OpsNodeRow>(
+		db
+			.prepare(
+				"SELECT * FROM ops_nodes WHERE workspace_id = ? AND board_rev > ? ORDER BY board_rev ASC, updated_at ASC LIMIT 40",
+			)
+			.all(workspaceId, sinceRev),
+	);
+	const nodes = opts?.sessionId
+		? rawNodes.filter(
+				(n) =>
+					!n.session_id ||
+					n.session_id === opts.sessionId ||
+					n.node_type === "finding" ||
+					n.node_type === "asset" ||
+					n.status === "dead_end" ||
+					n.status === "false_positive" ||
+					Boolean(n.claimed_by_run_id),
+			)
+		: rawNodes;
+	const capabilities = toPlainList<CapabilityItemRow>(
+		db
+			.prepare(
+				"SELECT * FROM capability_ledger WHERE workspace_id = ? AND board_rev > ? ORDER BY board_rev ASC, updated_at ASC LIMIT 24",
+			)
+			.all(workspaceId, sinceRev),
+	);
+	return { latestRev, nodes, capabilities };
+}
+
 // ── Ops Graph Nodes & Edges ──
 
 export function listOpsNodesByWorkspace(workspaceId: string): OpsNodeRow[] {
@@ -24,6 +236,20 @@ export function listOpsNodesByWorkspace(workspaceId: string): OpsNodeRow[] {
 
 export function getOpsNodeById(id: string): OpsNodeRow | undefined {
 	return toPlain<OpsNodeRow>(db.prepare("SELECT * FROM ops_nodes WHERE id = ?").get(id));
+}
+
+export function getPrimaryActivitySessionId(workspaceId: string): string | null {
+	const row = db
+		.prepare(
+			`SELECT session_id
+       FROM audit_logs
+       WHERE workspace_id = ? AND session_id IS NOT NULL AND session_id != ''
+       GROUP BY session_id
+       ORDER BY COUNT(*) DESC, MIN(created_at) ASC
+       LIMIT 1`,
+		)
+		.get(workspaceId) as { session_id?: string } | undefined;
+	return row?.session_id ? String(row.session_id) : null;
 }
 
 export function upsertOpsNode(input: {
@@ -40,14 +266,20 @@ export function upsertOpsNode(input: {
 	meta?: Record<string, unknown>;
 	subagent_run_id?: string | null;
 	branch_session_id?: string | null;
+	session_id?: string | null;
 	group_id?: string | null;
 	is_collapsed?: boolean | number;
 	human_verdict?: HumanVerdict;
 	human_hints_json?: string;
 	domain_payload_json?: string;
+	owner_leader_id?: string | null;
+	claimed_by_run_id?: string | null;
+	claimed_by_role?: string | null;
+	claim_expires_at?: number | null;
 }): OpsNodeRow {
 	const now = Date.now();
 	const cur = getOpsNodeById(input.id);
+	const nextRev = bumpWorkspaceBoardRev(input.workspace_id);
 	const mergedMeta =
 		cur && !input.meta
 			? cur.meta_json
@@ -57,10 +289,11 @@ export function upsertOpsNode(input: {
 	db.prepare(`
     INSERT INTO ops_nodes (
       id, workspace_id, node_type, subtype, label, status, severity, priority, summary, body_md, meta_json,
-      subagent_run_id, branch_session_id, group_id, is_collapsed, human_verdict, human_hints_json, domain_payload_json,
+      subagent_run_id, branch_session_id, session_id, group_id, is_collapsed, human_verdict, human_hints_json, domain_payload_json,
+      owner_leader_id, claimed_by_run_id, claimed_by_role, claim_expires_at, board_rev,
       created_at, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       node_type = excluded.node_type,
       subtype = excluded.subtype,
@@ -73,11 +306,17 @@ export function upsertOpsNode(input: {
       meta_json = excluded.meta_json,
       subagent_run_id = excluded.subagent_run_id,
       branch_session_id = excluded.branch_session_id,
+      session_id = COALESCE(ops_nodes.session_id, excluded.session_id),
       group_id = excluded.group_id,
       is_collapsed = excluded.is_collapsed,
       human_verdict = excluded.human_verdict,
       human_hints_json = excluded.human_hints_json,
       domain_payload_json = excluded.domain_payload_json,
+      owner_leader_id = COALESCE(excluded.owner_leader_id, ops_nodes.owner_leader_id),
+      claimed_by_run_id = excluded.claimed_by_run_id,
+      claimed_by_role = excluded.claimed_by_role,
+      claim_expires_at = excluded.claim_expires_at,
+      board_rev = excluded.board_rev,
       updated_at = excluded.updated_at
   `).run(
 		input.id,
@@ -93,11 +332,17 @@ export function upsertOpsNode(input: {
 		mergedMeta,
 		input.subagent_run_id !== undefined ? input.subagent_run_id : (cur?.subagent_run_id ?? null),
 		input.branch_session_id !== undefined ? input.branch_session_id : (cur?.branch_session_id ?? null),
+		input.session_id !== undefined ? input.session_id : (cur?.session_id ?? null),
 		input.group_id !== undefined ? input.group_id : (cur?.group_id ?? null),
 		isCollapsed,
 		input.human_verdict ?? cur?.human_verdict ?? "unreviewed",
 		input.human_hints_json !== undefined ? input.human_hints_json : (cur?.human_hints_json ?? "[]"),
 		input.domain_payload_json !== undefined ? input.domain_payload_json : (cur?.domain_payload_json ?? "{}"),
+		input.owner_leader_id !== undefined ? input.owner_leader_id : (cur?.owner_leader_id ?? null),
+		input.claimed_by_run_id !== undefined ? input.claimed_by_run_id : (cur?.claimed_by_run_id ?? null),
+		input.claimed_by_role !== undefined ? input.claimed_by_role : (cur?.claimed_by_role ?? null),
+		input.claim_expires_at !== undefined ? input.claim_expires_at : (cur?.claim_expires_at ?? null),
+		nextRev,
 		cur?.created_at ?? now,
 		now,
 	);
@@ -217,8 +462,43 @@ export function appendOpsNodeHint(
 		active: true,
 	};
 	hints.push(item);
-	db.prepare("UPDATE ops_nodes SET human_hints_json = ?, updated_at = ? WHERE id = ?").run(
+	const nextRev = bumpWorkspaceBoardRev(cur.workspace_id);
+	db.prepare("UPDATE ops_nodes SET human_hints_json = ?, board_rev = ?, updated_at = ? WHERE id = ?").run(
 		JSON.stringify(hints),
+		nextRev,
+		Date.now(),
+		nodeId,
+	);
+	return getOpsNodeById(nodeId);
+}
+
+export function setOpsNodeHintActive(
+	nodeId: string,
+	hintId: string,
+	active: boolean,
+): OpsNodeRow | undefined {
+	const cur = getOpsNodeById(nodeId);
+	if (!cur) return undefined;
+	let hints: NodeHintItem[] = [];
+	try {
+		const parsed = JSON.parse(cur.human_hints_json || "[]");
+		if (Array.isArray(parsed)) hints = parsed as NodeHintItem[];
+	} catch {
+		hints = [];
+	}
+	let changed = false;
+	const nextHints = hints.map((h) => {
+		if (h && typeof h === "object" && h.id === hintId) {
+			changed = true;
+			return { ...h, active };
+		}
+		return h;
+	});
+	if (!changed) return undefined;
+	const nextRev = bumpWorkspaceBoardRev(cur.workspace_id);
+	db.prepare("UPDATE ops_nodes SET human_hints_json = ?, board_rev = ?, updated_at = ? WHERE id = ?").run(
+		JSON.stringify(nextHints),
+		nextRev,
 		Date.now(),
 		nodeId,
 	);
@@ -228,7 +508,13 @@ export function appendOpsNodeHint(
 export function setOpsNodeVerdict(nodeId: string, verdict: HumanVerdict): OpsNodeRow | undefined {
 	const cur = getOpsNodeById(nodeId);
 	if (!cur) return undefined;
-	db.prepare("UPDATE ops_nodes SET human_verdict = ?, updated_at = ? WHERE id = ?").run(verdict, Date.now(), nodeId);
+	const nextRev = bumpWorkspaceBoardRev(cur.workspace_id);
+	db.prepare("UPDATE ops_nodes SET human_verdict = ?, board_rev = ?, updated_at = ? WHERE id = ?").run(
+		verdict,
+		nextRev,
+		Date.now(),
+		nodeId,
+	);
 	return getOpsNodeById(nodeId);
 }
 
@@ -303,12 +589,13 @@ export function upsertCapabilityItem(input: {
 		created_at: cur?.created_at ?? now,
 		updated_at: now,
 	};
+	const nextRev = bumpWorkspaceBoardRev(input.workspace_id);
 	db.prepare(`
     INSERT INTO capability_ledger (
       id, workspace_id, source_node_id, kind, holder, verb, object, value_summary, evidence,
-      verified, pinned, status, created_at, updated_at
+      verified, pinned, status, board_rev, created_at, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       workspace_id = excluded.workspace_id,
       source_node_id = excluded.source_node_id,
@@ -321,6 +608,7 @@ export function upsertCapabilityItem(input: {
       verified = excluded.verified,
       pinned = excluded.pinned,
       status = excluded.status,
+      board_rev = excluded.board_rev,
       updated_at = excluded.updated_at
   `).run(
 		merged.id,
@@ -335,6 +623,7 @@ export function upsertCapabilityItem(input: {
 		merged.verified,
 		merged.pinned,
 		merged.status,
+		nextRev,
 		merged.created_at,
 		merged.updated_at,
 	);

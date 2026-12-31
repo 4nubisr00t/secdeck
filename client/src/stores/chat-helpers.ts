@@ -83,6 +83,50 @@ export function messagesToTurns(messages: unknown[]): ChatTurnItem[] {
 	return out;
 }
 
+function makeLiveTurnId(): string {
+	return `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function makeEmptyLiveTurn(id = makeLiveTurnId()): ChatTurnItem {
+	return {
+		id,
+		role: "assistant",
+		text: "",
+		thinking: "",
+		tools: [],
+		isStreaming: true,
+	};
+}
+
+function hasTurnContent(turn: ChatTurnItem | undefined): boolean {
+	if (!turn) return false;
+	return Boolean(
+		(turn.text && turn.text.length > 0) ||
+			(turn.thinking && turn.thinking.length > 0) ||
+			(turn.tools && turn.tools.length > 0),
+	);
+}
+
+/**
+ * Guarantees a valid live assistant turn exists even if `agent_start` was evicted
+ * from the 5,000-event server ring buffer before the client switched back into a
+ * long-running concurrent session. Prevents silent token/tool drops ("fake freeze").
+ */
+function ensureLiveTurn(
+	prev: ChatTurnItem[],
+	streamingTurnId: string | null,
+): { turns: ChatTurnItem[]; id: string } {
+	if (streamingTurnId && prev.some((t) => t.id === streamingTurnId)) {
+		return { turns: prev, id: streamingTurnId };
+	}
+	const last = prev[prev.length - 1];
+	if (last && last.role === "assistant" && last.isStreaming) {
+		return { turns: prev, id: last.id };
+	}
+	const nextTurn = makeEmptyLiveTurn();
+	return { turns: [...prev, nextTurn], id: nextTurn.id };
+}
+
 export function applyStreamEventToTurns(
 	prev: ChatTurnItem[],
 	msg: Record<string, unknown>,
@@ -90,42 +134,60 @@ export function applyStreamEventToTurns(
 ): { turns: ChatTurnItem[]; streamingTurnId: string | null; isStreaming?: boolean } {
 	switch (msg.type) {
 		case "agent_start": {
-			const nextId = `live-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-			const nextTurn: ChatTurnItem = {
-				id: nextId,
-				role: "assistant",
-				text: "",
-				thinking: "",
-				tools: [],
-				isStreaming: true,
-			};
-			return { turns: [...prev, nextTurn], streamingTurnId: nextId, isStreaming: true };
+			const last = prev[prev.length - 1];
+			if (last && last.role === "assistant" && last.isStreaming && !hasTurnContent(last)) {
+				return { turns: prev, streamingTurnId: last.id, isStreaming: true };
+			}
+			const nextTurn = makeEmptyLiveTurn();
+			return { turns: [...prev, nextTurn], streamingTurnId: nextTurn.id, isStreaming: true };
+		}
+		case "message_start": {
+			const message = msg.message as { role?: string } | undefined;
+			if (message?.role !== "assistant") {
+				return { turns: prev, streamingTurnId };
+			}
+			// Reuse an empty placeholder turn (from agent_start); otherwise finalize the prior
+			// assistant bubble and start a clean new step bubble so live streaming matches persisted history.
+			const cur = streamingTurnId ? prev.find((t) => t.id === streamingTurnId) : prev[prev.length - 1];
+			if (cur && cur.role === "assistant" && cur.isStreaming && !hasTurnContent(cur)) {
+				return { turns: prev, streamingTurnId: cur.id, isStreaming: true };
+			}
+			const nextTurn = makeEmptyLiveTurn();
+			const finalized = prev.map((t) => (t.isStreaming ? { ...t, isStreaming: false } : t));
+			return { turns: [...finalized, nextTurn], streamingTurnId: nextTurn.id, isStreaming: true };
 		}
 		case "message_update": {
 			const evObj = msg.assistantMessageEvent as Record<string, unknown> | undefined;
-			if (!evObj || !streamingTurnId) return { turns: prev, streamingTurnId };
+			if (!evObj) return { turns: prev, streamingTurnId };
 			if (evObj.type === "text_delta" && typeof evObj.delta === "string") {
 				const delta = evObj.delta;
+				const ensured = ensureLiveTurn(prev, streamingTurnId);
 				return {
-					turns: prev.map((t) => (t.id === streamingTurnId ? { ...t, text: t.text + delta } : t)),
-					streamingTurnId,
+					turns: ensured.turns.map((t) =>
+						t.id === ensured.id ? { ...t, text: t.text + delta, isStreaming: true } : t,
+					),
+					streamingTurnId: ensured.id,
+					isStreaming: true,
 				};
 			}
 			if (evObj.type === "thinking_delta" && typeof evObj.delta === "string") {
 				const delta = evObj.delta;
+				const ensured = ensureLiveTurn(prev, streamingTurnId);
 				return {
-					turns: prev.map((t) =>
-						t.id === streamingTurnId ? { ...t, thinking: (t.thinking || "") + delta } : t,
+					turns: ensured.turns.map((t) =>
+						t.id === ensured.id ? { ...t, thinking: (t.thinking || "") + delta, isStreaming: true } : t,
 					),
-					streamingTurnId,
+					streamingTurnId: ensured.id,
+					isStreaming: true,
 				};
 			}
 			return { turns: prev, streamingTurnId };
 		}
 		case "tool_execution_start": {
-			if (!streamingTurnId) return { turns: prev, streamingTurnId };
+			const ensured = ensureLiveTurn(prev, streamingTurnId);
+			const callId = String(msg.toolCallId);
 			const toolItem: ToolCallItem = {
-				id: String(msg.toolCallId),
+				id: callId,
 				name: String(msg.toolName),
 				argsText: JSON.stringify(msg.args ?? {}, null, 2),
 				resultText: "",
@@ -133,40 +195,57 @@ export function applyStreamEventToTurns(
 				startedAt: Date.now(),
 			};
 			return {
-				turns: prev.map((t) =>
-					t.id === streamingTurnId ? { ...t, tools: [...(t.tools || []), toolItem] } : t,
-				),
-				streamingTurnId,
+				turns: ensured.turns.map((t) => {
+					if (t.id !== ensured.id) return t;
+					const existing = t.tools || [];
+					const dupIdx = existing.findIndex((tc) => tc.id === callId);
+					const nextTools =
+						dupIdx >= 0
+							? existing.map((tc, i) => (i === dupIdx ? { ...tc, ...toolItem } : tc))
+							: [...existing, toolItem];
+					return { ...t, tools: nextTools, isStreaming: true };
+				}),
+				streamingTurnId: ensured.id,
+				isStreaming: true,
 			};
 		}
 		case "tool_execution_update": {
-			if (!streamingTurnId) return { turns: prev, streamingTurnId };
+			const callId = String(msg.toolCallId);
 			const partial = extractTextFromContent((msg.partialResult as { content?: unknown } | undefined)?.content);
+			// Locate the turn owning this toolCallId (or fall back to active streaming turn)
+			const owner =
+				prev.find((t) => (t.tools || []).some((tc) => tc.id === callId)) ??
+				(streamingTurnId ? prev.find((t) => t.id === streamingTurnId) : undefined);
+			if (!owner) return { turns: prev, streamingTurnId };
 			return {
 				turns: prev.map((t) =>
-					t.id === streamingTurnId
+					t.id === owner.id
 						? {
 								...t,
 								tools: (t.tools || []).map((tc) =>
-									tc.id === msg.toolCallId ? { ...tc, resultText: partial } : tc,
+									tc.id === callId ? { ...tc, resultText: partial } : tc,
 								),
 							}
 						: t,
 				),
-				streamingTurnId,
+				streamingTurnId: streamingTurnId ?? owner.id,
 			};
 		}
 		case "tool_execution_end": {
-			if (!streamingTurnId) return { turns: prev, streamingTurnId };
+			const callId = String(msg.toolCallId);
 			const resultText = extractTextFromContent((msg.result as { content?: unknown } | undefined)?.content);
 			const isErr = Boolean(msg.isError);
+			const owner =
+				prev.find((t) => (t.tools || []).some((tc) => tc.id === callId)) ??
+				(streamingTurnId ? prev.find((t) => t.id === streamingTurnId) : undefined);
+			if (!owner) return { turns: prev, streamingTurnId };
 			return {
 				turns: prev.map((t) =>
-					t.id === streamingTurnId
+					t.id === owner.id
 						? {
 								...t,
 								tools: (t.tools || []).map((tc) =>
-									tc.id === msg.toolCallId
+									tc.id === callId
 										? {
 												...tc,
 												resultText,
@@ -178,14 +257,12 @@ export function applyStreamEventToTurns(
 							}
 						: t,
 				),
-				streamingTurnId,
+				streamingTurnId: streamingTurnId ?? owner.id,
 			};
 		}
 		case "agent_end": {
 			return {
-				turns: streamingTurnId
-					? prev.map((t) => (t.id === streamingTurnId ? { ...t, isStreaming: false } : t))
-					: prev,
+				turns: prev.map((t) => (t.isStreaming ? { ...t, isStreaming: false } : t)),
 				streamingTurnId: null,
 				isStreaming: false,
 			};

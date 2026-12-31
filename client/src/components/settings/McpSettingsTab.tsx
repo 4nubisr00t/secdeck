@@ -1,4 +1,4 @@
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useEffect, useState, type CSSProperties, type FormEvent } from "react";
 import {
 	Activity,
 	Braces,
@@ -9,7 +9,11 @@ import {
 	CircleExclamationPoint,
 	CircleX,
 	Copy,
+	ExternalLink,
+	Globe,
+	KeyRound,
 	LoaderCircle,
+	LogOut,
 	PlugZap,
 	Plus,
 	RefreshCw,
@@ -172,6 +176,8 @@ export function McpSettingsTab() {
 	const [toolSearch, setToolSearch] = useState<Record<string, string>>({});
 	const [probeBusy, setProbeBusy] = useState<Record<string, boolean>>({});
 	const [diagnoseBusy, setDiagnoseBusy] = useState<Record<string, boolean>>({});
+	const [oauthBusy, setOauthBusy] = useState<Record<string, boolean>>({});
+	const [oauthLinkById, setOauthLinkById] = useState<Record<string, string>>({});
 	const [diagnoseOpen, setDiagnoseOpen] = useState<Record<string, boolean>>({});
 	const [diagnostics, setDiagnostics] = useState<Record<string, McpDiagnosticReport>>({});
 	const [probeAllBusy, setProbeAllBusy] = useState(false);
@@ -180,8 +186,50 @@ export function McpSettingsTab() {
 	const [mcpTransport, setMcpTransport] = useState<"stdio" | "http">("stdio");
 	const [mcpCommand, setMcpCommand] = useState("");
 	const [mcpArgs, setMcpArgs] = useState("");
+	const [mcpEnvText, setMcpEnvText] = useState("");
 	const [mcpUrl, setMcpUrl] = useState("");
+	const [mcpHeadersText, setMcpHeadersText] = useState("");
 	const [mcpJsonText, setMcpJsonText] = useState("");
+
+	useEffect(() => {
+		const onMessage = (ev: MessageEvent) => {
+			if (ev.origin !== window.location.origin) return;
+			const data = ev.data as
+				| {
+						type?: string;
+						ok?: boolean;
+						serverId?: string;
+						serverName?: string;
+						toolCount?: number;
+						error?: string;
+				  }
+				| undefined;
+			if (!data || data.type !== "secdeck_mcp_oauth_complete") return;
+			if (data.serverId) {
+				setOauthBusy((prev) => ({ ...prev, [data.serverId as string]: false }));
+				setOauthLinkById((prev) => {
+					const next = { ...prev };
+					delete next[data.serverId as string];
+					return next;
+				});
+			}
+			if (data.ok) {
+				showToast(
+					`MCP ${data.serverName || ""} OAuth 授权成功${typeof data.toolCount === "number" ? ` · ${data.toolCount} 工具` : ""}`,
+				);
+				if (activeWsId) {
+					void api
+						.listMcpServers(activeWsId)
+						.then((res) => setMcpServers(() => res.servers))
+						.catch(() => {});
+				}
+			} else {
+				showToast(`MCP OAuth 授权失败：${data.error || "未知错误"}`);
+			}
+		};
+		window.addEventListener("message", onMessage);
+		return () => window.removeEventListener("message", onMessage);
+	}, [activeWsId, setMcpServers, showToast]);
 
 	const connectedCount = mcpServers.filter((s) => s.probeStatus === "connected").length;
 	const unverifiedCount = mcpServers.filter((s) => s.probeStatus === "unverified").length;
@@ -195,6 +243,7 @@ export function McpSettingsTab() {
 				command: preset.command,
 				args: preset.args,
 				url: preset.url,
+				is_global: true,
 			});
 			setMcpServers((prev) => [...prev, res.server]);
 			showToast(`已添加 MCP：${preset.name}`);
@@ -206,6 +255,40 @@ export function McpSettingsTab() {
 	async function handleAddMcp(e: FormEvent) {
 		e.preventDefault();
 		if (!activeWsId || !mcpName.trim()) return;
+		let parsedHeaders: Record<string, string> | undefined;
+		if (mcpTransport === "http" && mcpHeadersText.trim()) {
+			try {
+				const raw = JSON.parse(mcpHeadersText);
+				if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+					showToast("请求头必须是 JSON 对象，例如 {\"Authorization\":\"Bearer ...\"}");
+					return;
+				}
+				parsedHeaders = {};
+				for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+					if (typeof v === "string") parsedHeaders[k] = v;
+				}
+			} catch (err) {
+				showToast(`请求头 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
+				return;
+			}
+		}
+		let parsedEnv: Record<string, string> | undefined;
+		if (mcpTransport === "stdio" && mcpEnvText.trim()) {
+			try {
+				const raw = JSON.parse(mcpEnvText);
+				if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+					showToast('环境变量必须是 JSON 对象，例如 {"GHIDRA_INSTALL_DIR":"..."}');
+					return;
+				}
+				parsedEnv = {};
+				for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+					if (typeof v === "string") parsedEnv[k] = v;
+				}
+			} catch (err) {
+				showToast(`环境变量 JSON 解析失败：${err instanceof Error ? err.message : String(err)}`);
+				return;
+			}
+		}
 		try {
 			const args = mcpArgs.trim() ? mcpArgs.trim().split(/\s+/) : [];
 			const res = await api.addMcpServer(activeWsId, {
@@ -213,16 +296,71 @@ export function McpSettingsTab() {
 				transport: mcpTransport,
 				command: mcpTransport === "stdio" ? mcpCommand.trim() : undefined,
 				args: mcpTransport === "stdio" ? args : undefined,
+				env: parsedEnv,
 				url: mcpTransport === "http" ? mcpUrl.trim() : undefined,
+				headers: parsedHeaders,
+				is_global: true,
 			});
 			setMcpServers((prev) => [...prev, res.server]);
 			setMcpName("");
 			setMcpCommand("");
 			setMcpArgs("");
+			setMcpEnvText("");
 			setMcpUrl("");
-			showToast(`MCP ${res.server.server.name}：${probeBadgeView(res.server).label}`);
+			setMcpHeadersText("");
+			showToast(
+				res.server.oauth?.status === "needs_auth"
+					? `MCP ${res.server.server.name} 已添加，需要 OAuth 授权登录`
+					: `MCP ${res.server.server.name}：${probeBadgeView(res.server).label}`,
+			);
 		} catch (err) {
 			showToast(`添加 MCP 失败：${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	async function handleStartOAuth(st: McpServerState) {
+		const id = st.server.id;
+		setOauthBusy((prev) => ({ ...prev, [id]: true }));
+		try {
+			const res = await api.startMcpOAuth(id, window.location.origin);
+			setOauthLinkById((prev) => ({ ...prev, [id]: res.authorizeUrl }));
+			const popup = window.open(
+				res.authorizeUrl,
+				`secdeck_mcp_oauth_${id}`,
+				"width=580,height=740,noopener=no",
+			);
+			if (!popup) {
+				showToast("浏览器拦截了授权弹窗，请点击服务下方的「打开授权页面」链接完成登录");
+				setOauthBusy((prev) => ({ ...prev, [id]: false }));
+				return;
+			}
+			showToast(`已打开 ${st.server.name} OAuth 授权页，请在浏览器中完成登录…`);
+			const pollTimer = window.setInterval(() => {
+				if (popup.closed) {
+					window.clearInterval(pollTimer);
+					setOauthBusy((prev) => ({ ...prev, [id]: false }));
+					if (activeWsId) {
+						void api
+							.listMcpServers(activeWsId)
+							.then((list) => setMcpServers(() => list.servers))
+							.catch(() => {});
+					}
+				}
+			}, 1000);
+			window.setTimeout(() => window.clearInterval(pollTimer), 5 * 60 * 1000);
+		} catch (err) {
+			setOauthBusy((prev) => ({ ...prev, [id]: false }));
+			showToast(`启动 OAuth 授权失败：${err instanceof Error ? err.message : String(err)}`);
+		}
+	}
+
+	async function handleDisconnectOAuth(st: McpServerState) {
+		try {
+			const res = await api.disconnectMcpOAuth(st.server.id);
+			setMcpServers((prev) => prev.map((s) => (s.server.id === st.server.id ? res.server : s)));
+			showToast(`已断开 ${st.server.name} 的 OAuth 授权`);
+		} catch (err) {
+			showToast(`断开 OAuth 授权失败：${err instanceof Error ? err.message : String(err)}`);
 		}
 	}
 
@@ -429,6 +567,16 @@ export function McpSettingsTab() {
 							const report = diagnostics[st.server.id];
 							const probing = Boolean(probeBusy[st.server.id]);
 							const diagnosing = Boolean(diagnoseBusy[st.server.id]);
+							const oauthLoading = Boolean(oauthBusy[st.server.id]);
+							const oauthLink = oauthLinkById[st.server.id];
+							const isHttp = st.server.transport === "http";
+							const oauthStatus = st.oauth?.status ?? "none";
+							const needsOAuth =
+								isHttp &&
+								(oauthStatus === "needs_auth" ||
+									oauthStatus === "expired" ||
+									st.lastError?.category === "auth_failed");
+							const hasOAuthToken = isHttp && Boolean(st.oauth?.authorized);
 							const searchTerm = toolSearch[st.server.id] ?? "";
 							const normalizedQuery = searchTerm.trim().toLowerCase();
 							const visibleTools = normalizedQuery
@@ -444,6 +592,17 @@ export function McpSettingsTab() {
 								st.server.transport === "stdio"
 									? `${st.server.command || ""} ${st.server.args_json || ""}`.trim()
 									: st.server.url || "";
+							const envKeys = (() => {
+								if (st.server.transport !== "stdio" || !st.server.env_json) return [] as string[];
+								try {
+									const parsed = JSON.parse(st.server.env_json);
+									return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+										? Object.keys(parsed as Record<string, unknown>)
+										: [];
+								} catch {
+									return [] as string[];
+								}
+							})();
 							const lastError = st.lastError;
 							return (
 								<div
@@ -471,9 +630,42 @@ export function McpSettingsTab() {
 												>
 													{probeView.label}
 												</span>
+												{needsOAuth && (
+													<span className="badge warn">
+														{oauthStatus === "expired" ? "OAuth 令牌已过期" : "需要 OAuth 授权"}
+													</span>
+												)}
+												{hasOAuthToken && (
+													<span className="badge ok" title={st.oauth?.authorizationServer || "OAuth 2.1"}>
+														OAuth 已授权
+													</span>
+												)}
+												{envKeys.length > 0 && (
+													<span className="badge" title={`环境变量：${envKeys.join(", ")}`}>
+														env {envKeys.length} 项
+													</span>
+												)}
+												{st.server.is_global === 1 && (
+													<span className="badge ok" title="所有文件夹工作区共享该 MCP 服务">
+														全局共享
+													</span>
+												)}
 												{!isEnabled && <span className="badge">已停用</span>}
 											</div>
 											<div className="mcp-row-path">{endpoint || "(未配置端点)"}</div>
+											{oauthLink && (
+												<div className="mono-sm" style={{ marginTop: "4px", display: "flex", alignItems: "center", gap: "6px" }}>
+													<a
+														href={oauthLink}
+														target="_blank"
+														rel="noopener noreferrer"
+														style={{ color: "var(--accent)", display: "inline-flex", alignItems: "center", gap: "4px" }}
+													>
+														<ExternalLink size={11} strokeWidth={1.75} aria-hidden="true" />
+														打开 OAuth 授权页面
+													</a>
+												</div>
+											)}
 											{lastError && (
 												<div className="mcp-row-err">
 													<span className="mcp-row-err-cat">
@@ -489,6 +681,75 @@ export function McpSettingsTab() {
 											)}
 										</div>
 										<div className="mcp-row-actions">
+											<button
+												type="button"
+												className={`btn-xs${st.server.is_global === 1 ? " active" : ""}`}
+												style={ICON_BTN_STYLE}
+												title={
+													st.server.is_global === 1
+														? "当前为全局共享，点击改为仅当前文件夹"
+														: "点击设为全局共享（所有新旧文件夹工作区自动继承）"
+												}
+												onClick={async () => {
+													const nextGlobal = st.server.is_global !== 1;
+													try {
+														const r = await api.setMcpGlobal(st.server.id, nextGlobal);
+														setMcpServers((prev) =>
+															prev.map((x) => (x.server.id === st.server.id ? r.server : x)),
+														);
+														showToast(
+															nextGlobal
+																? `${st.server.name} 已设为全局共享`
+																: `${st.server.name} 已改为仅当前文件夹`,
+														);
+													} catch (err) {
+														showToast(`切换失败：${err instanceof Error ? err.message : String(err)}`);
+													}
+												}}
+											>
+												<Globe size={11} strokeWidth={1.7} aria-hidden="true" />
+												<span>{st.server.is_global === 1 ? "全局" : "单目录"}</span>
+											</button>
+											{(needsOAuth || hasOAuthToken) && (
+												<button
+													type="button"
+													id={`btnOAuthMcp-${st.server.id}`}
+													className={needsOAuth ? "btn-primary btn-xs" : "btn-xs"}
+													style={ICON_BTN_STYLE}
+													disabled={oauthLoading}
+													title="使用 MCP OAuth 2.1（PKCE + 动态客户端注册）完成浏览器授权登录"
+													onClick={() => void handleStartOAuth(st)}
+												>
+													{oauthLoading ? (
+														<LoaderCircle
+															size={12}
+															strokeWidth={1.65}
+															aria-hidden="true"
+															className="mcp-spin"
+														/>
+													) : (
+														<KeyRound size={12} strokeWidth={1.65} aria-hidden="true" />
+													)}
+													{oauthLoading
+														? "等待授权"
+														: hasOAuthToken
+															? "重新授权"
+															: "OAuth 授权"}
+												</button>
+											)}
+											{hasOAuthToken && (
+												<button
+													type="button"
+													id={`btnDisconnectOAuthMcp-${st.server.id}`}
+													className="btn-xs"
+													style={ICON_BTN_STYLE}
+													title="清除已保存的 OAuth 令牌并断开连接"
+													onClick={() => void handleDisconnectOAuth(st)}
+												>
+													<LogOut size={12} strokeWidth={1.65} aria-hidden="true" />
+													断开授权
+												</button>
+											)}
 											<button
 												type="button"
 												id={`btnProbeMcp-${st.server.id}`}
@@ -869,32 +1130,50 @@ export function McpSettingsTab() {
 							</select>
 						</div>
 						{mcpTransport === "stdio" ? (
-							<div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+							<div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+								<div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+									<input
+										id="mcpCommandInput"
+										className="input-control"
+										style={{ flex: 1, minWidth: "160px" }}
+										value={mcpCommand}
+										onChange={(e) => setMcpCommand(e.target.value)}
+										placeholder="启动命令（如 npx / node / ~/.local/bin/mcp-reva.exe）"
+									/>
+									<input
+										id="mcpArgsInput"
+										className="input-control"
+										style={{ flex: 1, minWidth: "160px" }}
+										value={mcpArgs}
+										onChange={(e) => setMcpArgs(e.target.value)}
+										placeholder="参数列表（空格分隔）"
+									/>
+								</div>
 								<input
-									id="mcpCommandInput"
+									id="mcpEnvInput"
 									className="input-control"
-									style={{ flex: 1, minWidth: "160px" }}
-									value={mcpCommand}
-									onChange={(e) => setMcpCommand(e.target.value)}
-									placeholder="启动命令（如 npx / node）"
-								/>
-								<input
-									id="mcpArgsInput"
-									className="input-control"
-									style={{ flex: 1, minWidth: "160px" }}
-									value={mcpArgs}
-									onChange={(e) => setMcpArgs(e.target.value)}
-									placeholder="参数列表（空格分隔）"
+									value={mcpEnvText}
+									onChange={(e) => setMcpEnvText(e.target.value)}
+									placeholder='可选环境变量 JSON（如 {"GHIDRA_INSTALL_DIR":"/path/to/ghidra"}）'
 								/>
 							</div>
 						) : (
-							<input
-								id="mcpUrlInput"
-								className="input-control"
-								value={mcpUrl}
-								onChange={(e) => setMcpUrl(e.target.value)}
-								placeholder="http://127.0.0.1:8000/mcp"
-							/>
+							<div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+								<input
+									id="mcpUrlInput"
+									className="input-control"
+									value={mcpUrl}
+									onChange={(e) => setMcpUrl(e.target.value)}
+									placeholder="https://example.com/api/mcp 或 http://127.0.0.1:8000/mcp"
+								/>
+								<input
+									id="mcpHeadersInput"
+									className="input-control"
+									value={mcpHeadersText}
+									onChange={(e) => setMcpHeadersText(e.target.value)}
+									placeholder='可选请求头 JSON（OAuth 服务可留空，如 {"Authorization":"Bearer ..."}）'
+								/>
+							</div>
 						)}
 						<div style={{ display: "flex", justifyContent: "flex-end" }}>
 							<button

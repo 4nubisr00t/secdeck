@@ -108,6 +108,29 @@ export class PiEngineAdapter implements AgentEngineAdapter {
 		}
 		const { session } = await createAgentSession(createOpts);
 
+		// Give each concurrent SecDeck session its own x-opencode-session header on opencode-go
+		// so parallel sessions don't collide on one shared upstream sticky-routing / rate-limit bucket.
+		if (params.sessionId && session?.agent && typeof session.agent.streamFn === "function") {
+			const cleanSessionTag = `secdeck-${params.sessionId.replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 64)}`;
+			const baseStreamFn = session.agent.streamFn;
+			session.agent.streamFn = (model, context, options) => {
+				const prov = String(model?.provider || "").toLowerCase();
+				const baseUrl = String(model?.baseUrl || "").toLowerCase();
+				if (prov === "opencode-go" || prov === "opencode" || baseUrl.includes("opencode.ai")) {
+					const existingHeaders = (options?.headers as Record<string, string> | undefined) || {};
+					const nextOptions = {
+						...(options || {}),
+						headers: {
+							...existingHeaders,
+							"x-opencode-session": cleanSessionTag,
+						},
+					};
+					return baseStreamFn(model, context, nextOptions);
+				}
+				return baseStreamFn(model, context, options);
+			};
+		}
+
 		installAssistantStreamGuard(session);
 		return new PiEngineSessionHandle(session);
 	}

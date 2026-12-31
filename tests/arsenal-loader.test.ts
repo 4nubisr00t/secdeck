@@ -307,7 +307,7 @@ test("execution archetypes: 4 orthogonal modes + legacy binary-re/pwn-exploit pa
 	assert.deepEqual(pwn.focusPacks, ["pwn-pack", "re-binary-pack"]);
 
 	const general = roleMod.getEffectiveRoleProfile("general");
-	for (const needle of ["spawn_subagent", "mode=explore", "mode=worker", "mode=verify", "canvas_record_capability"]) {
+	for (const needle of ["spawn_subagent", "mode=explore", "mode=worker", "mode=verify"]) {
 		assert.ok(general.promptAddon.includes(needle), `general promptAddon should mention ${needle}`);
 	}
 });

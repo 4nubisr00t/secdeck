@@ -15,12 +15,15 @@ import {
 } from "../hanako/lib/pi-sdk/stream-guard.js";
 import { AgentSessionFactory } from "./agent-factory.js";
 import { ApprovalGateway } from "./approval-gateway.js";
+import { BgProcessManager } from "./bg-process-manager.js";
 import { BrowserManager } from "./browser-manager.js";
+import { CanvasObserver } from "./canvas-observer.js";
 import { PI_AGENT_DIR } from "./config.js";
 import {
 	type SessionRow,
 	type WorkspaceRow,
 	deleteSessionRow,
+	getAppSetting,
 	getSessionById,
 	getWorkspaceById,
 	insertSession,
@@ -34,12 +37,19 @@ import { DeferredResultCoordinator } from "./deferred-coordinator.js";
 import { ExecutionBackendManager } from "./execution-backend.js";
 import { KbManager } from "./kb-manager.js";
 import { McpManager } from "./mcp-manager.js";
+import { MonitorManager } from "./monitor-manager.js";
 import { OpsGraphManager } from "./ops-graph.js";
 import { ProviderManager } from "./provider-manager.js";
+import { PtySessionManager } from "./pty-session-manager.js";
 import {
 	getEffectiveRoleProfile,
 	resolveModelForTier,
 } from "./role-profiles.js";
+import {
+	type ExportBundleResult,
+	type SessionExportOptions,
+	exportSessionBundle,
+} from "./session-exporter.js";
 import { acquireSessionLock } from "./session-lock.js";
 import { SkillRegistry } from "./skill-registry.js";
 import { SessionStreamStore } from "./stream-store.js";
@@ -48,7 +58,9 @@ import { disposeAllWorkspaceTerminals } from "./terminal-manager.js";
 import { extractLatestTodosFromMessages } from "./todo-tool.js";
 import { ToolpackManager } from "./toolpack-manager.js";
 import { type OpsGraphDeltaPatch, WorkspaceEventBus } from "./runtime/event-bus.js";
+import { recordToolExecutionReceipt } from "./runtime/evidence-gate.js";
 import { sharedRunScheduler } from "./runtime/run-scheduler.js";
+import { RunTraceRecorder } from "./runtime/trace-recorder.js";
 import type {
 	ContextUsageEstimate,
 	ModelSummary,
@@ -90,7 +102,11 @@ export class SessionRuntimeManager {
 	readonly executionBackend = new ExecutionBackendManager();
 	readonly eventBus = new WorkspaceEventBus();
 	readonly runScheduler = sharedRunScheduler;
+	readonly bgProcessManager: BgProcessManager;
+	readonly monitorManager: MonitorManager;
+	readonly ptySessionManager = new PtySessionManager();
 	readonly agentFactory: AgentSessionFactory;
+	readonly canvasObserver: CanvasObserver;
 
 	private active = new Map<string, ActiveSessionEntry>();
 	private loading = new Map<string, Promise<ActiveSessionEntry>>();
@@ -101,6 +117,20 @@ export class SessionRuntimeManager {
 		this.authStorage = AuthStorage.create(path.join(PI_AGENT_DIR, "auth.json"));
 		this.modelRegistry = ModelRegistry.create(this.authStorage, path.join(PI_AGENT_DIR, "models.json"));
 		this.providerManager.applyToRegistry(this.authStorage, this.modelRegistry);
+
+		// Hydrate persisted concurrency scheduler limits (including per-provider overrides) on boot
+		const savedSched = getAppSetting<Record<string, unknown>>("runtime_scheduler_config");
+		if (savedSched && typeof savedSched === "object") {
+			this.runScheduler.updateConfig(savedSched);
+		}
+
+		this.bgProcessManager = new BgProcessManager({
+			deferredCoordinator: this.deferredCoordinator,
+		});
+		this.monitorManager = new MonitorManager({
+			executionBackend: this.executionBackend,
+			deferredCoordinator: this.deferredCoordinator,
+		});
 
 		this.agentFactory = new AgentSessionFactory({
 			authStorage: this.authStorage,
@@ -113,6 +143,15 @@ export class SessionRuntimeManager {
 			kbManager: this.kbManager,
 			browserManager: this.browserManager,
 			mcpManager: this.mcpManager,
+			bgProcessManager: this.bgProcessManager,
+			monitorManager: this.monitorManager,
+			ptySessionManager: this.ptySessionManager,
+			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
+		});
+
+		this.canvasObserver = new CanvasObserver({
+			modelRegistry: this.modelRegistry,
+			opsGraph: this.opsGraph,
 			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
 		});
 
@@ -180,7 +219,7 @@ export class SessionRuntimeManager {
 		return reloaded;
 	}
 
-	createSessionRecord(workspace: WorkspaceRow, title?: string, roleProfile = "general"): SessionRow {
+	createSessionRecord(workspace: WorkspaceRow, title?: string, roleProfile = "worker"): SessionRow {
 		const sessionsDir = getWorkspaceSessionsDir(workspace);
 		fs.mkdirSync(sessionsDir, { recursive: true });
 		const sm = SessionManager.create(workspace.root_dir, sessionsDir);
@@ -350,18 +389,86 @@ export class SessionRuntimeManager {
 			extraTools: orchestrationTools,
 		});
 
+		let activeTrace: RunTraceRecorder | null = null;
+		const toolStartTimes = new Map<string, number>();
+
 		const unsubscribePi = agentSession.subscribe((event) => {
-			if (event.type === "agent_end") {
+			if (event.type === "agent_start") {
+				activeTrace = new RunTraceRecorder(ws, `${row.id}_${Date.now()}`);
+				toolStartTimes.clear();
+				activeTrace.append({
+					kind: "run_start",
+					detail: {
+						sessionId: row.id,
+						roleProfile: getSessionById(row.id)?.role_profile || "general",
+					},
+				});
+			} else if (event.type === "tool_execution_start") {
+				const ev = event as { toolCallId?: string; toolName?: string };
+				if (ev.toolCallId) toolStartTimes.set(ev.toolCallId, Date.now());
+				activeTrace?.append({ kind: "tool_start", toolName: ev.toolName || "unknown" });
+			} else if (event.type === "tool_execution_end") {
+				const ev = event as {
+					toolCallId?: string;
+					toolName?: string;
+					isError?: boolean;
+					result?: { content?: Array<{ text?: string }> };
+				};
+				const startedAt = ev.toolCallId ? toolStartTimes.get(ev.toolCallId) : undefined;
+				if (ev.toolCallId) toolStartTimes.delete(ev.toolCallId);
+				const outText = Array.isArray(ev.result?.content)
+					? ev.result!.content.map((c) => c?.text || "").join("\n")
+					: "";
+				recordToolExecutionReceipt({
+					workspaceId: ws.id,
+					sessionId: row.id,
+					toolName: ev.toolName || "unknown",
+					outputText: outText,
+					isError: Boolean(ev.isError),
+				});
+				activeTrace?.append({
+					kind: "tool_end",
+					toolName: ev.toolName || "unknown",
+					isError: Boolean(ev.isError),
+					durationMs: startedAt ? Date.now() - startedAt : undefined,
+				});
+				this.canvasObserver.onToolComplete(
+					ws.id,
+					row.id,
+					ev.toolName || "unknown",
+					() => agentSession.messages,
+					() => agentSession.model,
+				);
+			} else if (event.type === "agent_end") {
 				touchSession(row.id);
 				const updatedFile = agentSession.sessionFile;
 				if (updatedFile && updatedFile !== row.session_file) {
 					updateSession(row.id, { session_file: updatedFile });
 				}
+				const stats = agentSession.getSessionStats();
+				if (activeTrace) {
+					activeTrace.append({
+						kind: "usage_snapshot",
+						inputTokens: stats?.tokens?.input ?? 0,
+						outputTokens: stats?.tokens?.output ?? 0,
+						cacheReadTokens: stats?.tokens?.cacheRead ?? 0,
+						cacheWriteTokens: stats?.tokens?.cacheWrite ?? 0,
+						costUsd: stats?.cost ?? 0,
+					});
+					activeTrace.append({ kind: "run_end" });
+					activeTrace = null;
+				}
 				emit({
 					type: "usage_updated",
 					contextUsage: buildContextUsage(agentSession),
-					stats: agentSession.getSessionStats(),
+					stats,
 				});
+				this.canvasObserver.onTurnEnd(
+					ws.id,
+					row.id,
+					() => agentSession.messages,
+					() => agentSession.model,
+				);
 			}
 			emit(event);
 		});
@@ -383,6 +490,72 @@ export class SessionRuntimeManager {
 		};
 		this.active.set(row.id, entry);
 		return entry;
+	}
+
+	/**
+	 * Instant (~2-5ms) read-only snapshot from SQLite + persisted JSONL session file
+	 * for cold sessions not yet warmed in memory. Lets the UI render conversation history
+	 * immediately while the full AgentSession + MCP tools warm in the background.
+	 */
+	getFastSessionSnapshot(sessionId: string): Record<string, unknown> | null {
+		if (this.active.has(sessionId)) return null;
+		const row = getSessionById(sessionId);
+		if (!row) return null;
+		const ws = getWorkspaceById(row.workspace_id);
+		if (!ws) return null;
+
+		let messages: unknown[] = [];
+		if (row.session_file && fs.existsSync(row.session_file)) {
+			try {
+				const sessionsDir = getWorkspaceSessionsDir(ws);
+				const sm = SessionManager.open(row.session_file, sessionsDir, ws.root_dir);
+				messages = sm.buildSessionContext().messages;
+			} catch {
+				messages = readPersistedSessionMessages(row.session_file);
+			}
+		}
+
+		const targetProvider = row.provider || ws.default_provider || null;
+		const targetModelId = row.model || ws.default_model || null;
+		const resolvedModel =
+			targetProvider && targetModelId
+				? this.modelRegistry.find(targetProvider, targetModelId)
+				: undefined;
+
+		return {
+			type: "session_snapshot",
+			preliminary: true,
+			state: {
+				sessionId: row.id,
+				workspaceId: row.workspace_id,
+				title: row.title ?? "新会话",
+				roleProfile: row.role_profile || "general",
+				isStreaming: false,
+				thinkingLevel:
+					(row.thinking_level as ThinkingLevel | null) ||
+					(ws.default_thinking as ThinkingLevel | null) ||
+					"medium",
+				model: resolvedModel
+					? {
+							provider: resolvedModel.provider,
+							id: resolvedModel.id,
+							name: resolvedModel.name,
+							reasoning: Boolean(resolvedModel.reasoning),
+						}
+					: targetProvider && targetModelId
+						? { provider: targetProvider, id: targetModelId, name: targetModelId, reasoning: false }
+						: null,
+				messages,
+				contextUsage: null,
+				stats: null,
+				todos: extractLatestTodosFromMessages(messages),
+			},
+			pendingApprovals: this.approvalGateway.listPendingForSession(sessionId),
+			subagents: listSubagentRunsBySession(sessionId),
+			deferredTasks: listDeferredTasksBySession(sessionId),
+			bufferedEvents: [],
+			workspaceEventSeq: this.eventBus.getLatestSeq(row.workspace_id),
+		};
 	}
 
 	async subscribe(sessionId: string, listener: (event: unknown) => void): Promise<() => void> {
@@ -582,6 +755,33 @@ export class SessionRuntimeManager {
 		}
 	}
 
+	/**
+	 * Live-steer any currently streaming main session in a workspace (e.g. when
+	 * the operator drops a canvas Hint or Verdict on a node that has no running
+	 * branch subagent, using the canvas branch as a direct marker/reminder for
+	 * the main session).
+	 */
+	async steerRunningWorkspaceMainSessions(
+		workspaceId: string,
+		message: string,
+	): Promise<{ steered: boolean; steeredSessionIds: string[] }> {
+		const steeredSessionIds: string[] = [];
+		for (const entry of this.active.values()) {
+			if (entry.workspaceId !== workspaceId) continue;
+			if (!entry.agentSession.isStreaming) continue;
+			try {
+				await entry.agentSession.prompt(message, { streamingBehavior: "steer" });
+				steeredSessionIds.push(entry.sessionId);
+			} catch {
+				/* ignore individual steer failure */
+			}
+		}
+		return {
+			steered: steeredSessionIds.length > 0,
+			steeredSessionIds,
+		};
+	}
+
 	async compact(sessionId: string) {
 		const release = acquireSessionLock(sessionId, "compact");
 		try {
@@ -635,7 +835,9 @@ export class SessionRuntimeManager {
 		roleProfile: string;
 		model: { provider: string; id: string; name: string; reasoning: boolean } | null;
 	}> {
-		const entry = await this.getOrLoadSession(sessionId);
+		const prevRow = getSessionById(sessionId);
+		if (!prevRow) throw new Error(`Session not found: ${sessionId}`);
+		const prevProfile = getEffectiveRoleProfile(prevRow.role_profile);
 		const profile = getEffectiveRoleProfile(profileId);
 		updateSession(sessionId, { role_profile: profile.id });
 		const tierModel = resolveModelForTier(this.modelRegistry, profile.defaultTier);
@@ -643,16 +845,28 @@ export class SessionRuntimeManager {
 			updateSession(sessionId, { provider: tierModel.provider, model: tierModel.id });
 		}
 
-		// Reload idle AgentSession in-place preserving live WebSocket subscribers so the new assistant's
-		// curated skills and system prompt take effect cleanly on the next turn.
-		let activeEntry = entry;
-		if (!entry.agentSession.isStreaming) {
-			activeEntry = await this.reloadSessionPreservingSubscribers(sessionId);
+		// Fast path: main sessions dynamically read `getRoleProfileId()` on every turn via
+		// `turn-context.ts` and share identical toolsets/guards across archetypes. Updating DB
+		// and live model in-place finishes in <5ms instead of tearing down and re-querying MCPs.
+		const existing = this.active.get(sessionId);
+		let activeModel = existing?.agentSession.model ?? null;
+		if (existing) {
+			if (tierModel) {
+				await existing.agentSession.setModel(tierModel);
+				activeModel = existing.agentSession.model ?? tierModel;
+			}
+			const topologyChanged = (prevProfile.id === "general") !== (profile.id === "general");
+			const skillConfigChanged =
+				prevProfile.skillMode !== profile.skillMode ||
+				(profile.skillMode === "custom" &&
+					prevProfile.customSkills.join(",") !== profile.customSkills.join(","));
+			if ((topologyChanged || skillConfigChanged) && !existing.agentSession.isStreaming) {
+				await this.reloadSessionPreservingSubscribers(sessionId).catch(() => {});
+			}
 		} else if (tierModel) {
-			await entry.agentSession.setModel(tierModel);
+			activeModel = tierModel;
 		}
 
-		const activeModel = activeEntry.agentSession.model;
 		return {
 			roleProfile: profile.id,
 			model: activeModel
@@ -667,37 +881,17 @@ export class SessionRuntimeManager {
 	}
 
 	/**
+	 * Export persisted session + subagent logs in Markdown / HTML / JSON / JSONL format.
+	 */
+	exportSession(sessionId: string, options?: SessionExportOptions): ExportBundleResult {
+		return exportSessionBundle(sessionId, options);
+	}
+
+	/**
 	 * Export persisted JSONL session messages into a clean, structured Markdown document.
 	 */
-	exportSessionMarkdown(sessionId: string): string {
-		const row = getSessionById(sessionId);
-		if (!row) throw new Error(`Session not found: ${sessionId}`);
-		const ws = getWorkspaceById(row.workspace_id);
-		const messages = readPersistedSessionMessages(row.session_file);
-		const lines: string[] = [];
-		lines.push(`# ${escapeMarkdownInline(row.title || "未命名会话")}`);
-		lines.push("");
-		lines.push(`- **Session ID / 会话 ID**: \`${row.id}\``);
-		if (ws) lines.push(`- **Workspace / 工作区**: ${escapeMarkdownInline(ws.name)} (\`${ws.id}\`)`);
-		if (row.provider || row.model) {
-			lines.push(`- **Model / 模型**: \`${row.provider || "-"}/${row.model || "-"}\``);
-		}
-		lines.push(`- **Created / 创建时间**: ${formatIsoTimestamp(row.created_at)}`);
-		lines.push(`- **Updated / 更新时间**: ${formatIsoTimestamp(row.updated_at)}`);
-		if (row.archived) lines.push("- **Archived / 已归档**: yes / 是");
-		lines.push("", "---", "");
-
-		if (messages.length === 0) {
-			lines.push("> 此会话暂无持久化消息。 / _No messages recorded yet._", "");
-		} else {
-			for (const message of messages) {
-				const rendered = renderMarkdownMessage(message);
-				if (rendered.trim()) {
-					lines.push(rendered.trim(), "");
-				}
-			}
-		}
-		return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+	exportSessionMarkdown(sessionId: string, options?: Omit<SessionExportOptions, "format">): string {
+		return exportSessionBundle(sessionId, { ...options, format: "markdown" }).content;
 	}
 
 	/**
@@ -739,6 +933,10 @@ export class SessionRuntimeManager {
 	disposeSession(sessionId: string): void {
 		this.approvalGateway.denyAllForSession(sessionId);
 		this.cancelPendingRetry(sessionId);
+		this.canvasObserver.disposeSession(sessionId);
+		this.bgProcessManager.disposeSession(sessionId);
+		this.monitorManager.disposeSession(sessionId);
+		this.ptySessionManager.disposeSession(sessionId);
 		this.streamStore.clear(sessionId);
 		const entry = this.active.get(sessionId);
 		if (!entry) return;
@@ -749,6 +947,10 @@ export class SessionRuntimeManager {
 	}
 
 	async shutdown(): Promise<void> {
+		this.canvasObserver.shutdown();
+		this.bgProcessManager.shutdown();
+		this.monitorManager.shutdown();
+		this.ptySessionManager.shutdown();
 		this.deferredCoordinator.stop();
 		for (const sessionId of Array.from(this.retryAbortControllers.keys())) {
 			this.cancelPendingRetry(sessionId);
@@ -903,25 +1105,6 @@ function readPersistedSessionMessages(sessionFile: string): PersistedSessionMess
 	return messages;
 }
 
-function escapeMarkdownInline(text: string): string {
-	return String(text ?? "")
-		.replace(/\r?\n+/g, " ")
-		.replace(/\s+/g, " ")
-		.trim();
-}
-
-function formatIsoTimestamp(ms: number): string {
-	const d = new Date(Number.isFinite(ms) ? ms : Date.now());
-	return Number.isNaN(d.getTime()) ? "-" : d.toISOString();
-}
-
-function wrapCodeBlock(content: string, lang = ""): string {
-	const text = String(content ?? "");
-	const longestRun = (text.match(/`+/g) || []).reduce((max, run) => Math.max(max, run.length), 0);
-	const fence = "`".repeat(Math.max(3, longestRun + 1));
-	return `${fence}${lang}\n${text}\n${fence}`;
-}
-
 function renderTextContent(content: unknown): string {
 	if (typeof content === "string") return content.trim();
 	if (!Array.isArray(content)) return "";
@@ -940,87 +1123,6 @@ function renderTextContent(content: unknown): string {
 		}
 	}
 	return parts.join("\n\n");
-}
-
-function renderAssistantContent(content: unknown): string[] {
-	const sections: string[] = [];
-	if (typeof content === "string") {
-		if (content.trim()) sections.push(content.trim());
-		return sections;
-	}
-	if (!Array.isArray(content)) return sections;
-	for (const raw of content) {
-		if (typeof raw === "string") {
-			if (raw.trim()) sections.push(raw.trim());
-			continue;
-		}
-		if (!raw || typeof raw !== "object") continue;
-		const block = raw as ContentBlockLike;
-		if (block.type === "text" && typeof block.text === "string") {
-			if (block.text.trim()) sections.push(block.text.trim());
-		} else if (block.type === "thinking") {
-			const thinking = typeof block.thinking === "string" ? block.thinking : typeof block.text === "string" ? block.text : "";
-			if (thinking.trim()) {
-				sections.push(
-					`<details>\n<summary>Thinking / 思考过程</summary>\n\n${thinking.trim()}\n\n</details>`,
-				);
-			}
-		} else if (block.type === "toolCall") {
-			const name = block.name || "tool";
-			let argsText = "";
-			try {
-				argsText = JSON.stringify(block.arguments ?? {}, null, 2);
-			} catch {
-				argsText = String(block.arguments ?? "");
-			}
-			sections.push(
-				`**Tool Call / 工具调用:** \`${name}\`\n\n${wrapCodeBlock(argsText, "json")}`,
-			);
-		} else if (block.type === "image") {
-			sections.push(`[Image / 图片: ${block.mimeType || "image"}]`);
-		} else if (typeof block.text === "string" && block.text.trim()) {
-			sections.push(block.text.trim());
-		}
-	}
-	return sections;
-}
-
-function renderMarkdownMessage(message: PersistedSessionMessage): string {
-	const role = String(message.role || "unknown");
-	if (role === "user") {
-		const body = renderTextContent(message.content);
-		return `## User / 用户\n\n${body || "_（空消息 / empty message）_"}`;
-	}
-	if (role === "assistant") {
-		const sections = renderAssistantContent(message.content);
-		const errorMessage = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
-		if (errorMessage) sections.push(`> **Error / 错误**: ${errorMessage}`);
-		return `## Assistant / 助手\n\n${sections.join("\n\n") || "_（空消息 / empty message）_"}`;
-	}
-	if (role === "toolResult" || role === "tool_result") {
-		const toolName = String(message.toolName || message.tool_name || "tool");
-		const isError = Boolean(message.isError || message.is_error);
-		const body = renderTextContent(message.content) || "_（空工具结果 / empty tool result）_";
-		return `## Tool Result / 工具结果: ${toolName}${isError ? " (Error / 错误)" : ""}\n\n${wrapCodeBlock(body)}`;
-	}
-	if (role === "bashExecution") {
-		const command = String(message.command || "").trim();
-		const output = String(message.output || "").trim();
-		const exitCode = message.exitCode !== undefined ? `\n\n_Exit code: ${String(message.exitCode)}_` : "";
-		return `### Bash / 终端命令\n\n${wrapCodeBlock(`$ ${command}\n${output}`, "sh")}${exitCode}`;
-	}
-	if (role === "compactionSummary" || role === "branchSummary") {
-		const label = role === "compactionSummary" ? "Compaction Summary / 压缩摘要" : "Branch Summary / 分支摘要";
-		const summary = String(message.summary || "").trim();
-		return `## ${label}\n\n${summary || "_（空摘要 / empty summary）_"}`;
-	}
-	if (role === "custom") {
-		const customType = message.customType ? ` (${message.customType})` : "";
-		const body = renderTextContent(message.content);
-		return `## Custom / 自定义${customType}\n\n${body || "_（空消息 / empty message）_"}`;
-	}
-	const fallback = renderTextContent(message.content);
-	return `## ${role}\n\n${fallback || "_（空消息 / empty message）_"}`;
 }
 
 function extractMessageSearchText(message: PersistedSessionMessage): string {

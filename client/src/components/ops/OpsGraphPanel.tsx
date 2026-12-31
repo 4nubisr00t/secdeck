@@ -1,6 +1,7 @@
 import dagre from "@dagrejs/dagre";
 import {
 	Background,
+	BackgroundVariant,
 	MarkerType,
 	MiniMap,
 	ReactFlow,
@@ -30,6 +31,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
+import { makeOpsGraphKey } from "../../stores/slices/opsCanvasSlice";
 import { useWorkbenchStore, type OpsViewMode } from "../../stores/useWorkbenchStore";
 import type {
 	HumanVerdict,
@@ -38,8 +40,11 @@ import type {
 	OpsNode,
 	OpsNodeType,
 } from "../../types";
+import { SelectPopover } from "../common/SelectPopover";
+import { IconAutoLayout, IconColdFold, IconLedger } from "../icons/SecDeckIcons";
 import { CanvasZoomController } from "./CanvasZoomController";
 import { GlowEdge } from "./GlowEdge";
+import { OpsCanvasBackdrop } from "./OpsCanvasBackdrop";
 import { OpsCanvasFocusContext, type OpsCanvasFocusState } from "./OpsCanvasFocusContext";
 import { LedgerFrontierDrawer } from "./LedgerFrontierDrawer";
 import { NodeSubSessionWindow } from "./NodeSubSessionWindow";
@@ -58,8 +63,8 @@ const EDGE_TYPES = {
 	glow: GlowEdge,
 };
 
-const NODE_WIDTH = 248;
-const MIN_NODE_GAP = 14;
+const NODE_WIDTH = 296;
+const MIN_NODE_GAP = 18;
 type FlowRankDir = "LR" | "TB";
 
 function readNodeDomainHints(node: OpsNode): {
@@ -95,13 +100,15 @@ function readNodeDomainHints(node: OpsNode): {
  * variants rendered by OpsNodeCard so nodes never overlap vertically.
  */
 function estimateNodeHeight(node: OpsNode): number {
-	if (node.node_type === "group") return 158;
+	if (node.node_type === "group") return 190;
 	const hints = readNodeDomainHints(node);
 	const hasDualName = Boolean(hints.semanticName && hints.originalName);
 	const hasVerdict = Boolean(node.human_verdict && node.human_verdict !== "unreviewed");
-	const longSummary = (node.summary?.trim().length ?? 0) > 48;
-	if (hasDualName || hints.address || hasVerdict || longSummary) return 146;
-	return 132;
+	const hasFooter = hasVerdict || Boolean(hints.address) || Boolean(node.body_md?.trim());
+	const longSummary = (node.summary?.trim().length ?? 0) > 40 || (node.body_md?.trim().length ?? 0) > 40;
+	if (hasDualName || (hasFooter && longSummary)) return 184;
+	if (hasFooter || longSummary) return 168;
+	return 148;
 }
 
 interface LayoutBox {
@@ -211,10 +218,10 @@ function computeFlowLayout(
 	const isVertical = rankdir === "TB";
 	g.setGraph({
 		rankdir,
-		nodesep: isVertical ? 28 : 52,
-		ranksep: isVertical ? 74 : 120,
-		marginx: isVertical ? 16 : 36,
-		marginy: isVertical ? 16 : 36,
+		nodesep: isVertical ? 28 : 34,
+		ranksep: isVertical ? 68 : 64,
+		marginx: isVertical ? 16 : 20,
+		marginy: isVertical ? 16 : 20,
 	});
 
 	const visibleIds = new Set(rawNodes.map((n) => n.id));
@@ -417,6 +424,9 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		[liveNodeKey],
 	);
 	const opsGraph = useWorkbenchStore((s) => s.opsGraph);
+	const opsGraphOwnerKey = useWorkbenchStore((s) => s.opsGraphOwnerKey);
+	const opsGraphScope = useWorkbenchStore((s) => s.opsGraphScope);
+	const setOpsGraphScope = useWorkbenchStore((s) => s.setOpsGraphScope);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const setWorkflows = useWorkbenchStore((s) => s.setWorkflows);
@@ -443,7 +453,9 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const [verdictBusy, setVerdictBusy] = useState(false);
 	const [overflowOpen, setOverflowOpen] = useState(false);
 	const [compactHud, setCompactHud] = useState(false);
+	const [ultraCompactHud, setUltraCompactHud] = useState(false);
 	const [canvasWidth, setCanvasWidth] = useState(0);
+	const [flowReady, setFlowReady] = useState(false);
 	const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
 
 	const canvasWrapRef = useRef<HTMLDivElement | null>(null);
@@ -456,34 +468,64 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	useEffect(() => {
 		const el = canvasWrapRef.current;
 		if (!el) return;
-		const updateCompact = () => {
+		let rafId = 0;
+		const applyCompact = () => {
+			rafId = 0;
 			const width = el.clientWidth;
-			setCompactHud(width > 0 && width < 620);
+			const nextCompact = width > 0 && width < 880;
+			const nextUltra = width > 0 && width < 600;
+			setCompactHud((prev) => (prev === nextCompact ? prev : nextCompact));
+			setUltraCompactHud((prev) => (prev === nextUltra ? prev : nextUltra));
 		};
-		updateCompact();
+		const scheduleCompact = () => {
+			if (rafId) return;
+			rafId = window.requestAnimationFrame(applyCompact);
+		};
+		applyCompact();
 		if (typeof ResizeObserver === "undefined") {
-			window.addEventListener("resize", updateCompact);
-			return () => window.removeEventListener("resize", updateCompact);
+			window.addEventListener("resize", scheduleCompact);
+			return () => {
+				if (rafId) window.cancelAnimationFrame(rafId);
+				window.removeEventListener("resize", scheduleCompact);
+			};
 		}
-		const observer = new ResizeObserver(updateCompact);
+		const observer = new ResizeObserver(scheduleCompact);
 		observer.observe(el);
-		return () => observer.disconnect();
-	}, [hasGraph]);
+		return () => {
+			if (rafId) window.cancelAnimationFrame(rafId);
+			observer.disconnect();
+		};
+	}, [hasGraph, opsOpen, workspaceMode]);
 
 	// Track the real canvas stage width so dagre can switch to a readable TB layout in split panes.
 	useEffect(() => {
 		const el = canvasStageRef.current;
 		if (!el) return;
-		const updateWidth = () => setCanvasWidth(el.clientWidth);
-		updateWidth();
+		let rafId = 0;
+		const applyWidth = () => {
+			rafId = 0;
+			const nextWidth = el.clientWidth;
+			setCanvasWidth((prev) => (prev === nextWidth ? prev : nextWidth));
+		};
+		const scheduleWidth = () => {
+			if (rafId) return;
+			rafId = window.requestAnimationFrame(applyWidth);
+		};
+		applyWidth();
 		if (typeof ResizeObserver === "undefined") {
-			window.addEventListener("resize", updateWidth);
-			return () => window.removeEventListener("resize", updateWidth);
+			window.addEventListener("resize", scheduleWidth);
+			return () => {
+				if (rafId) window.cancelAnimationFrame(rafId);
+				window.removeEventListener("resize", scheduleWidth);
+			};
 		}
-		const observer = new ResizeObserver(updateWidth);
+		const observer = new ResizeObserver(scheduleWidth);
 		observer.observe(el);
-		return () => observer.disconnect();
-	}, [hasGraph, opsOpen]);
+		return () => {
+			if (rafId) window.cancelAnimationFrame(rafId);
+			observer.disconnect();
+		};
+	}, [hasGraph, opsOpen, workspaceMode]);
 
 	const clearHoverTimer = useCallback(() => {
 		if (hoverTimerRef.current !== null) {
@@ -574,13 +616,13 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 
 		let visibleNodes: OpsNode[];
 		if (opsViewMode === "recon") {
-			const keep = new Set<OpsNodeType>(["scope", "asset", "report"]);
+			const keep = new Set<OpsNodeType>(["scope", "asset", "report", "leader"]);
 			visibleNodes = baseNodes.filter((n) => keep.has(n.node_type));
 		} else if (opsViewMode === "campaign") {
-			const keep = new Set<OpsNodeType>(["scope", "intent", "step", "finding", "report"]);
+			const keep = new Set<OpsNodeType>(["scope", "leader", "intent", "step", "finding", "report"]);
 			visibleNodes = baseNodes.filter((n) => keep.has(n.node_type));
 		} else if (opsViewMode === "reverse") {
-			const keep = new Set<OpsNodeType>(["analysis", "group", "finding", "intent", "scope"]);
+			const keep = new Set<OpsNodeType>(["leader", "analysis", "group", "finding", "intent", "scope"]);
 			visibleNodes = baseNodes.filter((n) => keep.has(n.node_type));
 		} else if (opsViewMode === "hot_only") {
 			const hotStatuses = new Set(["in_progress", "running", "pending", "scanning"]);
@@ -638,9 +680,10 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		};
 	}, [opsGraph, opsViewMode, showStepNodes]);
 
-	// 切换视图或工作区时清理悬停焦点，避免残留高亮
+	// 切换视图或工作区时清理悬停焦点，避免残留高亮；切入范围管理视图时重置 flowReady
 	useEffect(() => {
 		clearHoverNow();
+		if (opsViewMode === "manage") setFlowReady(false);
 	}, [opsViewMode, activeWsId, clearHoverNow]);
 
 	// 悬停节点被过滤隐藏后及时释放悬停焦点
@@ -726,6 +769,28 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		layoutSeed,
 		handleToggleGroupCollapse,
 	]);
+
+	const expectedGraphKey = makeOpsGraphKey(activeWsId, opsGraphScope, activeSessionId);
+	const isGraphSynced = Boolean(opsGraph && expectedGraphKey && opsGraphOwnerKey === expectedGraphKey);
+	const graphContextKey = `${expectedGraphKey || "none"}:${opsViewMode}:${narrowCanvas ? "TB" : "LR"}`;
+
+	const layoutBounds = useMemo(() => {
+		if (flowElements.nodes.length === 0) return null;
+		let minX = Infinity;
+		let minY = Infinity;
+		let maxX = -Infinity;
+		let maxY = -Infinity;
+		for (const n of flowElements.nodes) {
+			const w = n.initialWidth ?? NODE_WIDTH;
+			const h = n.initialHeight ?? 140;
+			if (n.position.x < minX) minX = n.position.x;
+			if (n.position.y < minY) minY = n.position.y;
+			if (n.position.x + w > maxX) maxX = n.position.x + w;
+			if (n.position.y + h > maxY) maxY = n.position.y + h;
+		}
+		if (!Number.isFinite(minX) || maxX <= minX || maxY <= minY) return null;
+		return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+	}, [flowElements.nodes]);
 
 	const canvasFocusValue = useMemo<OpsCanvasFocusState>(() => {
 		const activeLiveIds = new Set(liveNodeIds);
@@ -923,7 +988,9 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		: 0;
 	const selectedVerdict = selectedNode?.human_verdict ?? "unreviewed";
 	const groupDisabled = !selectedNode || selectedNode.node_type === "group" || groupBusy;
-	const showSelectionCapsule = Boolean(selectedNode && opsViewMode !== "manage");
+	const showSelectionCapsule = Boolean(
+		selectedNode && opsViewMode !== "manage" && openNodeWindows.length === 0,
+	);
 
 	return (
 		<section
@@ -937,7 +1004,16 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 					<>
 						<div className="ops-workspace-split">
 							<div className="ops-canvas-stage" ref={canvasStageRef}>
-								<div className="ops-canvas-wrap" ref={canvasWrapRef}>
+								<div
+									className="ops-canvas-wrap"
+									ref={canvasWrapRef}
+									onMouseMove={(e) => {
+										const el = e.currentTarget;
+										const rect = el.getBoundingClientRect();
+										el.style.setProperty("--canvas-mx", `${Math.round(e.clientX - rect.left)}px`);
+										el.style.setProperty("--canvas-my", `${Math.round(e.clientY - rect.top)}px`);
+									}}
+								>
 									<div
 										className="canvas-hud"
 										id="opsCanvasHud"
@@ -945,44 +1021,72 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 										aria-label="图谱画布控制"
 										style={{ gap: 4 }}
 									>
-										<select
+										<SelectPopover
 											id="opsViewSelect"
-											className="canvas-hud-select"
-											aria-label="切换图谱视图"
-											title="切换图谱视图"
 											value={opsViewMode}
-											style={
-												compactHud
-													? { maxWidth: 108, paddingLeft: 4, paddingRight: 4 }
-													: undefined
-											}
-											onChange={(e) => {
-												const next = e.target.value as OpsViewMode;
+											placement="bottom"
+											align="left"
+											headerTitle="图谱视图筛选"
+											ariaLabel="切换图谱视图"
+											title="切换图谱视图"
+											triggerClassName="canvas-hud-popover-trigger"
+											popoverWidth={248}
+											options={VIEW_OPTIONS.map((option) => ({
+												value: option.value,
+												label: option.label,
+												desc: option.title,
+											}))}
+											onChange={(val) => {
+												const next = val as OpsViewMode;
 												setOpsViewMode(next);
 												setOverflowOpen(false);
 												if (next === "manage") setGroupComposerOpen(false);
 											}}
-										>
-											{VIEW_OPTIONS.map((option) => (
-												<option key={option.value} value={option.value} title={option.title}>
-													{option.label}
-												</option>
-											))}
-										</select>
+										/>
 
-										<span className="canvas-hud-divider" aria-hidden="true" />
-
-										<span
-											className="canvas-hud-count"
-											title={`资产 ${assetCount} 个 · 发现 ${findingCount} 个 · 活跃能力 ${capabilityCount} 项 · 待测前沿 ${frontierOpenCount} 项`}
-											style={compactHud ? { gap: 2, fontSize: 10 } : undefined}
+										<div
+											className="canvas-scope-seg"
+											role="group"
+											aria-label="画布数据范围"
 										>
-											<span>资产 {assetCount}</span>
-											<span aria-hidden="true">·</span>
-											<span>发现 {findingCount}</span>
-											<span aria-hidden="true">·</span>
-											<span>能力 {capabilityCount}</span>
-										</span>
+											<button
+												type="button"
+												id="opsScopeSession"
+												className={`canvas-scope-btn${opsGraphScope === "session" ? " is-active" : ""}`}
+												aria-pressed={opsGraphScope === "session"}
+												title="仅展示当前会话产生的画布节点（切换会话自动切换画布）"
+												onClick={() => setOpsGraphScope("session")}
+											>
+												本会话
+											</button>
+											<button
+												type="button"
+												id="opsScopeWorkspace"
+												className={`canvas-scope-btn${opsGraphScope === "workspace" ? " is-active" : ""}`}
+												aria-pressed={opsGraphScope === "workspace"}
+												title="汇总展示当前工作区全部会话的共享作战黑板"
+												onClick={() => setOpsGraphScope("workspace")}
+											>
+												全工作区
+											</button>
+										</div>
+
+										{!ultraCompactHud && (
+											<>
+												<span className="canvas-hud-divider" aria-hidden="true" />
+												<span
+													className="canvas-hud-count"
+													title={`资产 ${assetCount} 个 · 发现 ${findingCount} 个 · 活跃能力 ${capabilityCount} 项 · 待测前沿 ${frontierOpenCount} 项`}
+													style={compactHud ? { gap: 2, fontSize: 10.5 } : undefined}
+												>
+													<span>资产 {assetCount}</span>
+													<span aria-hidden="true">·</span>
+													<span>发现 {findingCount}</span>
+													<span aria-hidden="true">·</span>
+													<span>能力 {capabilityCount}</span>
+												</span>
+											</>
+										)}
 
 										<span className="canvas-hud-spacer" />
 
@@ -994,21 +1098,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 											aria-label="自动排布"
 											onClick={() => setLayoutSeed((n) => n + 1)}
 										>
-											<LayoutGrid size={13} strokeWidth={1.7} aria-hidden="true" />
+											<IconAutoLayout size={13} strokeWidth={1.65} aria-hidden="true" />
 											{!compactHud && <span>自动排布</span>}
-										</button>
-
-										<button
-											type="button"
-											id="btnOpsColdFold"
-											className="canvas-hud-btn"
-											disabled={coldFoldBusy}
-											title="自动识别并折叠已完结冷分支簇为宏节点"
-											aria-label="冷分支折叠"
-											onClick={() => void handleColdFold()}
-										>
-											<ChevronsDownUp size={13} strokeWidth={1.7} aria-hidden="true" />
-											{!compactHud && <span>{coldFoldBusy ? "折叠中..." : "冷分支折叠"}</span>}
 										</button>
 
 										<button
@@ -1020,9 +1111,9 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 											aria-label="账本与前沿"
 											onClick={() => setLedgerDrawerOpen(!ledgerDrawerOpen)}
 										>
-											<BookBookmark size={13} strokeWidth={1.7} aria-hidden="true" />
+											<IconLedger size={13} strokeWidth={1.65} aria-hidden="true" />
 											{!compactHud && <span>账本 &amp; 前沿</span>}
-											{!compactHud && (capabilityCount > 0 || frontierOpenCount > 0) && (
+											{(capabilityCount > 0 || frontierOpenCount > 0) && (
 												<span className="canvas-hud-badge">
 													{capabilityCount}/{frontierOpenCount}
 												</span>
@@ -1129,8 +1220,24 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 														<span>{groupComposerOpen ? "收起新建宏组" : "新建宏组"}</span>
 													</button>
 
+													<button
+														type="button"
+														id="btnOpsColdFold"
+														role="menuitem"
+														className="canvas-overflow-item"
+														disabled={coldFoldBusy}
+														title="自动识别并折叠已完结冷分支簇为宏节点"
+														onClick={() => {
+															setOverflowOpen(false);
+															void handleColdFold();
+														}}
+													>
+														<IconColdFold size={13} strokeWidth={1.65} aria-hidden="true" />
+														<span>{coldFoldBusy ? "折叠中..." : "冷分支折叠"}</span>
+													</button>
+
 													<div className="canvas-overflow-sep" />
-													<div className="canvas-overflow-label">布局与流程</div>
+													<div className="canvas-overflow-label">布局</div>
 													<button
 														type="button"
 														id="btnOpsFullscreen"
@@ -1150,21 +1257,6 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 														<span className="canvas-hud-badge" style={{ marginLeft: "auto" }}>
 															{workspaceMode === "canvas" ? "全屏" : "分屏"}
 														</span>
-													</button>
-													<button
-														type="button"
-														id="btnLaunchPentestCampaign"
-														role="menuitem"
-														className="canvas-overflow-item"
-														disabled={!activeWsId || campaignBusy}
-														title="启动标准五阶段 DAG 渗透协同流程（侦察/白盒并行 -> 定向验证 -> 独立复核 -> 图谱报告落盘）"
-														onClick={() => {
-															setOverflowOpen(false);
-															void handleLaunchCampaign();
-														}}
-													>
-														<Play size={13} strokeWidth={1.7} aria-hidden="true" />
-														<span>{campaignBusy ? "启动中..." : "启动多阶段编排流程"}</span>
 													</button>
 
 													<div className="canvas-overflow-sep" />
@@ -1261,7 +1353,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 									) : (
 										<OpsCanvasFocusContext.Provider value={canvasFocusValue}>
 											<ReactFlow
-												key={`${activeWsId}-${opsViewMode}-${layoutSeed}`}
+												key="ops-graph-flow"
+												className={isGraphSynced ? "ops-flow-ready" : "ops-flow-switching"}
 												nodes={flowElements.nodes}
 												edges={flowElements.edges}
 												nodeTypes={NODE_TYPES}
@@ -1271,8 +1364,15 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 												zoomOnScroll={false}
 												zoomOnDoubleClick={false}
 												proOptions={{ hideAttribution: true }}
-												onNodeClick={(_ev, node) => setSelectedOpsNodeId(node.id)}
-												onNodeDoubleClick={(_e, node) => openNodeWindow(node.id)}
+												onInit={() => setFlowReady(true)}
+												onNodeClick={(_ev, node) => {
+													setSelectedOpsNodeId(node.id);
+													openNodeWindow(node.id);
+												}}
+												onNodeDoubleClick={(_e, node) => {
+													setSelectedOpsNodeId(node.id);
+													openNodeWindow(node.id);
+												}}
 												onNodeMouseEnter={(_ev, node) => {
 													if (selectedOpsNodeId || activeNodeWindowId) return;
 													scheduleHover(node.id, 180);
@@ -1286,9 +1386,15 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 													setSelectedOpsNodeId(null);
 												}}
 											>
+												<OpsCanvasBackdrop canvasWidth={canvasWidth} />
 												<CanvasZoomController
 													containerRef={canvasWrapRef}
 													workspaceMode={workspaceMode}
+													graphContextKey={graphContextKey}
+													isGraphSynced={isGraphSynced}
+													flowReady={flowReady}
+													layoutSeed={layoutSeed}
+													layoutBounds={layoutBounds}
 													nodeCount={flowElements.nodes.length}
 													openWindowCount={openNodeWindows.length}
 													canvasWidth={canvasWidth}
@@ -1296,25 +1402,64 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 													showMiniMap={showMiniMap}
 													onToggleMiniMap={() => setShowMiniMap((v) => !v)}
 												/>
-												<Background gap={22} size={1} color="var(--canvas-dot-grid, var(--border))" />
+												<Background
+													id="ops-grid-minor"
+													variant={BackgroundVariant.Dots}
+													gap={24}
+													size={1.15}
+													color="rgba(226, 232, 240, 0.16)"
+												/>
+												<Background
+													id="ops-grid-major"
+													variant={BackgroundVariant.Lines}
+													gap={120}
+													lineWidth={0.75}
+													color="rgba(226, 232, 240, 0.055)"
+												/>
 												{showMiniMap && (
 													<MiniMap
 														pannable
 														zoomable
 														maskColor="var(--overlay-2)"
 														nodeColor={(n) => {
-															const t = (n.data as { raw?: OpsNode } | undefined)?.raw?.node_type;
-															if (t === "finding") return "var(--danger)";
-															if (t === "report") return "var(--green)";
-															if (t === "asset") return "var(--cyan)";
-															if (t === "intent") return "var(--amber)";
-															if (t === "group") return "var(--accent)";
-															if (t === "analysis") return "var(--violet)";
-															return "var(--text-muted)";
+															const raw = (n.data as { raw?: OpsNode } | undefined)?.raw;
+															const t = raw?.node_type;
+															if (t === "finding") return "#ff2e4c";
+															if (t === "report") return "#34d399";
+															if (t === "asset") return "#38bdf8";
+															if (t === "intent") return "#fbbf24";
+															if (t === "group") return "#e0b56c";
+															if (t === "step") return "#818cf8";
+															if (t === "analysis") {
+																const sub = `${raw?.subtype ?? ""} ${raw?.label ?? ""}`.toLowerCase();
+																if (/solver|recover|keygen|unlock/.test(sub)) return "#2dd4bf";
+																if (/dynamic|debug|gdb|pwn|heap|rop/.test(sub)) return "#fb923c";
+																if (/constant|table|rodata|rdata/.test(sub)) return "#f59e0b";
+																if (/crypto|cipher|checksum|aes|rsa/.test(sub)) return "#e879f9";
+																if (/\bmain\b|entry|binary/.test(sub)) return "#22d3ee";
+																return "#a78bfa";
+															}
+															return "#94a3b8";
 														}}
 													/>
 												)}
 											</ReactFlow>
+											{isGraphSynced && opsGraphScope === "session" && flowElements.nodes.length <= 1 && (
+												<div
+													id="canvasSessionEmptyBanner"
+													className="canvas-session-empty-hint"
+													role="status"
+												>
+													<span>当前会话画布为空，发起对话或导入扫描输出后将实时构建节点。</span>
+													<button
+														type="button"
+														className="btn-xs"
+														onClick={() => setOpsGraphScope("workspace")}
+													>
+														查看全工作区画布
+													</button>
+												</div>
+											)}
 										</OpsCanvasFocusContext.Provider>
 									)}
 

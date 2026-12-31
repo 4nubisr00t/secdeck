@@ -6,11 +6,17 @@ import {
 	listSessionsByWorkspace,
 	listSubagentRunsBySession,
 	listWorkflowRunsByWorkspace,
+	setAppSetting,
 	updateSession,
 } from "../db.js";
 import { getEffectiveRoleProfile } from "../role-profiles.js";
 import { listWorkspaceTraces } from "../runtime/trace-recorder.js";
-import { abortSubagentRun } from "../subagent-runner.js";
+import {
+	exportSessionBundle,
+	exportSubagentBundle,
+	parseExportQueryOptions,
+} from "../session-exporter.js";
+import { abortSubagentRun, getSubagentRunTranscript, steerNodeSubagent } from "../subagent-runner.js";
 import type { WorkflowStepSpec } from "../types-runtime.js";
 import type { RouteContext } from "./context.js";
 
@@ -192,7 +198,7 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 			roleProfile?: string;
 			enableRecommendedToolpacks?: boolean;
 		};
-		const session = runtime.createSessionRecord(ws, body.title, body.roleProfile || "general");
+		const session = runtime.createSessionRecord(ws, body.title, body.roleProfile || "worker");
 		let toolpacks;
 		if (body.enableRecommendedToolpacks) {
 			const eff = getEffectiveRoleProfile(session.role_profile);
@@ -240,19 +246,38 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 		const id = c.req.param("id");
 		const row = getSessionById(id);
 		if (!row) return c.json({ error: "Session not found" }, 404);
-		const format = (c.req.query("format") || "markdown").toLowerCase();
-		if (format !== "markdown" && format !== "md") {
-			return c.json({ error: "Unsupported export format. Allowed: markdown" }, 400);
+		const opts = parseExportQueryOptions({
+			format: c.req.query("format"),
+			includeSubagents: c.req.query("includeSubagents"),
+			includeThinking: c.req.query("includeThinking"),
+			includeToolOutputs: c.req.query("includeToolOutputs"),
+			includeOpsGraph: c.req.query("includeOpsGraph"),
+			download: c.req.query("download"),
+		});
+		if (!opts.format) {
+			return c.json({ error: "Unsupported export format. Allowed: markdown, html, json, jsonl" }, 400);
 		}
 		try {
-			const content = runtime.exportSessionMarkdown(id);
-			const baseName =
-				String(row.title || "session")
-					.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
-					.replace(/\s+/g, " ")
-					.trim()
-					.slice(0, 80) || `session-${row.id}`;
-			return c.json({ filename: `${baseName}.md`, content });
+			const bundle = exportSessionBundle(id, {
+				format: opts.format,
+				includeSubagents: opts.includeSubagents,
+				includeThinking: opts.includeThinking,
+				includeToolOutputs: opts.includeToolOutputs,
+				includeOpsGraph: opts.includeOpsGraph,
+			});
+			if (opts.download) {
+				const encoded = encodeURIComponent(bundle.filename);
+				c.header("Content-Type", bundle.mimeType);
+				c.header("Content-Disposition", `attachment; filename*=UTF-8''${encoded}`);
+				return c.body(bundle.content);
+			}
+			return c.json({
+				filename: bundle.filename,
+				mimeType: bundle.mimeType,
+				format: bundle.format,
+				content: bundle.content,
+				stats: bundle.stats,
+			});
 		} catch (err) {
 			return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
 		}
@@ -287,6 +312,59 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 		const id = c.req.param("id");
 		if (!getSessionById(id)) return c.json({ error: "Session not found" }, 404);
 		return c.json({ tasks: listDeferredTasksBySession(id) });
+	});
+
+	app.get("/api/subagents/:runId/transcript", (c) => {
+		const runId = c.req.param("runId");
+		const transcript = getSubagentRunTranscript(runId);
+		if (!transcript.run) return c.json({ error: "Subagent run not found" }, 404);
+		return c.json(transcript);
+	});
+
+	app.get("/api/subagents/:runId/export", (c) => {
+		const runId = c.req.param("runId");
+		const opts = parseExportQueryOptions({
+			format: c.req.query("format"),
+			includeThinking: c.req.query("includeThinking"),
+			includeToolOutputs: c.req.query("includeToolOutputs"),
+			download: c.req.query("download"),
+		});
+		if (!opts.format) {
+			return c.json({ error: "Unsupported export format. Allowed: markdown, html, json, jsonl" }, 400);
+		}
+		try {
+			const bundle = exportSubagentBundle(runId, {
+				format: opts.format,
+				includeThinking: opts.includeThinking,
+				includeToolOutputs: opts.includeToolOutputs,
+			});
+			if (opts.download) {
+				const encoded = encodeURIComponent(bundle.filename);
+				c.header("Content-Type", bundle.mimeType);
+				c.header("Content-Disposition", `attachment; filename*=UTF-8''${encoded}`);
+				return c.body(bundle.content);
+			}
+			return c.json({
+				filename: bundle.filename,
+				mimeType: bundle.mimeType,
+				format: bundle.format,
+				content: bundle.content,
+				stats: bundle.stats,
+			});
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			return c.json({ error: msg }, msg.includes("not found") ? 404 : 400);
+		}
+	});
+
+	app.post("/api/subagents/:runId/steer", async (c) => {
+		const runId = c.req.param("runId");
+		const body = (await c.req.json().catch(() => ({}))) as { message?: string };
+		const message = typeof body.message === "string" ? body.message.trim() : "";
+		if (!message) return c.json({ error: "message is required" }, 400);
+		const res = await steerNodeSubagent(runId, message, { recordHint: true, author: "human" });
+		if (!res.runId) return c.json({ error: "Subagent run not found" }, 404);
+		return c.json({ ok: res.steered, ...res });
 	});
 
 	app.post("/api/subagents/:runId/abort", async (c) => {
@@ -327,6 +405,7 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 			providerLimits?: Record<string, number>;
 		};
 		const config = runtime.runScheduler.updateConfig(body);
+		setAppSetting("runtime_scheduler_config", config);
 		return c.json({ config, scheduler: runtime.runScheduler.getSnapshot() });
 	});
 

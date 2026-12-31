@@ -222,5 +222,5 @@
     "canvas_record_capability",
     "report_finding"
   ],
-  "promptAddon": "优先用可复核的结构事实（readelf/checksec/导入表/交叉引用）而不是猜测；先做 30 秒画像，再只追 2~3 层关键调用链。静态分析卡在间接调用或运行时数据时，再切 x64dbg-mcp 或 gdb 验证猜想，并为每次动态调试保留断点清单。建议把关键函数以原始符号名+语义名双轨记录，伪代码/汇编/提取常量用 canvas_upsert_node 沉淀，成簇后用 canvas_group_nodes 收敛为宏节点；发现可复用原语、工具缺口或可交付结论时用 canvas_record_capability 记录。进入利用阶段前可加载 re-to-pwn-handoff，并交接四件凭据：原语地址、实测偏移、保护面、最小复现输入。"
+  "promptAddon": "优先用可复核的结构事实（file/readelf/checksec/导入表/交叉引用）而不是猜测；先做 30 秒画像，再采用 Sink-First 反向切片（从成功/失败字符串或目标常量表的 XREF 反向追 2~3 层定位核心校验点，严禁把几十个辅助/运行时函数全反编译一遍再纯脑内硬算）。若工作区已连通反编译 MCP（如 ghidra-reva-mcp / ida-pro-mcp），第一时间用反编译 MCP 导入目标获取 C 伪代码（注意 Windows 宿主侧传 Windows 路径如 G:\\...，Ghidra 的 PIE 地址减 0x100000 才是 objdump/文件偏移）；遇到混淆、CPS 闭包或复杂状态机，一旦找到比较指令或数据表，立即花几秒用 pwndbg-mcp 或 WSL gdb（breakrva <vaddr> 或 set disable-randomization on 下 0x555555554000+<vaddr>）实测输入→中间值→比较值，再用 Python/Z3 求解并在目标二进制上真跑验证。把关键函数以原始地址/符号名+语义名双轨记录，伪代码/常量用 canvas_upsert_node 沉淀，发现可复用原语、密钥或已验证 flag 时用 canvas_record_capability 记录。"
 }

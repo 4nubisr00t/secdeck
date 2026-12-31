@@ -7,6 +7,12 @@ import {
 export interface CompactionGuardOptions {
 	/** Trigger proactive auto-compaction when context usage ratio reaches this threshold (0..1). Default: 0.80 */
 	autoCompactRatio?: number;
+	/**
+	 * Optional explicit token ceiling for proactive auto-compaction.
+	 * Defaults to undefined (pure proportional ~80% of model contextWindow, e.g. ~800K on 1M models)
+	 * so long-window models keep full KV Cache prefix hits and exact recall.
+	 */
+	autoCompactMaxTokens?: number;
 	/** Fall back to local lossy compaction when summarization input exceeds this ratio of contextWindow. Default: 0.85 */
 	hardTruncateRatio?: number;
 	/** Enable proactive auto-compaction on agent_end (typically enabled for main sessions). */
@@ -16,6 +22,191 @@ export interface CompactionGuardOptions {
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 const MIN_RESERVE_TOKENS = 16_384;
 const MAX_LOCAL_SUMMARY_CHARS = 18_000;
+
+export interface ObservationMaskingOptions {
+	/** Number of newest toolResult messages to keep completely verbatim. Default: 6. */
+	keepRecentToolResults?: number;
+	/**
+	 * Discrete epoch batch size for advancing the masking frontier.
+	 * Keeping cutoff quantized in steps of `batchSize` ensures 5 out of 6 turns keep the
+	 * masked historical prefix 100% byte-identical for LLM KV prefix caching. Default: 6.
+	 */
+	batchSize?: number;
+	/** Minimum char length of an individual toolResult before it is eligible to mask. Default: 1600. */
+	minBlockChars?: number;
+	/** Minimum cumulative chars across eligible old toolResults before masking triggers. Default: 18000. */
+	minTotalRawChars?: number;
+}
+
+export interface ObservationMaskingStats {
+	totalToolResults: number;
+	epochCutoff: number;
+	maskedCount: number;
+	charsSaved: number;
+}
+
+const HIGH_VALUE_INDICATOR_RE =
+	/(?:flag\{[^}\r\n]{2,120}\}|ctf\{[^}\r\n]{2,120}\}|HTTP\/[12](?:\.\d)?\s+[2345]\d\d|uid=0\(root\)|UNLOCKED|0x[0-9a-f]{6,16})/i;
+const SPILL_PATH_RE = /(?:[A-Za-z]:\\|\/)[^\s"'`<>|]*\.scratch[\\/]+tool_outputs[\\/][^\s"'`<>|]+/;
+
+function extractToolResultPlainText(msg: Record<string, unknown>): string {
+	const content = msg.content;
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	const parts: string[] = [];
+	for (const block of content) {
+		if (block && typeof block === "object" && (block as { type?: unknown }).type === "text") {
+			const t = (block as { text?: unknown }).text;
+			if (typeof t === "string") parts.push(t);
+		}
+	}
+	return parts.join("\n");
+}
+
+function buildMaskedToolResultStub(toolName: string, rawText: string): string {
+	const lines = rawText
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter(Boolean);
+	const firstLine = (lines[0] || "(empty)").slice(0, 140);
+	const spillMatch = rawText.match(SPILL_PATH_RE);
+	const keptIndicators: string[] = [];
+	for (const line of lines) {
+		if (keptIndicators.length >= 2) break;
+		if (line !== firstLine && HIGH_VALUE_INDICATOR_RE.test(line)) {
+			keptIndicators.push(line.slice(0, 160));
+		}
+	}
+
+	const stubLines: string[] = [
+		`[observation_masked tool="${toolName}" orig_chars=${rawText.length}] 首行: ${firstLine}`,
+	];
+	if (spillMatch) {
+		stubLines.push(`- 完整落盘路径: ${spillMatch[0]}`);
+	}
+	for (const ind of keptIndicators) {
+		stubLines.push(`- 关键保留行: ${ind}`);
+	}
+	stubLines.push(
+		"- 已归档历史大输出；已提交原语/发现以共享黑板 <turn_blackboard_context>/<board_delta> 为准，如需原文请按需 read 落盘文件或重跑精确命令。",
+	);
+	return stubLines.join("\n");
+}
+
+/**
+ * KV-Cache-Friendly, Board-Coupled Epoch Observation Masking (M3):
+ * Masks stale large `toolResult` payloads in discrete epoch batches (`floor(eligible / batchSize) * batchSize`)
+ * so historical prefixes stay byte-identical across most turns (preserving KV prefix cache) while
+ * reclaiming 40-52% context bloat on long sessions. Never mutates input messages or disk JSONL.
+ */
+export function applyEpochObservationMasking<T extends Record<string, unknown>>(
+	messages: ReadonlyArray<T>,
+	opts: ObservationMaskingOptions = {},
+): { messages: T[]; stats: ObservationMaskingStats } {
+	const keepRecent = Math.max(2, opts.keepRecentToolResults ?? 6);
+	const batchSize = Math.max(1, opts.batchSize ?? 6);
+	const minBlockChars = Math.max(256, opts.minBlockChars ?? 1600);
+	const minTotalRawChars = Math.max(0, opts.minTotalRawChars ?? 18_000);
+
+	const toolResultIndices: number[] = [];
+	for (let i = 0; i < messages.length; i += 1) {
+		const role = (messages[i] as { role?: unknown }).role;
+		if (role === "toolResult" || role === "tool_result") {
+			toolResultIndices.push(i);
+		}
+	}
+
+	const rawEligible = Math.max(0, toolResultIndices.length - keepRecent);
+	const epochCutoff = Math.floor(rawEligible / batchSize) * batchSize;
+	if (epochCutoff <= 0) {
+		return {
+			messages: messages.slice(),
+			stats: {
+				totalToolResults: toolResultIndices.length,
+				epochCutoff: 0,
+				maskedCount: 0,
+				charsSaved: 0,
+			},
+		};
+	}
+
+	const eligibleIndices = toolResultIndices.slice(0, epochCutoff);
+	let eligibleRawChars = 0;
+	const rawTextByIdx = new Map<number, string>();
+	for (const idx of eligibleIndices) {
+		const txt = extractToolResultPlainText(messages[idx]);
+		rawTextByIdx.set(idx, txt);
+		if (txt.length >= minBlockChars && !txt.startsWith("[observation_masked ")) {
+			eligibleRawChars += txt.length;
+		}
+	}
+
+	if (eligibleRawChars < minTotalRawChars) {
+		return {
+			messages: messages.slice(),
+			stats: {
+				totalToolResults: toolResultIndices.length,
+				epochCutoff,
+				maskedCount: 0,
+				charsSaved: 0,
+			},
+		};
+	}
+
+	const next = messages.slice();
+	let maskedCount = 0;
+	let charsSaved = 0;
+
+	for (const idx of eligibleIndices) {
+		const rawText = rawTextByIdx.get(idx) ?? "";
+		if (rawText.length < minBlockChars || rawText.startsWith("[observation_masked ")) continue;
+		const msg = next[idx];
+		const toolName = typeof msg.toolName === "string" && msg.toolName ? msg.toolName : "tool";
+		const stub = buildMaskedToolResultStub(toolName, rawText);
+		if (stub.length >= rawText.length) continue;
+
+		charsSaved += rawText.length - stub.length;
+		maskedCount += 1;
+
+		if (typeof msg.content === "string") {
+			next[idx] = { ...msg, content: stub };
+		} else if (Array.isArray(msg.content)) {
+			// Preserve any non-text blocks (e.g. screenshots/images) while replacing text payload with stub
+			const nonTextBlocks = (msg.content as unknown[]).filter(
+				(b) => !(b && typeof b === "object" && (b as { type?: unknown }).type === "text"),
+			);
+			next[idx] = {
+				...msg,
+				content: [{ type: "text", text: stub }, ...nonTextBlocks],
+			};
+		}
+	}
+
+	return {
+		messages: next,
+		stats: {
+			totalToolResults: toolResultIndices.length,
+			epochCutoff,
+			maskedCount,
+			charsSaved,
+		},
+	};
+}
+
+export function computeProactiveCompactThreshold(
+	contextWindow: number,
+	autoCompactRatio = 0.8,
+	autoCompactMaxTokens?: number,
+): number {
+	const win = Number.isFinite(contextWindow) && contextWindow > 0 ? contextWindow : DEFAULT_CONTEXT_WINDOW;
+	const byRatio = Math.floor(win * autoCompactRatio);
+	const byReserve = Math.max(MIN_RESERVE_TOKENS, win - Math.max(MIN_RESERVE_TOKENS, Math.floor(win * 0.1)));
+	const cap =
+		typeof autoCompactMaxTokens === "number" && Number.isFinite(autoCompactMaxTokens) && autoCompactMaxTokens > 0
+			? autoCompactMaxTokens
+			: byRatio;
+	return Math.max(32_000, Math.min(byRatio, byReserve, cap));
+}
 
 function safeSliceUtf8(buf: Buffer, start: number, end: number): string {
 	let s = Math.max(0, start);
@@ -170,6 +361,7 @@ function buildLossyLocalCompaction(
 
 export function createCompactionGuardExtensionFactory(options: CompactionGuardOptions = {}): ExtensionFactory {
 	const autoCompactRatio = options.autoCompactRatio ?? 0.8;
+	const autoCompactMaxTokens = options.autoCompactMaxTokens;
 	const hardTruncateRatio = options.hardTruncateRatio ?? 0.85;
 	const enableProactiveCompact = options.enableProactiveCompact ?? true;
 
@@ -197,7 +389,7 @@ export function createCompactionGuardExtensionFactory(options: CompactionGuardOp
 				const fallback = buildLossyLocalCompaction(
 					event.branchEntries || [],
 					prep,
-					`summarization input (${worstCaseTokens} tokens) exceeded ${Math.round(hardTruncateRatio * 100)}% of context window (${contextWindow})`,
+					`summarization input (${worstCaseTokens} tokens) exceeded safe compaction limit (${maxSafeSummaryInput})`,
 				);
 				if (fallback) {
 					return { compaction: fallback };
@@ -212,11 +404,13 @@ export function createCompactionGuardExtensionFactory(options: CompactionGuardOp
 				const usage = ctx.getContextUsage?.();
 				if (!usage || typeof usage.tokens !== "number" || !usage.contextWindow) return;
 
-				const reserve = Math.max(MIN_RESERVE_TOKENS, Math.floor(usage.contextWindow * 0.1));
-				const ratio = usage.tokens / usage.contextWindow;
-				const remaining = usage.contextWindow - usage.tokens;
+				const triggerTokens = computeProactiveCompactThreshold(
+					usage.contextWindow,
+					autoCompactRatio,
+					autoCompactMaxTokens,
+				);
 
-				if (ratio >= autoCompactRatio || remaining <= reserve) {
+				if (usage.tokens >= triggerTokens) {
 					proactiveCompactInFlight = true;
 					try {
 						ctx.compact({

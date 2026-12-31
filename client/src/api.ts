@@ -7,6 +7,7 @@ import type {
 	Checkpoint,
 	CoverageFrontierCell,
 	DeferredTask,
+	DistilledExperienceDraft,
 	ExecBackendConfig,
 	ExecBackendType,
 	ExecutionEnvProbe,
@@ -15,6 +16,8 @@ import type {
 	KbPreset,
 	KbSearchHit,
 	KbSource,
+	LogExportOptions,
+	LogExportResponse,
 	McpDiagnosticReport,
 	McpPresetBinding,
 	McpPreset,
@@ -42,6 +45,7 @@ import type {
 	SkillInfo,
 	SkillSource,
 	SubagentRun,
+	SubagentRunTranscript,
 	SubagentSpawnMode,
 	ToolpackView,
 	UserPreferences,
@@ -242,8 +246,21 @@ export const api = {
 			currentPath: string;
 			parentPath: string | null;
 			homePath: string;
+			drives?: string[];
+			quickPaths?: Array<{ label: string; path: string }>;
+			warning?: string | null;
 			entries: Array<{ name: string; path: string; hasSecdeck: boolean; hasGit: boolean }>;
 		}>(`/api/fs/browse${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ""}`),
+	createDirectory: (parentPath: string, name: string) =>
+		req<{ ok: boolean; path: string; name: string }>("/api/fs/mkdir", {
+			method: "POST",
+			body: JSON.stringify({ parentPath, name }),
+		}),
+	pickNativeFolder: (initialPath?: string) =>
+		req<{ supported: boolean; cancelled: boolean; path: string | null; error?: string }>("/api/fs/pick-native", {
+			method: "POST",
+			body: JSON.stringify({ initialPath }),
+		}),
 	createWorkspace: (payload: {
 		name: string;
 		description?: string;
@@ -362,8 +379,10 @@ export const api = {
 			transport: "stdio" | "http";
 			command?: string;
 			args?: string[];
+			env?: Record<string, string>;
 			url?: string;
 			headers?: Record<string, string>;
+			is_global?: boolean;
 		},
 	) =>
 		req<{ server: McpServerState }>(`/api/workspaces/${encodeURIComponent(wsId)}/mcp`, {
@@ -375,6 +394,11 @@ export const api = {
 			method: "PATCH",
 			body: JSON.stringify({ enabled }),
 		}),
+	setMcpGlobal: (id: string, isGlobal: boolean) =>
+		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			body: JSON.stringify({ is_global: isGlobal }),
+		}),
 	setMcpDisabledTools: (id: string, disabledTools: string[]) =>
 		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}`, {
 			method: "PATCH",
@@ -382,6 +406,31 @@ export const api = {
 		}),
 	reconnectMcpServer: (id: string) =>
 		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}/reconnect`, { method: "POST" }),
+	startMcpOAuth: (id: string, origin?: string) =>
+		req<{
+			authorizeUrl: string;
+			state: string;
+			authorizationServer: string;
+			scope: string;
+			redirectUri: string;
+		}>(`/api/mcp/${encodeURIComponent(id)}/oauth/start`, {
+			method: "POST",
+			body: JSON.stringify({ origin }),
+		}),
+	disconnectMcpOAuth: (id: string) =>
+		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}/oauth/disconnect`, {
+			method: "POST",
+		}),
+	updateMcpHeaders: (id: string, headers: Record<string, string>) =>
+		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			body: JSON.stringify({ headers }),
+		}),
+	updateMcpEnv: (id: string, env: Record<string, string>) =>
+		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}`, {
+			method: "PATCH",
+			body: JSON.stringify({ env }),
+		}),
 	probeMcpServer: (id: string) =>
 		req<{ server: McpServerState }>(`/api/mcp/${encodeURIComponent(id)}/probe`, {
 			method: "POST",
@@ -512,10 +561,32 @@ export const api = {
 		req<{ results: SessionSearchHit[] }>(
 			`/api/workspaces/${encodeURIComponent(workspaceId)}/sessions/search?q=${encodeURIComponent(query)}`,
 		),
+	exportSession: (sessionId: string, opts?: Partial<LogExportOptions>) => {
+		const params = new URLSearchParams();
+		params.set("format", opts?.format || "markdown");
+		if (opts?.includeSubagents !== undefined) params.set("includeSubagents", opts.includeSubagents ? "1" : "0");
+		if (opts?.includeThinking !== undefined) params.set("includeThinking", opts.includeThinking ? "1" : "0");
+		if (opts?.includeToolOutputs !== undefined) {
+			params.set("includeToolOutputs", opts.includeToolOutputs ? "1" : "0");
+		}
+		if (opts?.includeOpsGraph !== undefined) params.set("includeOpsGraph", opts.includeOpsGraph ? "1" : "0");
+		return req<LogExportResponse>(
+			`/api/sessions/${encodeURIComponent(sessionId)}/export?${params.toString()}`,
+		);
+	},
 	exportSessionMarkdown: (sessionId: string) =>
-		req<{ filename: string; content: string }>(
-			`/api/sessions/${encodeURIComponent(sessionId)}/export?format=markdown`,
-		),
+		req<LogExportResponse>(`/api/sessions/${encodeURIComponent(sessionId)}/export?format=markdown`),
+	exportSubagent: (runId: string, opts?: Partial<LogExportOptions>) => {
+		const params = new URLSearchParams();
+		params.set("format", opts?.format || "markdown");
+		if (opts?.includeThinking !== undefined) params.set("includeThinking", opts.includeThinking ? "1" : "0");
+		if (opts?.includeToolOutputs !== undefined) {
+			params.set("includeToolOutputs", opts.includeToolOutputs ? "1" : "0");
+		}
+		return req<LogExportResponse>(
+			`/api/subagents/${encodeURIComponent(runId)}/export?${params.toString()}`,
+		);
+	},
 	getPreferences: () => req<{ preferences: UserPreferences }>("/api/preferences"),
 	savePreferences: (patch: Partial<UserPreferences>) =>
 		req<{ preferences: UserPreferences }>("/api/preferences", {
@@ -527,6 +598,16 @@ export const api = {
 
 	listSubagents: (sessionId: string) =>
 		req<{ runs: SubagentRun[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/subagents`),
+	getSubagentTranscript: (runId: string) =>
+		req<SubagentRunTranscript>(`/api/subagents/${encodeURIComponent(runId)}/transcript`),
+	steerSubagent: (runId: string, message: string) =>
+		req<{ ok: boolean; steered: boolean; live: boolean; runId: string | null; nodeId: string | null }>(
+			`/api/subagents/${encodeURIComponent(runId)}/steer`,
+			{
+				method: "POST",
+				body: JSON.stringify({ message }),
+			},
+		),
 	listDeferredTasks: (sessionId: string) =>
 		req<{ tasks: DeferredTask[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/deferred`),
 	abortSubagent: (runId: string) =>
@@ -538,8 +619,18 @@ export const api = {
 			body: JSON.stringify({ approved, rememberForSession }),
 		}),
 
-	getOpsGraph: (wsId: string) =>
-		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph`),
+	getOpsGraph: (
+		wsId: string,
+		opts?: { sessionId?: string | null; scope?: "session" | "workspace" },
+	) => {
+		const params = new URLSearchParams();
+		if (opts?.sessionId) params.set("sessionId", opts.sessionId);
+		if (opts?.scope) params.set("scope", opts.scope);
+		const qs = params.toString();
+		return req<{ graph: OpsGraphSnapshot }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph${qs ? `?${qs}` : ""}`,
+		);
+	},
 	setOpsPhase: (wsId: string, phase: PentestPhase) =>
 		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/phase`, {
 			method: "PUT",
@@ -711,15 +802,93 @@ export const api = {
 		nodeId: string,
 		payload: { text: string; steerIfRunning?: boolean },
 	) =>
-		req<Record<string, unknown>>(
+		req<{
+			ok?: boolean;
+			steered?: boolean;
+			live?: boolean;
+			steeredTarget?: "leader" | "subagent" | "main_session" | "none";
+			steeredSessionIds?: string[];
+			chainRoute?: {
+				routeType: string;
+				ownerLeaderId: string | null;
+				activeWorkerRunId: string | null;
+				boardRev: number;
+			} | null;
+			[key: string]: unknown;
+		}>(
 			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/hints`,
 			{
 				method: "POST",
 				body: JSON.stringify(payload),
 			},
 		),
+	requestOpsNodeDeepDive: (
+		workspaceId: string,
+		nodeId: string,
+		payload: { reason?: string; domain?: string } = {},
+	) =>
+		req<{
+			ok?: boolean;
+			steered?: boolean;
+			live?: boolean;
+			steeredTarget?: "leader" | "main_session" | "none";
+			chainRoute?: {
+				routeType: string;
+				ownerLeaderId: string | null;
+				activeWorkerRunId: string | null;
+				boardRev: number;
+			} | null;
+			[key: string]: unknown;
+		}>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/request-deep-dive`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		),
+	distillOpsNode: (
+		workspaceId: string,
+		nodeId: string,
+		payload: { targetKind?: "skill" | "kb"; domain?: string } = {},
+	) =>
+		req<{ ok: boolean; draft: DistilledExperienceDraft }>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/distill`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		),
+	saveDistilledExperience: (
+		workspaceId: string,
+		payload: { slug: string; targetKind: "skill" | "kb"; domain?: string; markdown: string },
+	) =>
+		req<{ ok: boolean; savedPath: string; targetKind: "skill" | "kb"; slug: string }>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/distill/save`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		),
+	setOpsNodeHintActive: (
+		workspaceId: string,
+		nodeId: string,
+		hintId: string,
+		active: boolean,
+	) =>
+		req<{ ok?: boolean; [key: string]: unknown }>(
+			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/hints/${encodeURIComponent(hintId)}`,
+			{
+				method: "PATCH",
+				body: JSON.stringify({ active }),
+			},
+		),
 	setOpsNodeVerdict: (workspaceId: string, nodeId: string, verdict: HumanVerdict) =>
-		req<Record<string, unknown>>(
+		req<{
+			ok?: boolean;
+			steered?: boolean;
+			steeredTarget?: "subagent" | "main_session" | "none";
+			[key: string]: unknown;
+		}>(
 			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/verdict`,
 			{
 				method: "PATCH",
@@ -970,7 +1139,10 @@ export const api = {
 				costUsd: number;
 			}>;
 		}>(`/api/workspaces/${encodeURIComponent(wsId)}/traces?limit=${limit}`),
-	ingestCliOutput: (wsId: string, payload: { toolHint?: string; command?: string; stdout: string }) =>
+	ingestCliOutput: (
+		wsId: string,
+		payload: { toolHint?: string; command?: string; stdout: string; sessionId?: string | null },
+	) =>
 		req<{
 			ok: boolean;
 			summary: { parser: string; nodesUpserted: number; frontierUpserted: number; nodeIds: string[] };

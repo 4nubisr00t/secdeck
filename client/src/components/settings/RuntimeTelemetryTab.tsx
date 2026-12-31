@@ -24,6 +24,7 @@ function formatDuration(ms: number): string {
 
 export function RuntimeTelemetryTab() {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
+	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const models = useWorkbenchStore((s) => s.models);
 	const modelRouting = useWorkbenchStore((s) => s.modelRouting);
 	const setModelRouting = useWorkbenchStore((s) => s.setModelRouting);
@@ -34,16 +35,20 @@ export function RuntimeTelemetryTab() {
 	const [traces, setTraces] = useState<TraceItem[]>([]);
 	const [loading, setLoading] = useState(false);
 
-	// Editable scheduler caps
-	const [globalLimit, setGlobalLimit] = useState(8);
-	const [providerLimit, setProviderLimit] = useState(3);
-	const [wsLimit, setWsLimit] = useState(6);
+	// Editable scheduler caps (global + default per-provider + per-provider overrides)
+	const [globalLimit, setGlobalLimit] = useState(12);
+	const [providerLimit, setProviderLimit] = useState(5);
+	const [wsLimit, setWsLimit] = useState(8);
+	const [providerOverrides, setProviderOverrides] = useState<Record<string, number>>({});
 	const [savingSched, setSavingSched] = useState(false);
 
-	// 3-tier heterogeneous model routing
+	// 3-tier heterogeneous model routing + multi-provider overflow fallback pools
 	const [reasoningModel, setReasoningModel] = useState(modelRouting.reasoningModel || "");
 	const [fastModel, setFastModel] = useState(modelRouting.fastModel || "");
 	const [criticModel, setCriticModel] = useState(modelRouting.criticModel || "");
+	const [reasoningFallbacks, setReasoningFallbacks] = useState<string[]>(modelRouting.reasoningFallbacks || []);
+	const [fastFallbacks, setFastFallbacks] = useState<string[]>(modelRouting.fastFallbacks || []);
+	const [criticFallbacks, setCriticFallbacks] = useState<string[]>(modelRouting.criticFallbacks || []);
 	const [savingRouting, setSavingRouting] = useState(false);
 
 	// Workspace budget circuit breaker
@@ -60,7 +65,17 @@ export function RuntimeTelemetryTab() {
 		setReasoningModel(modelRouting.reasoningModel || "");
 		setFastModel(modelRouting.fastModel || "");
 		setCriticModel(modelRouting.criticModel || "");
-	}, [modelRouting.reasoningModel, modelRouting.fastModel, modelRouting.criticModel]);
+		setReasoningFallbacks(Array.isArray(modelRouting.reasoningFallbacks) ? modelRouting.reasoningFallbacks : []);
+		setFastFallbacks(Array.isArray(modelRouting.fastFallbacks) ? modelRouting.fastFallbacks : []);
+		setCriticFallbacks(Array.isArray(modelRouting.criticFallbacks) ? modelRouting.criticFallbacks : []);
+	}, [
+		modelRouting.reasoningModel,
+		modelRouting.fastModel,
+		modelRouting.criticModel,
+		modelRouting.reasoningFallbacks,
+		modelRouting.fastFallbacks,
+		modelRouting.criticFallbacks,
+	]);
 
 	const refresh = useCallback(async () => {
 		setLoading(true);
@@ -74,6 +89,11 @@ export function RuntimeTelemetryTab() {
 			setGlobalLimit(schedRes.scheduler.globalLimit);
 			setProviderLimit(schedRes.scheduler.defaultPerProviderLimit);
 			setWsLimit(schedRes.scheduler.maxPerWorkspaceLimit);
+			const nextOverrides: Record<string, number> = {};
+			for (const p of schedRes.scheduler.providers) {
+				nextOverrides[p.provider] = p.limit;
+			}
+			setProviderOverrides(nextOverrides);
 			if (activeWsId) {
 				const wsBudget = schedRes.scheduler.workspaces[activeWsId]?.budget;
 				setMaxTokensStr(wsBudget?.maxTokens ? String(wsBudget.maxTokens) : "");
@@ -107,9 +127,10 @@ export function RuntimeTelemetryTab() {
 				maxGlobalConcurrent: globalLimit,
 				defaultPerProviderConcurrent: providerLimit,
 				maxPerWorkspaceConcurrent: wsLimit,
+				providerLimits: providerOverrides,
 			});
 			await refresh();
-			showToast("并发调度上限已实时生效");
+			showToast("并发调度上限与单供应商限额已持久化生效");
 		} catch (err) {
 			showToast(`保存调度配置失败：${err instanceof Error ? err.message : String(err)}`);
 		} finally {
@@ -120,14 +141,44 @@ export function RuntimeTelemetryTab() {
 	async function handleSaveRouting() {
 		setSavingRouting(true);
 		try {
-			const res = await api.saveModelRouting({ reasoningModel, fastModel, criticModel });
+			const res = await api.saveModelRouting({
+				reasoningModel,
+				fastModel,
+				criticModel,
+				reasoningFallbacks,
+				fastFallbacks,
+				criticFallbacks,
+			});
 			setModelRouting(res.modelRouting);
-			showToast("三档异构模型路由已保存");
+			showToast("三档异构模型路由与备选溢出池已保存");
 		} catch (err) {
 			showToast(`保存模型路由失败：${err instanceof Error ? err.message : String(err)}`);
 		} finally {
 			setSavingRouting(false);
 		}
+	}
+
+	const configuredProviders = Array.from(
+		new Set([
+			...models.filter((m) => m.hasAuth).map((m) => m.provider.toLowerCase()),
+			...(data?.scheduler.providers.map((p) => p.provider.toLowerCase()) ?? []),
+			...Object.keys(providerOverrides),
+		]),
+	).sort();
+
+	function addFallback(
+		current: string[],
+		setter: (next: string[]) => void,
+		primary: string,
+		value: string,
+	) {
+		const trimmed = value.trim();
+		if (!trimmed || trimmed === primary || current.includes(trimmed) || current.length >= 4) return;
+		setter([...current, trimmed]);
+	}
+
+	function removeFallback(current: string[], setter: (next: string[]) => void, value: string) {
+		setter(current.filter((item) => item !== value));
 	}
 
 	async function handleSaveBudget() {
@@ -156,6 +207,7 @@ export function RuntimeTelemetryTab() {
 			const res = await api.ingestCliOutput(activeWsId, {
 				toolHint: cliToolHint === "auto" ? undefined : cliToolHint,
 				stdout: cliRawOutput,
+				sessionId: activeSessionId,
 			});
 			if (res.graph) setOpsGraph(res.graph);
 			if (res.summary.nodesUpserted === 0) {
@@ -257,7 +309,7 @@ export function RuntimeTelemetryTab() {
 							max={32}
 							className="input-control tabular-nums"
 							value={globalLimit}
-							onChange={(e) => setGlobalLimit(Number(e.target.value) || 8)}
+							onChange={(e) => setGlobalLimit(Number(e.target.value) || 12)}
 						/>
 					</label>
 					<label className="form-field">
@@ -268,7 +320,7 @@ export function RuntimeTelemetryTab() {
 							max={16}
 							className="input-control tabular-nums"
 							value={providerLimit}
-							onChange={(e) => setProviderLimit(Number(e.target.value) || 3)}
+							onChange={(e) => setProviderLimit(Number(e.target.value) || 5)}
 						/>
 					</label>
 					<label className="form-field">
@@ -279,10 +331,53 @@ export function RuntimeTelemetryTab() {
 							max={32}
 							className="input-control tabular-nums"
 							value={wsLimit}
-							onChange={(e) => setWsLimit(Number(e.target.value) || 6)}
+							onChange={(e) => setWsLimit(Number(e.target.value) || 8)}
 						/>
 					</label>
 				</div>
+
+				{configuredProviders.length > 0 && (
+					<div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+						<span className="mono-sm" style={{ color: "var(--text-muted)" }}>
+							按供应商独立并发上限（主渠道满载或 429 冷却时自动触发下方备选池溢出）
+						</span>
+						<div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: "8px" }}>
+							{configuredProviders.map((prov) => (
+								<label
+									key={prov}
+									style={{
+										display: "flex",
+										alignItems: "center",
+										justifyContent: "space-between",
+										gap: "8px",
+										padding: "5px 8px",
+										borderRadius: "6px",
+										border: "1px solid var(--border)",
+										background: "var(--bg-inset)",
+										fontSize: "11.5px",
+									}}
+								>
+									<span className="mono-sm" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+										{prov}
+									</span>
+									<input
+										type="number"
+										min={1}
+										max={16}
+										aria-label={`${prov} 并发上限`}
+										className="input-control tabular-nums"
+										style={{ width: 58, height: 24, padding: "0 6px", fontSize: 11.5 }}
+										value={providerOverrides[prov] ?? providerLimit}
+										onChange={(e) => {
+											const val = Math.max(1, Math.min(16, Number(e.target.value) || providerLimit));
+											setProviderOverrides((prev) => ({ ...prev, [prov]: val }));
+										}}
+									/>
+								</label>
+							))}
+						</div>
+					</div>
+				)}
 				<div style={{ display: "flex", justifyContent: "flex-end" }}>
 					<button type="button" className="btn-primary btn-xs" onClick={() => void handleSaveScheduler()} disabled={savingSched}>
 						<Save size={12} strokeWidth={1.65} aria-hidden="true" />
@@ -319,6 +414,42 @@ export function RuntimeTelemetryTab() {
 								<option key={`r-${opt.value}`} value={opt.value}>{opt.label}</option>
 							))}
 						</select>
+						<div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
+							<span className="mono-sm" style={{ color: "var(--text-muted)", fontSize: 10.5 }}>
+								备选溢出池（429/满载自动切备，最多 4 个）
+							</span>
+							{reasoningFallbacks.length > 0 && (
+								<div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+									{reasoningFallbacks.map((fb, idx) => (
+										<span key={`rfb-${fb}`} className="badge" style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10.5 }}>
+											<span>#{idx + 1} {fb.replace("::", "/")}</span>
+											<button
+												type="button"
+												aria-label={`移除备选 ${fb}`}
+												style={{ border: "none", background: "transparent", color: "inherit", cursor: "pointer", padding: 0, lineHeight: 1 }}
+												onClick={() => removeFallback(reasoningFallbacks, setReasoningFallbacks, fb)}
+											>
+												×
+											</button>
+										</span>
+									))}
+								</div>
+							)}
+							<select
+								className="select-control"
+								aria-label="添加深挖备选溢出通道"
+								style={{ height: 26, fontSize: 11 }}
+								value=""
+								onChange={(e) => addFallback(reasoningFallbacks, setReasoningFallbacks, reasoningModel, e.target.value)}
+							>
+								<option value="">+ 添加备选溢出模型…</option>
+								{modelOptions
+									.filter((opt) => opt.value !== reasoningModel && !reasoningFallbacks.includes(opt.value))
+									.map((opt) => (
+										<option key={`rfb-opt-${opt.value}`} value={opt.value}>{opt.label}</option>
+									))}
+							</select>
+						</div>
 					</div>
 
 					<div className="rt-tier-card">
@@ -333,6 +464,42 @@ export function RuntimeTelemetryTab() {
 								<option key={`f-${opt.value}`} value={opt.value}>{opt.label}</option>
 							))}
 						</select>
+						<div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
+							<span className="mono-sm" style={{ color: "var(--text-muted)", fontSize: 10.5 }}>
+								备选溢出池（429/满载自动切备）
+							</span>
+							{fastFallbacks.length > 0 && (
+								<div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+									{fastFallbacks.map((fb, idx) => (
+										<span key={`ffb-${fb}`} className="badge" style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10.5 }}>
+											<span>#{idx + 1} {fb.replace("::", "/")}</span>
+											<button
+												type="button"
+												aria-label={`移除备选 ${fb}`}
+												style={{ border: "none", background: "transparent", color: "inherit", cursor: "pointer", padding: 0, lineHeight: 1 }}
+												onClick={() => removeFallback(fastFallbacks, setFastFallbacks, fb)}
+											>
+												×
+											</button>
+										</span>
+									))}
+								</div>
+							)}
+							<select
+								className="select-control"
+								aria-label="添加探索备选溢出通道"
+								style={{ height: 26, fontSize: 11 }}
+								value=""
+								onChange={(e) => addFallback(fastFallbacks, setFastFallbacks, fastModel, e.target.value)}
+							>
+								<option value="">+ 添加备选溢出模型…</option>
+								{modelOptions
+									.filter((opt) => opt.value !== fastModel && !fastFallbacks.includes(opt.value))
+									.map((opt) => (
+										<option key={`ffb-opt-${opt.value}`} value={opt.value}>{opt.label}</option>
+									))}
+							</select>
+						</div>
 					</div>
 
 					<div className="rt-tier-card is-critic">
@@ -347,6 +514,42 @@ export function RuntimeTelemetryTab() {
 								<option key={`c-${opt.value}`} value={opt.value}>{opt.label}</option>
 							))}
 						</select>
+						<div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
+							<span className="mono-sm" style={{ color: "var(--text-muted)", fontSize: 10.5 }}>
+								备选溢出池（429/满载自动切备）
+							</span>
+							{criticFallbacks.length > 0 && (
+								<div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+									{criticFallbacks.map((fb, idx) => (
+										<span key={`cfb-${fb}`} className="badge" style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10.5 }}>
+											<span>#{idx + 1} {fb.replace("::", "/")}</span>
+											<button
+												type="button"
+												aria-label={`移除备选 ${fb}`}
+												style={{ border: "none", background: "transparent", color: "inherit", cursor: "pointer", padding: 0, lineHeight: 1 }}
+												onClick={() => removeFallback(criticFallbacks, setCriticFallbacks, fb)}
+											>
+												×
+											</button>
+										</span>
+									))}
+								</div>
+							)}
+							<select
+								className="select-control"
+								aria-label="添加复核备选溢出通道"
+								style={{ height: 26, fontSize: 11 }}
+								value=""
+								onChange={(e) => addFallback(criticFallbacks, setCriticFallbacks, criticModel, e.target.value)}
+							>
+								<option value="">+ 添加备选溢出模型…</option>
+								{modelOptions
+									.filter((opt) => opt.value !== criticModel && !criticFallbacks.includes(opt.value))
+									.map((opt) => (
+										<option key={`cfb-opt-${opt.value}`} value={opt.value}>{opt.label}</option>
+									))}
+							</select>
+						</div>
 					</div>
 				</div>
 			</section>

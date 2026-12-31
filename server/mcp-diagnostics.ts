@@ -57,7 +57,7 @@ const PROTOCOL_FIX_HINTS: Record<McpErrorCategory, string> = {
 	spawn_failed: "确认命令已安装并在 PATH 中（Windows: where <命令>；POSIX: which <命令>），必要时用绝对路径或先手动执行一次。",
 	protocol_error: "该进程 stdout 被日志污染或并非 MCP 服务；检查启动参数后手动运行一次，观察 stderr 输出。",
 	timeout: "握手超时（默认 10s）；服务可能尚未就绪，请查看诊断详情中的 stderr 片段，或稍后重试。",
-	auth_failed: "HTTP 401/403：检查 headers_json 中的 Authorization/API Key，或该端点的访问控制配置。",
+	auth_failed: "HTTP 401/403：若该服务支持 MCP OAuth 2.1，请直接点击「OAuth 授权」完成浏览器登录；或检查 headers_json 中的 Authorization/API Key。",
 	network_error: "检查 host:port 是否监听（Windows: netstat -ano | findstr :<PORT>）以及防火墙设置后重试。",
 	process_exited: "服务启动即退出；按诊断详情里的 stderr 前 20 行定位（依赖缺失、参数错误或端口占用）。",
 	invalid_config: "配置缺少 command/url；请在 MCP 设置中补全后重试。",
@@ -696,9 +696,10 @@ export async function diagnoseMcpManager(
 	let probeFailure: string | null = null;
 	if (!snapshot) {
 		try {
+			const defaultTimeout = server.transport === "stdio" ? 30_000 : 15_000;
 			const result = await manager.probeServer(server, {
 				cwd: opts.cwd,
-				timeoutMs: opts.timeoutMs ?? 10_000,
+				timeoutMs: opts.timeoutMs ?? defaultTimeout,
 			});
 			snapshot = result.snapshot;
 		} catch (err) {

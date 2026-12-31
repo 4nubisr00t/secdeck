@@ -30,6 +30,7 @@ export function ToolCallTimeline({
 	onPreviewFile,
 	onOpenBrowser,
 }: ToolCallTimelineProps) {
+	void isTurnStreaming;
 	const [manualOpen, setManualOpen] = useState<boolean | null>(null);
 	const [expandAllCards, setExpandAllCards] = useState(false);
 
@@ -41,7 +42,9 @@ export function ToolCallTimeline({
 	const runningCount = runningTools.length;
 	const hasError = errCount > 0;
 
-	const autoOpen = runningCount > 0 || hasError || Boolean(isTurnStreaming);
+	// Keep completed tool blocks calmly collapsed to a 1-line summary bar; auto-open only while
+	// tools are actively running or if an error occurred so long multi-step sessions stay uncluttered.
+	const autoOpen = runningCount > 0 || hasError;
 	const open = manualOpen ?? autoOpen;
 
 	const totalDuration = tools.reduce(
@@ -52,12 +55,15 @@ export function ToolCallTimeline({
 	const firstRunning = runningTools[0];
 	const runningLabel =
 		runningCount > 1 && firstRunning ? `${firstRunning.name} 等 ${runningCount} 项` : firstRunning?.name || "工具";
+	const uniqueToolNames = Array.from(
+		new Set(tools.map((t) => t.name.replace(/^mcp__[^_]+__/, ""))),
+	).slice(0, 3);
+	const compactToolList =
+		!open && uniqueToolNames.length > 0 ? ` · ${uniqueToolNames.join(", ")}${tools.length > 3 ? "…" : ""}` : "";
 	const headerTitle =
 		runningCount > 0
 			? `正在执行 ${runningLabel}…`
-			: hasError
-				? `已执行 ${tools.length} 步工具`
-				: `已执行 ${tools.length} 步工具`;
+			: `已执行 ${tools.length} 步工具${compactToolList}`;
 
 	const statusTone = runningCount > 0 ? "running" : hasError ? "danger" : "ok";
 	const statusText = runningCount > 0 ? "运行中" : hasError ? `${errCount} 失败` : "完成";

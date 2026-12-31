@@ -1,6 +1,7 @@
 import {
 	Braces,
 	Columns2,
+	FileText,
 	GripVertical,
 	MessageSquare,
 	Network,
@@ -8,7 +9,6 @@ import {
 	PanelRightOpen,
 	Radio,
 	RefreshCw,
-	ShieldCheck,
 	X,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -33,12 +33,12 @@ import type {
 	RoleProfileDef,
 } from "../../types";
 import { SubWinDualTrackTab } from "./subwin/SubWinDualTrackTab";
+import { SubWinOverviewTab } from "./subwin/SubWinOverviewTab";
 import { SubWinProjectionTab } from "./subwin/SubWinProjectionTab";
-import { SubWinReviewTab } from "./subwin/SubWinReviewTab";
 import { SubWinSessionTab } from "./subwin/SubWinSessionTab";
 
 type DockLayout = "stacked" | "side-by-side";
-type SubWindowTab = "session" | "review" | "dual" | "projection";
+type SubWindowTab = "overview" | "dual" | "session";
 
 const MIN_PANEL_WIDTH = 360;
 const MAX_PANEL_WIDTH = 680;
@@ -55,18 +55,19 @@ const NODE_TYPE_LABELS: Record<string, string> = {
 };
 const NODE_STATUS_LABELS: Record<string, string> = {
 	unscanned: "未探测", scanning: "探测中", covered: "已覆盖", out_of_scope: "越界排除",
-	disabled: "已关闭", pending: "待测试", in_progress: "推进中", completed: "已完成",
-	dropped: "已放弃", signal: "发现线索", dead_end: "死胡同", confirmed: "已确认",
-	hypothesis: "待验证", verified_poc: "PoC 已验证", false_positive: "误报", running: "运行中", open: "待处理",
+	disabled: "已关闭", pending: "待测试", pending_hint: "待人工提示", in_progress: "推进中",
+	analyzing: "分析中", completed: "已完成", dropped: "已放弃", signal: "发现线索",
+	dead_end: "死胡同", confirmed: "已确认", verified: "已验证", hypothesis: "待验证",
+	verified_poc: "PoC 已验证", submitted: "已提交", solved: "已解出", false_positive: "误报",
+	running: "运行中", open: "待处理",
 };
 const VERDICT_LABELS: Record<HumanVerdict, string> = {
 	confirmed: "已确认", refuted: "证伪", waived: "跳过", unreviewed: "待审",
 };
 const TAB_OPTIONS: Array<{ id: SubWindowTab; label: string; icon: LucideIcon }> = [
+	{ id: "overview", label: "详情 & Hint", icon: FileText },
+	{ id: "dual", label: "双轨代码", icon: Braces },
 	{ id: "session", label: "子会话", icon: MessageSquare },
-	{ id: "review", label: "验收 & Hint", icon: ShieldCheck },
-	{ id: "dual", label: "双轨视图", icon: Braces },
-	{ id: "projection", label: "血缘投影", icon: Network },
 ];
 
 function truncateText(value: string, maxLen: number): string {
@@ -76,9 +77,16 @@ function truncateText(value: string, maxLen: number): string {
 
 function nodeStatusTone(node: OpsNode | null): string {
 	if (!node) return "";
-	if (node.status === "verified_poc" || node.status === "confirmed" || node.status === "covered") return "ok";
+	if (
+		node.status === "verified_poc" ||
+		node.status === "confirmed" ||
+		node.status === "verified" ||
+		node.status === "submitted" ||
+		node.status === "solved" ||
+		node.status === "covered"
+	) return "ok";
 	if (node.status === "dead_end" || node.status === "false_positive" || node.status === "out_of_scope") return "danger";
-	if (["scanning", "in_progress", "signal", "running"].includes(node.status)) return "warn";
+	if (["scanning", "in_progress", "analyzing", "signal", "running", "pending_hint"].includes(node.status)) return "warn";
 	return "";
 }
 
@@ -117,7 +125,7 @@ function NodeSubWindowPane({
 	const [sessionData, setSessionData] = useState<NodeSubSessionData | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [refreshing, setRefreshing] = useState(false);
-	const [tab, setTab] = useState<SubWindowTab>("session");
+	const [tab, setTab] = useState<SubWindowTab>("overview");
 	const requestSeqRef = useRef(0);
 	const prevLiveRef = useRef(false);
 	const prevGraphRef = useRef<OpsGraphSnapshot | null | undefined>(undefined);
@@ -232,21 +240,61 @@ function NodeSubWindowPane({
 			</div>
 
 			<div className="node-subwin-body">
-				{tab === "session" ? (
-					<SubWinSessionTab nodeId={nodeId} activeWsId={activeWsId} loading={loading} isLive={isLive}
-						liveStream={liveStream} sessionData={sessionData} node={node} roleOptions={roleOptions}
-						appendOptimisticMessage={appendOptimisticMessage} loadSession={loadSession}
-						refreshOpsGraph={refreshOpsGraph} openNodeWindow={openNodeWindow} showToast={showToast} />
-				) : null}
-				{tab === "review" ? (
-					<SubWinReviewTab nodeId={nodeId} activeWsId={activeWsId} humanHintsJson={node?.human_hints_json}
-						currentVerdict={currentVerdict} isLive={isLive} onVerdictUpdated={onVerdictUpdated}
-						loadSession={loadSession} refreshOpsGraph={refreshOpsGraph} showToast={showToast} />
+				{tab === "overview" ? (
+					<SubWinOverviewTab
+						nodeId={nodeId}
+						activeWsId={activeWsId}
+						node={node}
+						payload={payload}
+						currentVerdict={currentVerdict}
+						isLive={isLive}
+						onVerdictUpdated={onVerdictUpdated}
+						onJumpTab={setTab}
+						loadSession={loadSession}
+						refreshOpsGraph={refreshOpsGraph}
+						showToast={showToast}
+					/>
 				) : null}
 				{tab === "dual" ? <SubWinDualTrackTab payload={payload} node={node} showToast={showToast} /> : null}
-				{tab === "projection" ? (
-					<SubWinProjectionTab projection={sessionData?.projection} nodeId={nodeId}
-						openNodeWindow={openNodeWindow} onFocus={onFocus} />
+				{tab === "session" ? (
+					<div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
+						{sessionData?.projection ? (
+							<details
+								style={{
+									borderBottom: "1px solid var(--border)",
+									padding: "6px 10px",
+									background: "var(--overlay-1)",
+									flexShrink: 0,
+								}}
+							>
+								<summary
+									className="mono-sm"
+									style={{
+										cursor: "pointer",
+										display: "inline-flex",
+										alignItems: "center",
+										gap: 5,
+										color: "var(--text-muted)",
+									}}
+								>
+									<Network size={11} strokeWidth={1.8} aria-hidden="true" />
+									<span>血缘投影上下文（只读折叠）</span>
+								</summary>
+								<div style={{ maxHeight: 220, overflowY: "auto", marginTop: 6 }}>
+									<SubWinProjectionTab
+										projection={sessionData.projection}
+										nodeId={nodeId}
+										openNodeWindow={openNodeWindow}
+										onFocus={onFocus}
+									/>
+								</div>
+							</details>
+						) : null}
+						<SubWinSessionTab nodeId={nodeId} activeWsId={activeWsId} loading={loading} isLive={isLive}
+							liveStream={liveStream} sessionData={sessionData} node={node} roleOptions={roleOptions}
+							appendOptimisticMessage={appendOptimisticMessage} loadSession={loadSession}
+							refreshOpsGraph={refreshOpsGraph} openNodeWindow={openNodeWindow} showToast={showToast} />
+					</div>
 				) : null}
 			</div>
 		</article>
@@ -416,7 +464,7 @@ export function NodeSubSessionWindow() {
 						aria-hidden="true"
 						style={{ color: "var(--accent)", flexShrink: 0 }}
 					/>
-					<span>节点研究工作台</span>
+					<span>节点详情与研究</span>
 					<span className="badge">{openNodeWindows.length > 1 ? `${openNodeWindows.length} 节点` : "单节点"}</span>
 				</div>
 				<div className="node-subwin-panel-actions">

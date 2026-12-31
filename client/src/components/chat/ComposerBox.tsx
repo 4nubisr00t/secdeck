@@ -14,15 +14,31 @@ import {
 	ChevronDown,
 	ChevronRight,
 	Command,
+	Compass,
+	Cpu,
+	Crosshair,
+	Globe,
+	GlobeLock,
 	ImagePlus,
 	Send,
+	ShieldCheck,
 	Square,
 	X,
 	Zap,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { PromptImageAttachment, RoleProfileDef, ThinkingLevel } from "../../types";
+import { SelectPopover } from "../common/SelectPopover";
+import { IconSendVector, IconSolo, IconSwarm } from "../icons/SecDeckIcons";
 import { ModelPickerPopover } from "./ModelPickerPopover";
+
+const ARCHETYPE_ICONS: Record<string, LucideIcon> = {
+	general: Cpu,
+	explore: Compass,
+	worker: Crosshair,
+	verify: ShieldCheck,
+};
 
 export interface ComposerBoxProps {
 	onSendPrompt: (text: string, mode?: "steer" | "followUp", images?: PromptImageAttachment[]) => void;
@@ -100,6 +116,9 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 	const subagentProgress = useWorkbenchStore((s) => s.subagentProgress);
 	const todos = useWorkbenchStore((s) => s.todos);
 	const workspaceExecStatus = useWorkbenchStore((s) => s.workspaceExecStatus);
+	const webSearchEnabled = useWorkbenchStore((s) => s.webSearchEnabled);
+	const toggleWebSearch = useWorkbenchStore((s) => s.toggleWebSearch);
+	const setActiveSubagentRunId = useWorkbenchStore((s) => s.setActiveSubagentRunId);
 	const consumeComposerDraft = useWorkbenchStore((s) => s.consumeComposerDraft);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
@@ -207,26 +226,26 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 		{
 			command: "/toolpacks",
 			label: "/toolpacks",
-			desc: "打开模块化能力包中心 (Toolpacks)",
-			action: () => togglePanel("toolpacks"),
+			desc: "打开统一能力中心（能力包 / MCP / Skills）",
+			action: () => openSettings("assistants"),
 		},
 		{
 			command: "/skills",
 			label: "/skills",
-			desc: "打开技能包 (Skills) 管理浮层",
-			action: () => togglePanel("skills"),
+			desc: "打开能力中心 · Skills 与知识库",
+			action: () => openSettings("kb"),
 		},
 		{
 			command: "/mcp",
 			label: "/mcp",
-			desc: "打开 MCP 服务运行时面板",
-			action: () => togglePanel("mcp"),
+			desc: "打开能力中心 · MCP 工具服务",
+			action: () => openSettings("mcp"),
 		},
 		{
 			command: "/kb",
 			label: "/kb",
-			desc: "打开工作区知识库检索面板",
-			action: () => togglePanel("kb"),
+			desc: "打开能力中心 · 知识库与技能",
+			action: () => openSettings("kb"),
 		},
 		{ command: "/ops", label: "/ops", desc: "打开独立作战图谱面板", action: () => openOps() },
 		{
@@ -512,9 +531,12 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 		.join(" · ");
 
 	const roleOptions = roleProfiles.length > 0 ? roleProfiles : [FALLBACK_ROLE_PROFILE];
-	const roleSelectValue = roleOptions.some((r) => r.id === currentRoleProfile)
-		? currentRoleProfile
-		: roleOptions[0].id;
+	const isSoloMode = currentRoleProfile === "worker";
+	const roleSelectValue = isSoloMode
+		? "worker"
+		: roleOptions.some((r) => r.id === currentRoleProfile)
+			? currentRoleProfile
+			: roleOptions[0].id;
 	const currentRole = roleOptions.find((r) => r.id === roleSelectValue) || roleOptions[0];
 	const roleTitle = `切换当前会话的统一助手预设 · ${currentRole.name}${
 		currentRole.activeSkillCount != null ? `（约 ${currentRole.activeSkillCount} 项技能）` : ""
@@ -538,11 +560,11 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 					role="button"
 					tabIndex={0}
 					style={{ cursor: "pointer" }}
-					onClick={() => togglePanel("workflows")}
+					onClick={() => setActiveSubagentRunId(runningSubagents[0]?.id ?? null)}
 					onKeyDown={(e) => {
 						if (e.key === "Enter" || e.key === " ") {
 							e.preventDefault();
-							togglePanel("workflows");
+							setActiveSubagentRunId(runningSubagents[0]?.id ?? null);
 						}
 					}}
 				>
@@ -643,7 +665,8 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 				</div>
 			)}
 
-			<div className="composer-box" style={{ position: "relative" }}>
+			<div className={`composer-box${isStreaming ? " is-streaming" : ""}`} style={{ position: "relative" }}>
+				{isStreaming && <div className="composer-stream-laser" aria-hidden="true" />}
 				{streamRetryNotice && (
 					<div className="stream-status-bar is-reconnecting" role="status">
 						<span className="stream-status-spinner" aria-hidden="true" />
@@ -771,22 +794,47 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							onSelectThinking={onSelectThinking}
 						/>
 
-						<select
+						<div
 							id="roleProfileSelect"
-							className="role-pill"
-							style={{ maxWidth: 132, minWidth: 0, flexShrink: 1 }}
-							value={roleSelectValue}
-							disabled={!session || isStreaming}
+							className="canvas-scope-seg has-slider"
+							role="group"
+							aria-label="指挥拓扑：自动执刀或严格总控"
 							title={roleTitle}
-							aria-label="助手角色预设"
-							onChange={(e) => onSelectRoleProfile(e.target.value)}
 						>
-							{roleOptions.map((rp) => (
-								<option key={rp.id} value={rp.id} title={rp.description}>
-									{rp.shortLabel}
-								</option>
-							))}
-						</select>
+							<span
+								className="canvas-scope-slider"
+								aria-hidden="true"
+								style={{ transform: `translateX(${isSoloMode ? 0 : 100}%)` }}
+							/>
+							<button
+								type="button"
+								className={`canvas-scope-btn${isSoloMode ? " is-active" : ""}`}
+								aria-pressed={isSoloMode}
+								disabled={!session || isStreaming}
+								title="自动执刀（Scale-From-One 默认）：单点直接执刀零多余指挥开销，遇到并行探索/跨领域攻击面时自动调用 spawn_subagent / spawn_leader 动态扩编"
+								style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "0 9px" }}
+								onClick={() => {
+									if (!isSoloMode) onSelectRoleProfile("worker");
+								}}
+							>
+								<IconSolo size={12} strokeWidth={1.7} aria-hidden="true" />
+								<span>执刀</span>
+							</button>
+							<button
+								type="button"
+								className={`canvas-scope-btn${!isSoloMode ? " is-active" : ""}`}
+								aria-pressed={!isSoloMode}
+								disabled={!session || isStreaming}
+								title="大管家总控（可选严格编排）：适合同时丢入 3+ 独立目标的比赛/SRC，主控仅统筹监控、拉起多 Leader 与并行 Worker 舰队，不占前台执行"
+								style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "0 9px" }}
+								onClick={() => {
+									if (isSoloMode) onSelectRoleProfile("general");
+								}}
+							>
+								<IconSwarm size={12} strokeWidth={1.7} aria-hidden="true" />
+								<span>总控</span>
+							</button>
+						</div>
 
 						<button
 							type="button"
@@ -797,6 +845,26 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							onClick={() => openSettings("workspace")}
 						>
 							{execBackendLabel}
+						</button>
+
+						<button
+							type="button"
+							id="btnWebSearchToggle"
+							className={`env-badge web-search-toggle${webSearchEnabled ? " is-on" : " is-off"}`}
+							aria-pressed={webSearchEnabled}
+							title={
+								webSearchEnabled
+									? "联网搜索已开启（可调用 web_search / web_fetch 检索 CVE 与文档）— 点击关闭进入离线模式"
+									: "联网搜索已关闭（离线模式，禁止外部检索）— 点击重新开启"
+							}
+							onClick={toggleWebSearch}
+						>
+							{webSearchEnabled ? (
+								<Globe size={11.5} strokeWidth={1.8} aria-hidden="true" />
+							) : (
+								<GlobeLock size={11.5} strokeWidth={1.8} aria-hidden="true" />
+							)}
+							<span>{webSearchEnabled ? "联网" : "离线"}</span>
 						</button>
 					</div>
 
@@ -829,9 +897,9 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 								border: "none",
 								background: "transparent",
 								padding: 0,
-								minWidth: 96,
-								maxWidth: 144,
-								flex: "0 1 136px",
+								minWidth: 74,
+								maxWidth: 112,
+								flex: "0 1 98px",
 								textAlign: "left",
 								cursor: session ? "pointer" : "default",
 							}}
@@ -880,7 +948,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							{isStreaming ? (
 								<Zap size={13} strokeWidth={2} aria-hidden="true" />
 							) : (
-								<Send size={13} strokeWidth={2} aria-hidden="true" />
+								<IconSendVector size={13} strokeWidth={1.9} aria-hidden="true" />
 							)}
 							{isStreaming ? "Steer 插话" : "发送"}
 						</button>

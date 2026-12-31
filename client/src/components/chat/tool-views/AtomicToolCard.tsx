@@ -1023,6 +1023,7 @@ export function SubagentToolView({ tool, open, onToggle }: ToolViewProps) {
 	const args = useMemo(() => parseRecord(tool.argsText), [tool.argsText]);
 	const resultRecord = useMemo(() => parseRecord(tool.resultText), [tool.resultText]);
 	const openNodeWindow = useWorkbenchStore((s) => s.openNodeWindow);
+	const setActiveSubagentRunId = useWorkbenchStore((s) => s.setActiveSubagentRunId);
 	const setWorkspaceMode = useWorkbenchStore((s) => s.setWorkspaceMode);
 	const workspaceMode = useWorkbenchStore((s) => s.workspaceMode);
 	const showToast = useWorkbenchStore((s) => s.showToast);
@@ -1042,7 +1043,8 @@ export function SubagentToolView({ tool, open, onToggle }: ToolViewProps) {
 		() => findSubagentIds(args, resultRecord, tool.resultText || ""),
 		[args, resultRecord, tool.resultText],
 	);
-	const targetNodeId = ids.branchNodeId || ids.runId;
+	const targetNodeId = ids.branchNodeId;
+	const targetRunId = ids.runId;
 	const output = tool.resultText || "";
 	const progressPct = useMemo(() => pickSubagentProgress(args, tool), [args, tool]);
 	const [liveElapsedMs, setLiveElapsedMs] = useState<number>(() => {
@@ -1156,17 +1158,30 @@ export function SubagentToolView({ tool, open, onToggle }: ToolViewProps) {
 				</div>
 			) : null}
 
-			{targetNodeId ? (
-				<div style={{ display: "flex", justifyContent: "flex-end" }}>
-					<button
-						type="button"
-						className="tool-card-action tool-subagent-open-btn"
-						title="在画布分栏打开该子代理的分支研究节点"
-						onClick={handleOpenBranch}
-					>
-						<PanelRightOpen size={11} strokeWidth={1.8} aria-hidden="true" />
-						打开分支研究分栏 ↗
-					</button>
+			{targetRunId || targetNodeId ? (
+				<div style={{ display: "flex", justifyContent: "flex-end", gap: 6, flexWrap: "wrap" }}>
+					{targetRunId ? (
+						<button
+							type="button"
+							className="tool-card-action tool-subagent-open-btn"
+							title="打开该子代理的独立对话与工具执行窗口"
+							onClick={() => setActiveSubagentRunId(targetRunId)}
+						>
+							<PanelRightOpen size={11} strokeWidth={1.8} aria-hidden="true" />
+							查看子代理窗口 →
+						</button>
+					) : null}
+					{targetNodeId ? (
+						<button
+							type="button"
+							className="tool-card-action tool-subagent-open-btn"
+							title="在画布分栏打开该子代理的分支研究节点"
+							onClick={handleOpenBranch}
+						>
+							<PanelRightOpen size={11} strokeWidth={1.8} aria-hidden="true" />
+							画布节点 ↗
+						</button>
+					) : null}
 				</div>
 			) : null}
 

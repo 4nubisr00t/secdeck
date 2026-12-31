@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { Check, ChevronRight, Copy, RotateCcw, Sparkles } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
@@ -41,7 +41,7 @@ function ThinkingAccordion({ thinking, isLive }: ThinkingAccordionProps) {
 		const startedAt = Date.now();
 		const tick = () => setElapsedMs(Date.now() - startedAt);
 		tick();
-		const timer = window.setInterval(tick, 200);
+		const timer = window.setInterval(tick, 250);
 		return () => window.clearInterval(timer);
 	}, [isLive]);
 
@@ -51,11 +51,24 @@ function ThinkingAccordion({ thinking, isLive }: ThinkingAccordionProps) {
 		if (el) el.scrollTop = el.scrollHeight;
 	}, [thinking, isLive]);
 
-	const durationText =
-		isLive || elapsedMs > 0 ? `${(elapsedMs / 1000).toFixed(1)}s` : `${thinking.length} 字`;
+	const charCount = thinking.length;
+	const snippet = useMemo(() => {
+		if (open || !thinking) return "";
+		const clean = thinking.replace(/\s+/g, " ").trim();
+		return clean.length > 72 ? `${clean.slice(0, 72)}…` : clean;
+	}, [open, thinking]);
+
+	const durationText = isLive
+		? `${charCount.toLocaleString()} 字 · ${(elapsedMs / 1000).toFixed(1)}s`
+		: elapsedMs > 0
+			? `${charCount.toLocaleString()} 字 · ${(elapsedMs / 1000).toFixed(1)}s`
+			: `${charCount.toLocaleString()} 字`;
 
 	return (
-		<div className={`thinking-accordion${open ? " open" : ""}`} data-open={open ? "true" : "false"}>
+		<div
+			className={`thinking-accordion${open ? " open" : ""}${isLive ? " is-live" : ""}`}
+			data-open={open ? "true" : "false"}
+		>
 			<button
 				type="button"
 				className="thinking-accordion-header"
@@ -72,7 +85,8 @@ function ThinkingAccordion({ thinking, isLive }: ThinkingAccordionProps) {
 						animation: isLive ? "thinking-breathe 1.6s ease-in-out infinite" : undefined,
 					}}
 				/>
-				<span className="thinking-label">{isLive ? "正在思考..." : "思考过程"}</span>
+				<span className="thinking-label">{isLive ? "深度思考中…" : "思考过程"}</span>
+				{snippet && <span className="thinking-preview">{snippet}</span>}
 				<span className="thinking-duration">{durationText}</span>
 				<ChevronRight
 					className="thinking-chevron"
@@ -89,7 +103,7 @@ function ThinkingAccordion({ thinking, isLive }: ThinkingAccordionProps) {
 	);
 }
 
-export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
+export const TurnCard = memo(function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const isStreaming = useWorkbenchStore((s) => s.isStreaming);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
@@ -118,17 +132,62 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 		};
 	}, []);
 
-	const markdownHtml = useMemo(() => {
+	// Throttle expensive Markdown + code highlight re-parsing to ~80ms while actively streaming
+	// so rapid token deltas across long sessions stay 60fps smooth, flushing immediately on stream end.
+	const [throttledText, setThrottledText] = useState(turn.text || "");
+	const throttleTimerRef = useRef<number | null>(null);
+	useEffect(() => {
 		const raw = turn.text || "";
+		if (!turn.isStreaming) {
+			if (throttleTimerRef.current !== null) {
+				window.clearTimeout(throttleTimerRef.current);
+				throttleTimerRef.current = null;
+			}
+			setThrottledText(raw);
+			return;
+		}
+		if (throttleTimerRef.current === null) {
+			throttleTimerRef.current = window.setTimeout(() => {
+				throttleTimerRef.current = null;
+				setThrottledText(turn.text || "");
+			}, 80);
+		}
+	}, [turn.text, turn.isStreaming]);
+
+	useEffect(() => {
+		return () => {
+			if (throttleTimerRef.current !== null) window.clearTimeout(throttleTimerRef.current);
+		};
+	}, []);
+
+	const markdownHtml = useMemo(() => {
+		const raw = turn.isStreaming ? throttledText : turn.text || "";
 		if (!raw) return "";
 		return enhanceMarkdownCodeBlocks(renderMarkdownSafe(raw));
-	}, [turn.text]);
+	}, [turn.isStreaming, throttledText, turn.text]);
 
 	const tools = turn.tools || [];
 	const thinking = turn.thinking || "";
 	const isUser = turn.role === "user";
 	const isTurnStreaming = Boolean(turn.isStreaming);
-	const isThinkingLive = Boolean(isTurnStreaming && thinking.length > 0 && !turn.text);
+	const runningTools = tools.filter((t) => t.status === "running");
+	const isThinkingLive = Boolean(isTurnStreaming && thinking.length > 0 && !turn.text && tools.length === 0);
+
+	const livePulseText = useMemo(() => {
+		if (!isTurnStreaming) return "";
+		const sec = streamElapsedMs > 0 ? `${(streamElapsedMs / 1000).toFixed(1)}s` : "0.0s";
+		if (runningTools.length > 0) {
+			const names = runningTools.map((t) => t.name).slice(0, 2).join(", ");
+			return `正在执行 ${names}${runningTools.length > 2 ? ` 等 ${runningTools.length} 项` : ""} · ${sec}`;
+		}
+		if (isThinkingLive) {
+			return `深度思考中 · 已生成 ${thinking.length.toLocaleString()} 字 · ${sec}`;
+		}
+		if (turn.text) {
+			return `正在输出回复 · ${sec}`;
+		}
+		return `等待模型响应首字… · ${sec}`;
+	}, [isTurnStreaming, streamElapsedMs, runningTools, isThinkingLive, thinking.length, turn.text]);
 
 	const toolTotalMs = tools.reduce(
 		(sum, t) => sum + (typeof t.durationMs === "number" && Number.isFinite(t.durationMs) ? t.durationMs : 0),
@@ -284,6 +343,13 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 				/>
 			)}
 
+			{livePulseText && (
+				<div className="turn-live-pulse" role="status" aria-live="polite">
+					<span className="turn-live-pulse-dot" aria-hidden="true" />
+					<span>{livePulseText}</span>
+				</div>
+			)}
+
 			{(turn.text || metaParts.length > 0) && (
 				<div className="turn-actions">
 					{turn.text && (
@@ -308,4 +374,4 @@ export function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
 			)}
 		</div>
 	);
-}
+});

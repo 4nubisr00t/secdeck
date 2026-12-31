@@ -109,10 +109,8 @@ export function GlowEdge({
 	const compactLabel = truncateLabel(relationLabel || fullLabel, 14);
 	const emphasized = isLineageFocus || hovered || Boolean(selected);
 	const expandFull = hovered || Boolean(selected);
-	// 窄分屏 2 列纵向拓扑下仅在悬浮/选中边时显示标签，防止标签压住多行卡片；满屏横向画布常显简洁中文关系词。
-	const showLabel = focusCtx.isNarrowCanvas
-		? hasLabel && expandFull
-		: hasLabel && (emphasized || zoom >= 0.72);
+	// 仅在鼠标悬停或显式选中该边时展示关系胶囊，避免静态边标签在跨层连线处遮挡中间节点标题。
+	const showLabel = hasLabel && expandFull;
 	const displayLabel = expandFull ? fullLabel || compactLabel : compactLabel;
 	const labelTitle = fullLabel || relationLabel || compactLabel;
 
@@ -130,18 +128,17 @@ export function GlowEdge({
 
 	const edgeStyle: CSSProperties = {
 		...style,
-		strokeWidth: isLineageFocus && !isLive ? 2.1 : 1.5,
+		strokeWidth: isLineageFocus && !isLive ? 1.9 : 1.25,
 		...(isLineageFocus && !isLive
 			? {
-					stroke: "var(--cyan)",
-					filter:
-						"drop-shadow(0 0 4px rgba(var(--cyan-rgb), 0.55)) drop-shadow(0 0 10px rgba(var(--cyan-rgb), 0.22))",
+					stroke: "var(--accent)",
+					filter: "drop-shadow(0 0 5px rgba(var(--accent-rgb), 0.35))",
 				}
 			: relationStroke
 				? { stroke: relationStroke }
-				: {}),
-		// Dimmed edges stay visible: 0.34 dark / 0.42 light via --edge-dim-opacity token
-		...(dimmedEdge ? { opacity: "var(--edge-dim-opacity, 0.34)" } : {}),
+				: { stroke: "rgba(255, 255, 255, 0.22)" }),
+		// Dimmed edges stay visible: 0.30 dark / 0.42 light via --edge-dim-opacity token
+		...(dimmedEdge ? { opacity: "var(--edge-dim-opacity, 0.30)" } : {}),
 	};
 
 	const labelClassName = [
@@ -192,7 +189,7 @@ export function GlowEdge({
 		maxWidth: emphasized ? 168 : 128,
 		overflow: "hidden",
 		textOverflow: "ellipsis",
-		zIndex: emphasized ? 20 : 5,
+		zIndex: 35,
 		transition:
 			"opacity 180ms ease, border-color 180ms ease, color 180ms ease, box-shadow 180ms ease",
 	};
@@ -205,9 +202,22 @@ export function GlowEdge({
 		whiteSpace: "nowrap",
 	};
 
+	const showPhoton = isLive || isLineageFocus || hovered || Boolean(selected);
+	const photonColor =
+		isLive || relation === "affects" || relation === "exploits"
+			? "var(--signal-crimson, #ff2e4c)"
+			: "var(--accent, #f3f4f6)";
+
 	return (
 		<>
 			<g onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}>
+				<path
+					d={edgePath}
+					fill="none"
+					stroke="transparent"
+					strokeWidth={14}
+					className="react-flow__edge-interaction"
+				/>
 				<BaseEdge
 					id={id}
 					path={edgePath}
@@ -215,6 +225,15 @@ export function GlowEdge({
 					className={edgeClassName}
 					style={edgeStyle}
 				/>
+				{showPhoton && !dimmedEdge && (
+					<circle r={isLive ? 2.8 : 2.2} fill={photonColor} opacity={0.92}>
+						<animateMotion
+							dur={isLive ? "1.35s" : "2.4s"}
+							repeatCount="indefinite"
+							path={edgePath}
+						/>
+					</circle>
+				)}
 			</g>
 			{showLabel ? (
 				<EdgeLabelRenderer>

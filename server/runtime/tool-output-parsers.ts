@@ -223,12 +223,14 @@ export function parseNucleiOutput(raw: string): ParsedNucleiFinding[] {
  */
 export function autoIngestSecurityToolOutput(opts: {
 	workspaceId: string;
+	sessionId?: string | null;
 	toolHint?: string;
 	command?: string;
 	stdout: string;
 }): AutoIngestSummary {
 	const hint = `${opts.toolHint || ""} ${opts.command || ""}`.toLowerCase();
 	const stdout = opts.stdout || "";
+	const stampSession = opts.sessionId ?? undefined;
 	const nodeIds: string[] = [];
 	let frontierUpserted = 0;
 
@@ -240,6 +242,7 @@ export function autoIngestSecurityToolOutput(opts: {
 			upsertOpsNode({
 				id,
 				workspace_id: opts.workspaceId,
+				session_id: stampSession,
 				node_type: "analysis",
 				subtype: "binary-mitigations",
 				label: `Protection Matrix: ${parsed.target}`,
@@ -273,6 +276,7 @@ export function autoIngestSecurityToolOutput(opts: {
 				upsertOpsNode({
 					id,
 					workspace_id: opts.workspaceId,
+					session_id: stampSession,
 					node_type: "finding",
 					subtype: f.protocol,
 					label: `[${f.templateId}] ${f.target}`,
@@ -310,6 +314,7 @@ export function autoIngestSecurityToolOutput(opts: {
 				upsertOpsNode({
 					id,
 					workspace_id: opts.workspaceId,
+					session_id: stampSession,
 					node_type: "asset",
 					subtype: svc.service,
 					label: `${surface} (${svc.service})`,
@@ -345,6 +350,7 @@ export function autoIngestSecurityToolOutput(opts: {
 				upsertOpsNode({
 					id,
 					workspace_id: opts.workspaceId,
+					session_id: stampSession,
 					node_type: "asset",
 					subtype: "http",
 					label: ep.url,

@@ -503,6 +503,61 @@ export class BrowserManager {
 			},
 		});
 
-		return [navTool, snapTool, clickTool, typeTool, evalTool, netTool, cookiesTool] as unknown as ToolDefinition[];
+		const screenshotTool = defineTool({
+			name: "browser_screenshot",
+			label: "Browser Screenshot",
+			description:
+				"Capture a PNG screenshot of the current built-in browser page and return it as a visual image block for multimodal inspection (UI layout, rendered canvas, CAPTCHA, visual state).",
+			parameters: Type.Object({
+				fullPage: Type.Optional(
+					Type.Boolean({ description: "Capture the full scrollable page instead of the current 1280x800 viewport (default false)." }),
+				),
+			}),
+			async execute(_id, params) {
+				const ws = getWs();
+				const slot = await manager.ensureSlot(ws, ownerKey);
+				const buf = await slot.page.screenshot({
+					type: "png",
+					fullPage: Boolean(params.fullPage),
+				});
+				const currentUrl = slot.page.url();
+				const title = await slot.page.title().catch(() => "");
+				const scratchDir = path.join(ws.root_dir, ".scratch");
+				let savedRelPath = "";
+				try {
+					fs.mkdirSync(scratchDir, { recursive: true });
+					const filename = `browser-shot-${Date.now()}.png`;
+					fs.writeFileSync(path.join(scratchDir, filename), buf);
+					savedRelPath = `.scratch/${filename}`;
+				} catch {
+					/* best-effort scratch save */
+				}
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Captured screenshot of ${currentUrl || "(blank)"} (title: ${title || "untitled"}, ${buf.length} bytes${savedRelPath ? `, saved: ${savedRelPath}` : ""}).`,
+						},
+						{
+							type: "image",
+							data: buf.toString("base64"),
+							mimeType: "image/png",
+						},
+					],
+					details: { ok: true, url: currentUrl, title, bytes: buf.length, savedRelPath },
+				};
+			},
+		});
+
+		return [
+			navTool,
+			snapTool,
+			screenshotTool,
+			clickTool,
+			typeTool,
+			evalTool,
+			netTool,
+			cookiesTool,
+		] as unknown as ToolDefinition[];
 	}
 }

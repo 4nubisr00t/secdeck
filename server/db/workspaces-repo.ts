@@ -147,7 +147,7 @@ export function insertSession(input: {
 		input.provider ?? null,
 		input.model ?? null,
 		input.thinking_level ?? "medium",
-		input.role_profile || "general",
+		input.role_profile || "worker",
 		now,
 		now,
 	);

@@ -10,30 +10,37 @@ import {
 	type ToolDefinition,
 } from "@mariozechner/pi-coding-agent";
 import type { ApprovalGateway } from "./approval-gateway.js";
+import type { BgProcessManager } from "./bg-process-manager.js";
+import { createBoardCommitTool } from "./board-protocol.js";
 import type { BrowserManager } from "./browser-manager.js";
 import { PI_AGENT_DIR } from "./config.js";
 import { type WorkspaceRow, getWorkspaceById } from "./db.js";
-import type { ExecutionBackendManager } from "./execution-backend.js";
+import { type ExecutionBackendManager, parseExecConfig } from "./execution-backend.js";
 import type { KbManager } from "./kb-manager.js";
 import type { McpManager } from "./mcp-manager.js";
 import { createMemoryTools } from "./memory-store.js";
+import type { MonitorManager } from "./monitor-manager.js";
 import type { OpsGraphManager } from "./ops-graph.js";
+import type { PtySessionManager } from "./pty-session-manager.js";
 import {
 	type EffectiveRoleProfile,
 	type ToolGroup,
 	resolveArchetypeAndPacks,
 	resolveModelForTier,
+	resolveModelWithOverflow,
 } from "./role-profiles.js";
 import { createCompactionGuardExtensionFactory } from "./compaction-guard.js";
 import type { AgentEngineAdapter, EngineSessionHandle } from "./runtime/agent-engine-adapter.js";
 import { PiEngineAdapter } from "./runtime/pi-engine-adapter.js";
+import { sharedRunScheduler } from "./runtime/run-scheduler.js";
 import { createTurnContextExtensionFactory } from "./runtime/turn-context.js";
 import { type RuntimeGuardsOptions, createRuntimeGuardsExtensionFactory } from "./runtime-guards.js";
-import type { SkillRegistry } from "./skill-registry.js";
+import type { SkillRegistry, SkillTier } from "./skill-registry.js";
 import { createTargetSourceTools } from "./source-tools.js";
 import { createTodoTool } from "./todo-tool.js";
 import { buildDynamicToolSearch } from "./tool-search.js";
 import type { ToolpackManager } from "./toolpack-manager.js";
+import { createWebSearchTools } from "./web-search-tools.js";
 
 export type AgentSessionMode = "main" | "subagent" | "workflow";
 
@@ -48,6 +55,9 @@ export interface AgentFactoryDeps {
 	kbManager: KbManager;
 	browserManager: BrowserManager;
 	mcpManager: McpManager;
+	bgProcessManager?: BgProcessManager;
+	monitorManager?: MonitorManager;
+	ptySessionManager?: PtySessionManager;
 	broadcastWorkspaceEvent: (workspaceId: string, event: unknown) => void;
 	/** Optional pluggable AgentEngineAdapter (defaults to PiEngineAdapter). */
 	engineAdapter?: AgentEngineAdapter;
@@ -64,6 +74,12 @@ export interface CreateUnifiedSessionOptions {
 	workingDir?: string;
 	/** Optional focused Toolpack IDs to scope subagent context & SOP (Context Hygiene). */
 	focusPacks?: string[];
+	/** Explicit role-tiered skill hierarchy (starter=0, leader<=12, worker<=2). */
+	hierarchyTier?: SkillTier;
+	/** Optional specialization domain (reverse / pwn / web / crypto / mobile / misc). */
+	domain?: string;
+	/** Optional task text used for task-matched worker skill pointer selection. */
+	taskQuery?: string;
 	/** Static execution archetype ID (or dynamic getter for main sessions). */
 	roleProfileId?: string | null;
 	getRoleProfileId?: () => string;
@@ -105,31 +121,64 @@ const READ_ONLY_SAFE_MEMORY_TOOLS = new Set(["memory_list", "memory_search"]);
 export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 	"bash",
 	"structured_output",
-	"canvas_upsert_node",
-	"canvas_group_nodes",
-	"canvas_record_capability",
-	"canvas_update_frontier",
+	"board_commit_fact",
+	"bg_exec",
+	"bg_status",
+	"bg_stop",
+	"pty_start",
+	"pty_send",
+	"pty_read",
+	"pty_stop",
 	"spawn_subagent",
+	"spawn_leader",
+	"promote_to_leader",
+	"spawn_kb_scout",
+	"list_subagents",
+	"web_search",
+	"web_fetch",
+]);
+
+/**
+ * Strict Coordinator ("大管家") direct toolset for multi-target Swarm mode (`general`).
+ * Intentionally excludes foreground `bash`, file writes, and heavy MCPs so the coordinator
+ * keeps its context ultra-clean and structurally delegates execution to parallel async workers.
+ */
+export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
+	"board_commit_fact",
+	"spawn_subagent",
+	"spawn_leader",
+	"promote_to_leader",
+	"spawn_kb_scout",
 	"list_subagents",
 	"steer_subagent",
 	"abort_subagent",
-	"skill_search",
-	"skill_read",
-	"kb_search",
-	"kb_read",
+	"bg_exec",
+	"bg_status",
+	"bg_stop",
+	"monitor_start",
+	"monitor_list",
+	"monitor_stop",
+	"web_search",
+	"web_fetch",
 ]);
+
+export function isCoordinatorTopology(mode: AgentSessionMode, roleProfileId: string): boolean {
+	return mode === "main" && roleProfileId === "general";
+}
 
 export function partitionWorkspaceCustomTools(
 	allCustomTools: ToolDefinition[],
-	opts: { hasTargetSource: boolean },
+	opts: { hasTargetSource: boolean; coordinatorMode?: boolean },
 ): { directCoreTools: ToolDefinition[]; deferredDomainTools: ToolDefinition[] } {
+	const coreSet = opts.coordinatorMode ? COORDINATOR_DIRECT_TOOL_NAMES : CORE_DIRECT_TOOL_NAMES;
 	const directCoreTools: ToolDefinition[] = [];
 	const deferredDomainTools: ToolDefinition[] = [];
 	for (const tool of allCustomTools) {
 		const isConditionalDirect =
-			tool.name === "http_inspect" ||
-			(opts.hasTargetSource && (tool.name === "source_grep" || tool.name === "source_read"));
-		if (CORE_DIRECT_TOOL_NAMES.has(tool.name) || isConditionalDirect) {
+			!opts.coordinatorMode &&
+			(tool.name === "http_inspect" ||
+				(opts.hasTargetSource && (tool.name === "source_grep" || tool.name === "source_read")));
+		if (coreSet.has(tool.name) || isConditionalDirect) {
 			directCoreTools.push(tool);
 		} else {
 			deferredDomainTools.push(tool);
@@ -162,6 +211,7 @@ export class AgentSessionFactory {
 		const profile = resolved.profile;
 		const effectiveFocusPacks = resolved.focusPacks.length > 0 ? resolved.focusPacks : undefined;
 
+		const isCoordinator = isCoordinatorTopology(opts.mode, profile.id);
 		const isReadOnly =
 			opts.mode === "main"
 				? false
@@ -169,10 +219,12 @@ export class AgentSessionFactory {
 					? opts.readOnly
 					: Boolean(profile.readOnlySubagentDefault);
 
-		// 1. Model resolution: explicit override > archetype tier routing (incl. critic) > workspace default
+		// 1. Model resolution: explicit override > concurrency-aware tier overflow > workspace default
 		const hasExplicitModel = Boolean(opts.provider || opts.modelId);
 		const tierModel = !hasExplicitModel
-			? resolveModelForTier(this.deps.modelRegistry, profile.defaultTier)
+			? resolveModelWithOverflow(this.deps.modelRegistry, profile.defaultTier, (p) =>
+					sharedRunScheduler.isProviderSaturatedOrCooling(p),
+				)
 			: undefined;
 
 		const targetProvider = opts.provider || tierModel?.provider || ws.default_provider || null;
@@ -215,13 +267,26 @@ export class AgentSessionFactory {
 
 		// 3. Skills & Prompt-Cache-Safe extension stack
 		const settingsManager = SettingsManager.create(ws.root_dir, PI_AGENT_DIR);
-		const enabledSkills = this.deps.skillRegistry.getSkillsForRole(ws.id, profile.id).result;
+		// When role-tiered skill index is active (v4), keep Pi's built-in skillsOverride empty
+		// so only the compact curated <role_skill_index> is injected (0 for starter, <=12 leader, <=2 worker).
+		const effectiveHierarchyTier: SkillTier =
+			opts.hierarchyTier ??
+			(opts.mode === "main" ? "leader" : profile.id === "general" ? "leader" : "worker");
+		const enabledSkills = { skills: [], diagnostics: [] };
 
 		const defaultGuards: RuntimeGuardsOptions =
 			opts.mode === "main"
-				? { maxToolCallsPerRun: 64, maxConsecutiveToolErrors: 6 }
-				: { maxToolCallsPerRun: 28, maxConsecutiveToolErrors: 5 };
+				? { maxToolCallsPerRun: 0, maxConsecutiveToolErrors: 3, maxDuplicateToolCalls: 3, maxRepeatedErrorHash: 3 }
+				: {
+						maxToolCallsPerRun: 120,
+						maxConsecutiveToolErrors: 3,
+						maxDuplicateToolCalls: 3,
+						maxRepeatedErrorHash: 3,
+					};
 
+		let directToolNameSet = new Set<string>();
+
+		const execCfg = parseExecConfig(ws);
 		const extensionFactories: ExtensionFactory[] = [
 			createRuntimeGuardsExtensionFactory({ ...defaultGuards, ...opts.guards }),
 			createCompactionGuardExtensionFactory({
@@ -230,12 +295,23 @@ export class AgentSessionFactory {
 			// Unified static-prefix + ephemeral-tail blackboard context (preserves LLM KV Prompt Cache)
 			createTurnContextExtensionFactory({
 				workspaceId: ws.id,
+				sessionId: opts.sessionId,
+				runId: opts.subagentRunId,
+				workspaceRootDir: ws.root_dir,
+				execBackend: ws.exec_backend || "host",
+				wslDistro: execCfg.wslDistro,
+				dockerContainer: execCfg.dockerContainer,
 				getRoleProfileId: opts.getRoleProfileId ?? (() => profile.id),
+				hierarchyTier: effectiveHierarchyTier,
+				domain: opts.domain,
+				taskQuery: opts.taskQuery,
 				focusPacks: effectiveFocusPacks,
 				includeBlackboard: toolGroups.has("ops") || opts.mode === "main",
 				opsGraph: this.deps.opsGraph,
 				toolpackManager: this.deps.toolpackManager,
 				skillRegistry: this.deps.skillRegistry,
+				mcpManager: isCoordinator ? undefined : this.deps.mcpManager,
+				getDirectToolNames: () => directToolNameSet,
 			}),
 			this.deps.executionBackend.createExtensionFactory(ws.id, getWorkspaceById),
 			this.deps.approvalGateway.createExtensionFactory({
@@ -263,9 +339,18 @@ export class AgentSessionFactory {
 			...this.deps.skillRegistry.createSkillTools(ws.id),
 		];
 
-		if (!isReadOnly) {
+		if (!isReadOnly && !isCoordinator) {
 			const customBashTool = this.deps.executionBackend.createBashToolForWorkspace(ws);
 			if (customBashTool) customTools.push(customBashTool);
+		}
+		if (!isReadOnly && this.deps.bgProcessManager) {
+			customTools.push(...this.deps.bgProcessManager.createTools(ws, opts.sessionId, opts.emit));
+		}
+		if (!isReadOnly && !isCoordinator && this.deps.ptySessionManager) {
+			customTools.push(...this.deps.ptySessionManager.createTools(ws, opts.sessionId));
+		}
+		if (opts.mode === "main" && this.deps.monitorManager) {
+			customTools.push(...this.deps.monitorManager.createTools(ws, opts.sessionId, opts.emit));
 		}
 
 		if (toolGroups.has("memory")) {
@@ -286,7 +371,20 @@ export class AgentSessionFactory {
 		}
 		if (toolGroups.has("ops")) {
 			customTools.push(
-				...this.deps.opsGraph.createTools(ws.id, (ev) => this.deps.broadcastWorkspaceEvent(ws.id, ev)),
+				createBoardCommitTool({
+					workspaceId: ws.id,
+					sessionId: opts.sessionId,
+					runId: opts.subagentRunId,
+					role: profile.id,
+					opsGraph: this.deps.opsGraph,
+					broadcast: (ev) => this.deps.broadcastWorkspaceEvent(ws.id, ev),
+				}),
+				...this.deps.opsGraph.createTools(
+					ws.id,
+					(ev) => this.deps.broadcastWorkspaceEvent(ws.id, ev),
+					opts.sessionId,
+					{ includeLegacyOps: false },
+				),
 			);
 		}
 		if (toolGroups.has("toolpack")) {
@@ -295,30 +393,45 @@ export class AgentSessionFactory {
 		if (toolGroups.has("todo")) {
 			customTools.push(createTodoTool(opts.emit));
 		}
+		customTools.push(...createWebSearchTools(ws.root_dir));
 		if (opts.extraTools && opts.extraTools.length > 0) {
 			customTools.push(...opts.extraTools);
 		}
 		let mcpTools: ToolDefinition[] = [];
-		if (toolGroups.has("mcp")) {
+		// Strict Coordinator delegates all heavy binary/debugger/browser MCP execution to spawned Workers.
+		if (toolGroups.has("mcp") && !isCoordinator) {
 			mcpTools = await this.deps.mcpManager
 				.getWorkspaceMcpTools(ws.id, ws.root_dir)
 				.catch(() => [] as ToolDefinition[]);
 		}
 		const { directCoreTools, deferredDomainTools } = partitionWorkspaceCustomTools(customTools, {
 			hasTargetSource: Boolean(ws.target_source_dir?.trim()),
+			coordinatorMode: isCoordinator,
 		});
+		// Give each connected MCP server up to 6 direct high-priority slots (up to 12 total),
+		// so ghidra-reva-mcp (get_decompilation, import_file, analyze_program, get_functions,
+		// get_strings, list_project_files) and pwndbg-mcp (load_executable, execute_command,
+		// breakpoint_set, debug_run, inspect_registers) are directly callable on turn 1 without
+		// paying repeated tool_search / tool_invoke double-hop overhead.
+		const distinctMcpServers = new Set(
+			mcpTools.map((t) => /^mcp__([^_]+(?:_[^_]+)*?)__/.exec(t.name)?.[1] ?? "_default"),
+		).size;
+		const dynamicDirectMcpLimit = isCoordinator ? 0 : Math.max(6, Math.min(12, distinctMcpServers * 6));
 		const partitioned = buildDynamicToolSearch({
 			coreTools: directCoreTools,
 			deferredTools: deferredDomainTools,
 			mcpTools,
+			maxDirectMcp: dynamicDirectMcpLimit,
 		});
+		directToolNameSet = new Set(partitioned.directTools.map((t) => t.name));
 		const finalCustomTools: ToolDefinition[] = [
 			...partitioned.directTools,
 			...partitioned.searchTools,
 		];
 
-		const builtinToolsAllowlist =
-			opts.mode === "main"
+		const builtinToolsAllowlist = isCoordinator
+			? ["read", "grep", "find", "ls"]
+			: opts.mode === "main"
 				? undefined
 				: isReadOnly
 					? ["read", "grep", "find", "ls"]
@@ -326,6 +439,7 @@ export class AgentSessionFactory {
 
 		const effectiveCwd = opts.workingDir || ws.root_dir;
 		const engineHandle = await this.engineAdapter.createSession({
+			sessionId: opts.subagentRunId || opts.sessionId,
 			cwd: effectiveCwd,
 			agentDir: PI_AGENT_DIR,
 			authStorage: this.deps.authStorage,

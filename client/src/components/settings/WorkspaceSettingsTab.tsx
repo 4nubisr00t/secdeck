@@ -123,6 +123,15 @@ export function WorkspaceSettingsTab() {
 		setTargetSourceInput(activeWorkspace?.target_source_dir || "");
 	}, [activeWorkspace?.id, activeWorkspace?.target_source_dir]);
 
+	// Self-heal stale cold-start probe results (e.g. WslService waking up after sleep)
+	// whenever the user opens Workspace Settings and WSL/env looks unavailable.
+	useEffect(() => {
+		if (!execEnv || (execEnv.platform === "win32" && !execEnv.wslAvailable)) {
+			void refreshExecutionState();
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [activeWsId]);
+
 	const execConfig = {
 		wslDistro: execWslDistro,
 		wslWorkdir: execWslWorkdir,

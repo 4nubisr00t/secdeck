@@ -1,5 +1,7 @@
 import * as crypto from "node:crypto";
 import type { Hono } from "hono";
+import { resolveCanvasHintCommandChain } from "../board-protocol.js";
+import { distillNodeToExperienceCard, saveDistilledExperienceCard } from "../experience-distiller.js";
 import {
 	type CapabilityItemPatch,
 	type WorkspaceRow,
@@ -17,6 +19,7 @@ import {
 	listSessionsByWorkspace,
 	setOpsGroupCollapsed,
 	setOpsNodeGroup,
+	setOpsNodeHintActive,
 	setOpsNodeVerdict,
 	updateCapabilityItem,
 	updateFrontierCell,
@@ -181,7 +184,13 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 	app.get("/api/workspaces/:id/ops-graph", (c) => {
 		const ws = getWorkspaceById(c.req.param("id"));
 		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		return c.json({ graph: runtime.opsGraph.getWorkspaceGraph(ws.id) });
+		const sessionId = c.req.query("sessionId") || undefined;
+		const rawScope = c.req.query("scope");
+		const scopeMode: "session" | "workspace" =
+			rawScope === "session" && sessionId ? "session" : "workspace";
+		return c.json({
+			graph: runtime.opsGraph.getWorkspaceGraph(ws.id, { sessionId, scopeMode }),
+		});
 	});
 
 	app.put("/api/workspaces/:id/ops-graph/phase", async (c) => {
@@ -474,14 +483,54 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		const author: "human" | "planner" = body.author === "planner" ? "planner" : "human";
 		const updated = appendOpsNodeHint(node.id, { text, author });
 		if (!updated) return c.json({ error: "Node not found" }, 404);
+		const chainRoute = resolveCanvasHintCommandChain(ws.id, node.id, text, "hint");
 		let steered = false;
 		let live = false;
 		let runId: string | null = null;
+		let steeredTarget: "leader" | "subagent" | "main_session" | "none" = "none";
+		let steeredSessionIds: string[] = [];
 		if (body.steerIfRunning !== false) {
-			const steerResult = await steerNodeSubagent(node.id, text, { recordHint: false, author });
-			steered = steerResult.steered;
-			live = steerResult.live;
-			runId = steerResult.runId;
+			const routedMsg =
+				chainRoute?.envelopeMessage ??
+				`[画布节点人工 Hint / 标记提醒 | 节点: ${node.label} (${node.id})]\n${text}\n\n请优先响应该画布提醒并同步更新画布节点状态。`;
+			if (chainRoute?.routeType === "owning_leader" && chainRoute.ownerLeaderId) {
+				// First try steering a live Depth-1 Domain Leader directly; fallback to active workspace main session
+				const liveLeaderSteer = await steerNodeSubagent(chainRoute.ownerLeaderId, routedMsg, {
+					recordHint: false,
+					author,
+				});
+				if (liveLeaderSteer.steered) {
+					steered = true;
+					live = true;
+					runId = liveLeaderSteer.runId;
+					steeredTarget = "leader";
+				} else {
+					const leaderSteer = await runtime.steerRunningWorkspaceMainSessions(ws.id, routedMsg);
+					if (leaderSteer.steered) {
+						steered = true;
+						live = true;
+						steeredTarget = "leader";
+						steeredSessionIds = leaderSteer.steeredSessionIds;
+					}
+				}
+			}
+			if (!steered) {
+				const steerResult = await steerNodeSubagent(node.id, routedMsg, { recordHint: false, author });
+				steered = steerResult.steered;
+				live = steerResult.live;
+				runId = steerResult.runId;
+				if (steered) {
+					steeredTarget = "subagent";
+				} else {
+					const mainSteer = await runtime.steerRunningWorkspaceMainSessions(ws.id, routedMsg);
+					if (mainSteer.steered) {
+						steered = true;
+						live = true;
+						steeredTarget = "main_session";
+						steeredSessionIds = mainSteer.steeredSessionIds;
+					}
+				}
+			}
 		}
 		const latestNode = getOpsNodeById(node.id) ?? updated;
 		runtime.broadcastWorkspaceDelta(ws.id, { upsertNodes: [latestNode] });
@@ -492,8 +541,35 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 			steered,
 			live,
 			runId,
+			steeredTarget,
+			steeredSessionIds,
+			chainRoute: chainRoute
+				? {
+						routeType: chainRoute.routeType,
+						ownerLeaderId: chainRoute.ownerLeaderId,
+						activeWorkerRunId: chainRoute.activeWorkerRunId,
+						boardRev: chainRoute.boardRev,
+					}
+				: null,
 			graph,
 		});
+	});
+
+	app.patch("/api/workspaces/:id/ops/nodes/:nodeId/hints/:hintId", async (c) => {
+		const ws = getWorkspaceById(c.req.param("id"));
+		if (!ws) return c.json({ error: "Workspace not found" }, 404);
+		const node = findWorkspaceNode(ws.id, c.req.param("nodeId"));
+		if (!node) return c.json({ error: "Node not found" }, 404);
+		const hintId = c.req.param("hintId");
+		const body = (await c.req.json().catch(() => ({}))) as { active?: unknown };
+		if (typeof body.active !== "boolean") {
+			return c.json({ error: "active boolean is required" }, 400);
+		}
+		const updated = setOpsNodeHintActive(node.id, hintId, body.active);
+		if (!updated) return c.json({ error: "Hint not found" }, 404);
+		runtime.broadcastWorkspaceDelta(ws.id, { upsertNodes: [updated] });
+		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
+		return c.json({ ok: true, node: updated, graph });
 	});
 
 	app.patch("/api/workspaces/:id/ops/nodes/:nodeId/verdict", async (c) => {
@@ -505,11 +581,159 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		if (!body.verdict || !VALID_HUMAN_VERDICTS.has(body.verdict as HumanVerdict)) {
 			return c.json({ error: "Invalid verdict. Allowed: unreviewed, confirmed, refuted, waived" }, 400);
 		}
-		const updated = setOpsNodeVerdict(node.id, body.verdict as HumanVerdict);
+		const verdict = body.verdict as HumanVerdict;
+		const updated = setOpsNodeVerdict(node.id, verdict);
 		if (!updated) return c.json({ error: "Node not found" }, 404);
+		let steered = false;
+		let steeredTarget: "subagent" | "main_session" | "none" = "none";
+		if (verdict !== "unreviewed") {
+			const verdictNoticeMap: Record<Exclude<HumanVerdict, "unreviewed">, string> = {
+				confirmed: "已确认（请优先沿此分支推进）",
+				refuted: "已证伪（请停止在该分支继续投入，不要再将其作为前提）",
+				waived: "已跳过（暂不处理该分支，请切换其它方向）",
+			};
+			const verdictSteerMsg = `[画布节点人工裁决 | 节点: ${node.label} (${node.id}) → ${verdictNoticeMap[verdict]}]`;
+			const subSteer = await steerNodeSubagent(node.id, verdictSteerMsg, { recordHint: false, author: "human" });
+			if (subSteer.steered) {
+				steered = true;
+				steeredTarget = "subagent";
+			} else {
+				const mainSteer = await runtime.steerRunningWorkspaceMainSessions(ws.id, verdictSteerMsg);
+				if (mainSteer.steered) {
+					steered = true;
+					steeredTarget = "main_session";
+				}
+			}
+		}
 		runtime.broadcastWorkspaceDelta(ws.id, { upsertNodes: [updated] });
 		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
-		return c.json({ ok: true, node: updated, graph });
+		return c.json({ ok: true, node: updated, steered, steeredTarget, graph });
+	});
+
+	// ── Command-Chain Deep-Dive Request (Routes via Planner -> Owning Leader; NEVER bypasses Leader) ──
+
+	app.post("/api/workspaces/:id/ops/nodes/:nodeId/request-deep-dive", async (c) => {
+		const ws = getWorkspaceById(c.req.param("id"));
+		if (!ws) return c.json({ error: "Workspace not found" }, 404);
+		const node = findWorkspaceNode(ws.id, c.req.param("nodeId"));
+		if (!node) return c.json({ error: "Node not found" }, 404);
+		const body = (await c.req.json().catch(() => ({}))) as {
+			reason?: string;
+			domain?: string;
+			author?: string;
+		};
+		const reason =
+			(body.reason ?? "").trim() ||
+			`请围绕节点「${node.label}」评估是否拆分子分支并行深挖或升格领域 Leader。`;
+		const author: "human" | "planner" = body.author === "planner" ? "planner" : "human";
+		const hintEntryText = `[请 Leader 拆分支深挖${body.domain ? ` / ${body.domain}` : ""}] ${reason}`;
+		const updated = appendOpsNodeHint(node.id, { text: hintEntryText, author });
+		if (!updated) return c.json({ error: "Node not found" }, 404);
+
+		const chainRoute = resolveCanvasHintCommandChain(ws.id, node.id, reason, "deep_dive");
+		let steered = false;
+		let live = false;
+		let runId: string | null = null;
+		let steeredTarget: "leader" | "main_session" | "none" = "none";
+		let steeredSessionIds: string[] = [];
+
+		if (chainRoute) {
+			if (chainRoute.routeType === "owning_leader" && chainRoute.ownerLeaderId) {
+				const liveLeaderSteer = await steerNodeSubagent(chainRoute.ownerLeaderId, chainRoute.envelopeMessage, {
+					recordHint: false,
+					author,
+				});
+				if (liveLeaderSteer.steered) {
+					steered = true;
+					live = true;
+					runId = liveLeaderSteer.runId;
+					steeredTarget = "leader";
+				}
+			}
+			if (!steered) {
+				const mainSteer = await runtime.steerRunningWorkspaceMainSessions(ws.id, chainRoute.envelopeMessage);
+				if (mainSteer.steered) {
+					steered = true;
+					live = true;
+					steeredTarget = chainRoute.routeType === "owning_leader" ? "leader" : "main_session";
+					steeredSessionIds = mainSteer.steeredSessionIds;
+				}
+			}
+		}
+
+		const latestNode = getOpsNodeById(node.id) ?? updated;
+		runtime.broadcastWorkspaceDelta(ws.id, { upsertNodes: [latestNode] });
+		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
+		return c.json({
+			ok: true,
+			node: latestNode,
+			steered,
+			live,
+			runId,
+			steeredTarget,
+			steeredSessionIds,
+			chainRoute: chainRoute
+				? {
+						routeType: chainRoute.routeType,
+						ownerLeaderId: chainRoute.ownerLeaderId,
+						activeWorkerRunId: chainRoute.activeWorkerRunId,
+						boardRev: chainRoute.boardRev,
+					}
+				: null,
+			graph,
+		});
+	});
+
+	// ── One-Click Experience Distillation (Node -> Editable Markdown Draft -> Local Skill / KB) ──
+
+	app.post("/api/workspaces/:id/ops/nodes/:nodeId/distill", async (c) => {
+		const ws = getWorkspaceById(c.req.param("id"));
+		if (!ws) return c.json({ error: "Workspace not found" }, 404);
+		const node = findWorkspaceNode(ws.id, c.req.param("nodeId"));
+		if (!node) return c.json({ error: "Node not found" }, 404);
+		const body = (await c.req.json().catch(() => ({}))) as {
+			targetKind?: "skill" | "kb";
+			domain?: string;
+		};
+		try {
+			const draft = distillNodeToExperienceCard({
+				workspaceId: ws.id,
+				nodeId: node.id,
+				targetKind: body.targetKind,
+				domain: body.domain,
+			});
+			return c.json({ ok: true, draft });
+		} catch (err) {
+			return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+		}
+	});
+
+	app.post("/api/workspaces/:id/ops/distill/save", async (c) => {
+		const ws = getWorkspaceById(c.req.param("id"));
+		if (!ws) return c.json({ error: "Workspace not found" }, 404);
+		const body = (await c.req.json().catch(() => ({}))) as {
+			slug?: string;
+			targetKind?: "skill" | "kb";
+			domain?: string;
+			markdown?: string;
+		};
+		if (!body.slug?.trim() || !body.markdown?.trim()) {
+			return c.json({ error: "slug and markdown are required" }, 400);
+		}
+		try {
+			const saved = saveDistilledExperienceCard({
+				slug: body.slug.trim(),
+				targetKind: body.targetKind === "kb" ? "kb" : "skill",
+				domain: body.domain?.trim() || "general",
+				markdown: body.markdown,
+			});
+			// Immediately refresh in-memory registries so the distilled card takes effect on the next turn
+			runtime.skillRegistry.invalidateCache();
+			runtime.kbManager.invalidateCache();
+			return c.json({ ...saved }, 201);
+		} catch (err) {
+			return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+		}
 	});
 
 	app.post("/api/workspaces/:id/ops/groups", async (c) => {
@@ -867,17 +1091,25 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 			toolHint?: string;
 			command?: string;
 			stdout?: string;
+			sessionId?: string | null;
 		};
 		if (!body.stdout || !body.stdout.trim()) {
 			return c.json({ error: "stdout is required" }, 400);
 		}
 		const summary = autoIngestSecurityToolOutput({
 			workspaceId: ws.id,
+			sessionId: body.sessionId ?? null,
 			toolHint: body.toolHint,
 			command: body.command,
 			stdout: body.stdout,
 		});
-		const graph = summary.nodesUpserted > 0 ? broadcastFullGraph(ws.id) : runtime.opsGraph.getWorkspaceGraph(ws.id);
+		if (summary.nodesUpserted > 0) {
+			broadcastFullGraph(ws.id);
+		}
+		const graph = runtime.opsGraph.getWorkspaceGraph(
+			ws.id,
+			body.sessionId ? { sessionId: body.sessionId, scopeMode: "session" } : undefined,
+		);
 		return c.json({ ok: true, summary, graph });
 	});
 }

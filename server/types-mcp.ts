@@ -27,6 +27,18 @@ export interface McpErrorInfo {
 	rawDetail?: string;
 }
 
+export type McpOAuthStatus = "none" | "needs_auth" | "authorized" | "expired";
+
+export interface McpOAuthState {
+	status: McpOAuthStatus;
+	authorized: boolean;
+	hasRefreshToken: boolean;
+	expiresAt: number | null;
+	scope?: string;
+	authorizationServer?: string;
+	clientIdSource?: string;
+}
+
 export interface McpProbeSnapshot {
 	probeStatus: McpProbeStatus;
 	lastProbedAt: string | null;

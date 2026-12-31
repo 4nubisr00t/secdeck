@@ -37,7 +37,25 @@ const NON_SECURITY_DEFAULT_OFF = new Set([
 	"academic-paper-reviewer",
 	"academic-pipeline",
 	"chrome-cdp",
+	"deep-research",
+	"enhanced-web-search",
+	"info-collection",
+	"model-osint",
+	"prompt-engineer",
+	"skill-creator",
+	"video-understanding",
 ]);
+
+export type SkillTier = "starter" | "leader" | "worker";
+
+const DOMAIN_SKILL_KEYWORDS: Record<string, string[]> = {
+	reverse: ["reverse", "re", "ghidra", "ida", "binary", "elf", "pe", "asm", "upx", "unpack", "vm", "decompile", "keygen"],
+	pwn: ["pwn", "heap", "rop", "glibc", "tcache", "gdb", "pwndbg", "shellcode", "overflow", "canary", "got", "plt", "fmt"],
+	web: ["web", "sqli", "xss", "ssrf", "idor", "jwt", "oauth", "ssti", "http", "spring", "shiro", "api", "graphql", "rce", "deserial"],
+	crypto: ["crypto", "aes", "rsa", "ecc", "lattice", "z3", "sage", "hash", "xor", "cipher", "prng", "padding"],
+	mobile: ["mobile", "android", "apk", "frida", "wxapkg", "ios", "miniprogram"],
+	misc: ["misc", "forensics", "pcap", "stego", "memory", "volatility", "disk", "osint"],
+};
 
 export interface DiscoveredSkillItem {
 	name: string;
@@ -378,6 +396,86 @@ export class SkillRegistry {
 	invalidateCache(sourceId?: string): void {
 		if (sourceId) this.scanCache.delete(sourceId);
 		else this.scanCache.clear();
+	}
+
+	/**
+	 * Role-tiered concise Skill index (v4 architecture):
+	 * - `starter`: 0 skills (clean entry/triage without prompt bloat)
+	 * - `leader`: domain-filtered curated index (<= 12 lines: name | 1-line desc | filePath)
+	 * - `worker`: task-matched pointers only (<= 2 lines, strictly requiring positive match)
+	 * The model loads full SKILL.md content on demand via `read` or `skill_read`.
+	 */
+	buildRoleSkillIndex(
+		workspaceId: string,
+		opts: {
+			tier: SkillTier;
+			domain?: string;
+			taskQuery?: string;
+			maxItems?: number;
+		},
+	): string {
+		if (opts.tier === "starter") return "";
+		const { skills } = this.listWorkspaceSkillBundles(workspaceId);
+		const pool = skills.filter((s) => s.enabled && !s.disableModelInvocation);
+		if (pool.length === 0) return "";
+
+		const domainKey = (opts.domain || "").trim().toLowerCase();
+		const domainHints = DOMAIN_SKILL_KEYWORDS[domainKey] ?? (domainKey ? [domainKey] : []);
+		const queryTokens = `${opts.taskQuery || ""} ${opts.domain || ""}`
+			.toLowerCase()
+			.split(/[^a-z0-9\u4e00-\u9fff_-]+/)
+			.map((t) => t.trim())
+			.filter((t) => t.length >= 2);
+		const allTokens = Array.from(new Set([...domainHints, ...queryTokens])).slice(0, 32);
+
+		const scored = pool.map((item) => {
+			const nameLower = item.name.toLowerCase();
+			const descLower = item.description.toLowerCase();
+			const pathLower = item.filePath.toLowerCase();
+			let score = 0;
+			if (pathLower.includes(`${path.sep}distilled${path.sep}`) || pathLower.includes("/distilled/")) {
+				score += 2;
+			}
+			for (const tok of allTokens) {
+				if (nameLower.includes(tok)) score += 5;
+				else if (pathLower.includes(tok)) score += 3;
+				else if (descLower.includes(tok)) score += 2;
+			}
+			return { item, score };
+		});
+
+		const limit = opts.tier === "worker" ? Math.min(2, opts.maxItems ?? 2) : Math.min(12, opts.maxItems ?? 12);
+		let selected: DiscoveredSkillItem[];
+		if (opts.tier === "worker") {
+			selected = scored
+				.filter((x) => x.score >= 3)
+				.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name))
+				.slice(0, limit)
+				.map((x) => x.item);
+		} else {
+			const matched = scored
+				.filter((x) => x.score > 0)
+				.sort((a, b) => b.score - a.score || a.item.name.localeCompare(b.item.name));
+			selected = (matched.length > 0 ? matched : scored)
+				.slice(0, limit)
+				.map((x) => x.item);
+		}
+
+		if (selected.length === 0) return "";
+		const lines = selected.map((s) => {
+			const oneLineDesc = (s.description || s.bundleId || "playbook")
+				.replace(/\s+/g, " ")
+				.trim()
+				.slice(0, 72);
+			return `- ${s.name} | ${oneLineDesc} | ${s.filePath}`;
+		});
+		const domainAttr = domainKey ? ` domain="${domainKey}"` : "";
+		return [
+			`<role_skill_index tier="${opts.tier}"${domainAttr}>`,
+			...lines,
+			"(按需用 read 读取具体路径，严禁一次性预读全部技能)",
+			"</role_skill_index>",
+		].join("\n");
 	}
 
 	listWorkspaceSkillBundles(workspaceId: string): {

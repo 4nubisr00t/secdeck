@@ -236,5 +236,5 @@
     "canvas_record_capability",
     "report_finding"
   ],
-  "promptAddon": "偏移优先以 cyclic/pattern 实测，保护面以 ELF/PE 结构或 checksec 为准，seccomp 以 dump 为准，避免直接按源码长度估算。建议先用 pwndbg-mcp 复核偏移、内存布局与 libc 身份，再写最小 PoC 并连续复现 3 次；长时调试放在后台任务中。把原语链、关键地址/偏移、libc 版本与利用阶段用 canvas_upsert_node 记为节点并按调用/利用关系连线，成簇后用 canvas_group_nodes 收敛；稳定利用、可复用原语或环境缺口用 canvas_record_capability 沉淀。"
+  "promptAddon": "偏移优先以 cyclic/pattern 与 GDB/pwndbg 实测为准，保护面以 readelf/checksec 结构为准，seccomp 以 seccomp-tools dump 为准，避免拍脑袋估算。若工作区已连通反编译 MCP（ghidra-reva-mcp / ida-pro-mcp），先用反编译 MCP 迅速读完 main 及菜单/交互函数 C 伪代码定位漏洞原语（注意 Windows 宿主侧传 Windows 路径，Ghidra PIE 地址减 0x100000 为文件偏移），再立刻切 pwndbg-mcp（load_executable + execute_command）或 WSL gdb（breakrva <vaddr>）实测偏移、栈对齐（x86-64 16 字节对齐）与 libc/PIE 泄露；若题目附带 libc/ld，先拷贝副本用 patchelf --set-interpreter + --set-rpath 打补丁并用 ldd 复核（不要破坏原文件）。在大型 libc（尤其是 AArch64 等跨架构 libc）上搜索 gadget 务必优先使用 `ROPgadget --binary <file> --depth 6 --only \"...\"`（通常 <1s），避免对大 libc 跑 `ropper` 导致假死超时。严禁直接用 `bash` 偷读本地 `flag` 充当验证，必须通过可一键复现的 pwntools 脚本（如 `.scratch/exp.py`）真实打通目标二进制并从漏洞拿到的 shell/ORW 中读出 `flag`。把原语链、关键地址/偏移、libc 版本与验证证据用 canvas_upsert_node / canvas_record_capability 沉淀。"
 }

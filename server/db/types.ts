@@ -73,15 +73,18 @@ export interface McpServerRow {
 	transport: McpTransport;
 	command: string | null;
 	args_json: string;
+	env_json?: string;
 	url: string | null;
 	headers_json: string;
 	enabled: number;
+	is_global?: number;
 	disabled_tools_json: string;
 	probe_status?: string;
 	last_probed_at?: string | null;
 	latency_ms?: number | null;
 	discovered_tools_json?: string;
 	last_error_json?: string;
+	oauth_json?: string;
 	created_at: number;
 	updated_at: number;
 }
@@ -244,11 +247,17 @@ export interface OpsNodeRow {
 	updated_at: number;
 	subagent_run_id: string | null;
 	branch_session_id: string | null;
+	session_id?: string | null;
 	group_id: string | null;
 	is_collapsed: number;
 	human_verdict: HumanVerdict;
 	human_hints_json: string;
 	domain_payload_json: string;
+	owner_leader_id?: string | null;
+	claimed_by_run_id?: string | null;
+	claimed_by_role?: string | null;
+	claim_expires_at?: number | null;
+	board_rev?: number;
 }
 
 export interface OpsEdgeRow {

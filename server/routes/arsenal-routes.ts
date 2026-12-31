@@ -1,7 +1,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Hono } from "hono";
-import { IDAPRO_MCP_PATH } from "../config.js";
+import { HOST, IDAPRO_MCP_PATH, PORT } from "../config.js";
+import { isAllowedOriginHeader } from "../http-security.js";
 import {
 	type McpTransport,
 	deleteMcpServerRow,
@@ -121,9 +122,11 @@ export function registerArsenalRoutes(app: Hono, ctx: RouteContext): void {
 			transport?: McpTransport;
 			command?: string;
 			args?: string[];
+			env?: Record<string, string>;
 			url?: string;
 			headers?: Record<string, string>;
 			enabled?: boolean;
+			is_global?: boolean;
 		};
 		if (!body.name?.trim()) return c.json({ error: "MCP server name is required" }, 400);
 		const row = insertMcpServer({
@@ -132,11 +135,16 @@ export function registerArsenalRoutes(app: Hono, ctx: RouteContext): void {
 			transport: body.transport === "http" ? "http" : "stdio",
 			command: body.command ?? null,
 			args: Array.isArray(body.args) ? body.args : [],
+			env: body.env && typeof body.env === "object" && !Array.isArray(body.env) ? body.env : {},
 			url: body.url ?? null,
 			headers: body.headers ?? {},
 			enabled: body.enabled !== false,
+			is_global: Boolean(body.is_global),
 		});
 		const state = await runtime.mcpManager.connectServer(row, ws.root_dir);
+		if (row.is_global) {
+			for (const other of listWorkspaces()) runtime.refreshWorkspaceSessions(other.id);
+		}
 		return c.json({ server: state }, 201);
 	});
 
@@ -148,22 +156,41 @@ export function registerArsenalRoutes(app: Hono, ctx: RouteContext): void {
 		if (!ws) return c.json({ error: "Workspace not found" }, 404);
 		const body = (await c.req.json().catch(() => ({}))) as {
 			enabled?: boolean;
+			is_global?: boolean;
 			name?: string;
+			env?: Record<string, string>;
+			headers?: Record<string, string>;
 			disabled_tools?: string[];
 		};
 		const updated = updateMcpServer(id, {
 			name: body.name,
 			enabled: body.enabled !== undefined ? (body.enabled ? 1 : 0) : undefined,
+			is_global: body.is_global !== undefined ? (body.is_global ? 1 : 0) : undefined,
+			env_json:
+				body.env && typeof body.env === "object" && !Array.isArray(body.env)
+					? JSON.stringify(body.env)
+					: undefined,
+			headers_json:
+				body.headers && typeof body.headers === "object" && !Array.isArray(body.headers)
+					? JSON.stringify(body.headers)
+					: undefined,
 			disabled_tools_json: Array.isArray(body.disabled_tools)
 				? JSON.stringify([...new Set(body.disabled_tools.map(String).filter(Boolean))])
 				: undefined,
 		})!;
 		const state =
-			body.enabled === undefined && body.name === undefined
+			body.enabled === undefined &&
+			body.name === undefined &&
+			body.headers === undefined &&
+			body.env === undefined
 				? (await runtime.mcpManager.ensureWorkspaceServers(ws.id, ws.root_dir)).find((s) => s.server.id === id) ||
 					runtime.mcpManager.listWorkspaceServerStates(ws.id).find((s) => s.server.id === id)!
 				: await runtime.mcpManager.connectServer(updated, ws.root_dir);
-		runtime.refreshWorkspaceSessions(ws.id);
+		if (body.is_global !== undefined || updated.is_global) {
+			for (const other of listWorkspaces()) runtime.refreshWorkspaceSessions(other.id);
+		} else {
+			runtime.refreshWorkspaceSessions(ws.id);
+		}
 		return c.json({ server: state });
 	});
 
@@ -206,7 +233,14 @@ export function registerArsenalRoutes(app: Hono, ctx: RouteContext): void {
 			? parsed.mcpServers
 			: parsed) as Record<
 			string,
-			{ command?: string; args?: string[]; url?: string; headers?: Record<string, string>; enabled?: boolean }
+			{
+				command?: string;
+				args?: string[];
+				env?: Record<string, string>;
+				url?: string;
+				headers?: Record<string, string>;
+				enabled?: boolean;
+			}
 		>;
 		const added = [];
 		for (const [name, cfg] of Object.entries(map)) {
@@ -219,6 +253,7 @@ export function registerArsenalRoutes(app: Hono, ctx: RouteContext): void {
 				transport: isHttp ? "http" : "stdio",
 				command: isHttp ? null : String(cfg.command),
 				args: Array.isArray(cfg.args) ? cfg.args.map(String) : [],
+				env: !isHttp && cfg.env && typeof cfg.env === "object" && !Array.isArray(cfg.env) ? cfg.env : {},
 				url: isHttp ? String(cfg.url) : null,
 				headers: cfg.headers || {},
 				enabled: cfg.enabled !== false,
@@ -279,6 +314,90 @@ export function registerArsenalRoutes(app: Hono, ctx: RouteContext): void {
 		const ws = getWorkspaceById(existing.workspace_id);
 		if (!ws) return c.json({ error: "Workspace not found" }, 404);
 		const state = await runtime.mcpManager.connectServer(existing, ws.root_dir);
+		return c.json({ server: state });
+	});
+
+	app.post("/api/mcp/:id/oauth/start", async (c) => {
+		const existing = getMcpServerById(c.req.param("id"));
+		if (!existing) return c.json({ error: "MCP server not found" }, 404);
+		const body = (await c.req.json().catch(() => ({}))) as { origin?: string };
+		let baseOrigin = "";
+		if (body.origin && isAllowedOriginHeader(body.origin, HOST)) {
+			baseOrigin = body.origin.trim().replace(/\/+$/, "");
+		} else {
+			const reqHost = c.req.header("host")?.trim() || `127.0.0.1:${PORT}`;
+			baseOrigin = `http://${reqHost}`;
+		}
+		const redirectUri = `${baseOrigin}/api/mcp/oauth/callback`;
+		try {
+			const result = await runtime.mcpManager.startOAuthLogin(existing, redirectUri);
+			return c.json(result);
+		} catch (err) {
+			return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+		}
+	});
+
+	app.get("/api/mcp/oauth/callback", async (c) => {
+		const state = c.req.query("state") || "";
+		const code = c.req.query("code") || "";
+		const error = c.req.query("error") || "";
+		const errorDescription = c.req.query("error_description") || "";
+		console.log(
+			`[mcp-oauth] callback hit: hasState=${Boolean(state)} hasCode=${Boolean(code)} error=${error || "none"}`,
+		);
+
+		const escapeHtml = (text: string) =>
+			String(text || "")
+				.replace(/&/g, "&amp;")
+				.replace(/</g, "&lt;")
+				.replace(/>/g, "&gt;")
+				.replace(/"/g, "&quot;");
+
+		try {
+			const result = await runtime.mcpManager.completeOAuthCallback({
+				state,
+				code,
+				error,
+				errorDescription,
+				resolveCwd: (wsId) => getWorkspaceById(wsId)?.root_dir || process.cwd(),
+			});
+			runtime.refreshWorkspaceSessions(result.workspaceId);
+			const payload = JSON.stringify({
+				type: "secdeck_mcp_oauth_complete",
+				ok: true,
+				serverId: result.serverId,
+				workspaceId: result.workspaceId,
+				serverName: result.serverName,
+				connected: result.state.connected,
+				toolCount: result.state.toolCount,
+			}).replace(/</g, "\\u003c");
+			const title = escapeHtml(result.serverName);
+			const summary = result.state.connected
+				? `已成功授权并连接，发现 ${result.state.toolCount} 个工具。此窗口即将自动关闭…`
+				: `授权令牌已保存，但连接状态为：${escapeHtml(result.state.error || result.state.probeStatus)}`;
+			return c.html(
+				`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>SecDeck MCP OAuth</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1020;color:#e6edf7;font-family:system-ui,-apple-system,sans-serif}.card{max-width:440px;padding:24px 28px;border-radius:14px;border:1px solid rgba(148,163,184,.25);background:#11192e;box-shadow:0 20px 50px rgba(0,0,0,.45)}h2{margin:0 0 8px;font-size:18px;color:#34d399}p{margin:0;line-height:1.6;color:#cbd5e1;font-size:14px}</style></head><body><div class="card"><h2>✓ ${title} OAuth 授权完成</h2><p>${summary}</p></div><script>try{if(window.opener){window.opener.postMessage(${payload},window.location.origin);}}catch(e){}setTimeout(function(){window.close();},900);</script></body></html>`,
+			);
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : String(err);
+			const payload = JSON.stringify({
+				type: "secdeck_mcp_oauth_complete",
+				ok: false,
+				error: msg,
+			}).replace(/</g, "\\u003c");
+			return c.html(
+				`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>SecDeck MCP OAuth 失败</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1020;color:#e6edf7;font-family:system-ui,-apple-system,sans-serif}.card{max-width:460px;padding:24px 28px;border-radius:14px;border:1px solid rgba(248,113,113,.35);background:#11192e}h2{margin:0 0 8px;font-size:18px;color:#f87171}p{margin:0;line-height:1.6;color:#cbd5e1;font-size:14px;word-break:break-word}</style></head><body><div class="card"><h2>✗ MCP OAuth 授权失败</h2><p>${escapeHtml(msg)}</p></div><script>try{if(window.opener){window.opener.postMessage(${payload},window.location.origin);}}catch(e){}</script></body></html>`,
+				400,
+			);
+		}
+	});
+
+	app.post("/api/mcp/:id/oauth/disconnect", async (c) => {
+		const id = c.req.param("id");
+		const existing = getMcpServerById(id);
+		if (!existing) return c.json({ error: "MCP server not found" }, 404);
+		const state = await runtime.mcpManager.disconnectOAuth(id);
+		runtime.refreshWorkspaceSessions(existing.workspace_id);
 		return c.json({ server: state });
 	});
 
@@ -463,6 +582,9 @@ export function registerArsenalRoutes(app: Hono, ctx: RouteContext): void {
 			reasoningModel?: string;
 			fastModel?: string;
 			criticModel?: string;
+			reasoningFallbacks?: string[];
+			fastFallbacks?: string[];
+			criticFallbacks?: string[];
 		};
 		const modelRouting = saveModelTierRouting(body);
 		return c.json({ modelRouting });

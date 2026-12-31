@@ -110,19 +110,19 @@ export class RunScheduler {
 		this.config = {
 			maxGlobalConcurrent: clampInt(
 				partial?.maxGlobalConcurrent,
-				parseEnvInt("SECDECK_MAX_CONCURRENT_RUNS", 8, 1, 32),
+				parseEnvInt("SECDECK_MAX_CONCURRENT_RUNS", 12, 1, 32),
 				1,
 				32,
 			),
 			defaultPerProviderConcurrent: clampInt(
 				partial?.defaultPerProviderConcurrent,
-				parseEnvInt("SECDECK_PROVIDER_CONCURRENCY", 3, 1, 16),
+				parseEnvInt("SECDECK_PROVIDER_CONCURRENCY", 5, 1, 16),
 				1,
 				16,
 			),
 			maxPerWorkspaceConcurrent: clampInt(
 				partial?.maxPerWorkspaceConcurrent,
-				parseEnvInt("SECDECK_WORKSPACE_CONCURRENCY", 6, 1, 32),
+				parseEnvInt("SECDECK_WORKSPACE_CONCURRENCY", 8, 1, 32),
 				1,
 				32,
 			),
@@ -165,6 +165,18 @@ export class RunScheduler {
 	getProviderLimit(provider: string): number {
 		const key = normalizeProvider(provider);
 		return this.config.providerLimits?.[key] ?? this.config.defaultPerProviderConcurrent;
+	}
+
+	/**
+	 * Returns true when a provider is currently in 429 cooldown OR has reached its
+	 * per-provider concurrency ceiling (used by multi-provider fallback overflow pools).
+	 */
+	isProviderSaturatedOrCooling(provider: string): boolean {
+		const key = normalizeProvider(provider);
+		const cd = this.cooldownByProvider.get(key);
+		if (cd && cd.until > Date.now()) return true;
+		const active = this.activeByProvider.get(key) ?? 0;
+		return active >= this.getProviderLimit(key);
 	}
 
 	setWorkspaceBudget(workspaceId: string, budget: Partial<WorkspaceBudgetConfig>): WorkspaceBudgetConfig {

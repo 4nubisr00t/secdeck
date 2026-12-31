@@ -9,6 +9,7 @@ import { QuickStartGuideModal } from "./components/guide/QuickStartGuideModal";
 import { OpsGraphPanel } from "./components/ops/OpsGraphPanel";
 import { PreviewPanel } from "./components/preview/PreviewPanel";
 import { WorkspaceCompanionRail } from "./components/right-workspace/WorkspaceCompanionRail";
+import { ExportLogModal } from "./components/session/ExportLogModal";
 import { FolderPickerModal } from "./components/session/FolderPickerModal";
 import { NewSessionModal } from "./components/session/NewSessionModal";
 import { SettingsModalShell } from "./components/settings/SettingsModalShell";
@@ -103,9 +104,9 @@ export function App() {
 	}, []);
 
 	useEffect(() => {
-		// Always reset previous session turns immediately on switch so stale messages never linger
-		// while the next session's WebSocket snapshot loads.
-		resetSessionRuntimeState();
+		// Restore cached turns immediately or enter skeleton loading state on session switch
+		// so EmptyStage never flashes while a long conversation is loading.
+		resetSessionRuntimeState(activeSessionId);
 		if (!activeSessionId) {
 			setWsConnected(false);
 			return;
@@ -235,31 +236,35 @@ export function App() {
 
 	const handleExportSession = useCallback(
 		async (sessionId?: string) => {
-			const targetId = sessionId || useWorkbenchStore.getState().activeSessionId;
+			const st = useWorkbenchStore.getState();
+			const targetId = sessionId || st.activeSessionId;
 			if (!targetId) {
 				showToast("当前没有可导出的会话");
 				return;
 			}
-			try {
-				const res = await api.exportSessionMarkdown(targetId);
-				const filename = res.filename || `session-${targetId}.md`;
-				const blob = new Blob([res.content ?? ""], { type: "text/markdown;charset=utf-8" });
-				const url = URL.createObjectURL(blob);
-				const link = document.createElement("a");
-				link.href = url;
-				link.download = filename;
-				link.style.display = "none";
-				document.body.appendChild(link);
-				link.click();
-				link.remove();
-				setTimeout(() => URL.revokeObjectURL(url), 1000);
-				showToast(`已导出 Markdown：${filename}`);
-			} catch (err) {
-				showToast(`导出会话失败：${err instanceof Error ? err.message : String(err)}`);
-			}
+			const row =
+				st.sessions.find((s) => s.id === targetId) ||
+				Object.values(st.sessionsByWorkspace)
+					.flat()
+					.find((s) => s.id === targetId);
+			st.openExportModal({
+				kind: "session",
+				sessionId: targetId,
+				title: row?.title,
+			});
 		},
 		[showToast],
 	);
+
+	function handleSelectRoleProfile(profileId: string) {
+		const prev = useWorkbenchStore.getState().currentRoleProfile;
+		if (prev === profileId) return;
+		useWorkbenchStore.setState({ currentRoleProfile: profileId });
+		const sent = sendWs({ type: "set_role_profile", profileId });
+		if (!sent) {
+			useWorkbenchStore.setState({ currentRoleProfile: prev });
+		}
+	}
 
 	function handleSendPrompt(text: string, mode?: "steer" | "followUp", images?: PromptImageAttachment[]) {
 		const sent = sendWs({
@@ -300,7 +305,7 @@ export function App() {
 							useWorkbenchStore.setState({ thinkingLevel: level });
 							sendWs({ type: "set_thinking_level", level });
 						}}
-						onSelectRoleProfile={(profileId: string) => sendWs({ type: "set_role_profile", profileId })}
+						onSelectRoleProfile={handleSelectRoleProfile}
 					/>
 				</RegionalErrorBoundary>
 
@@ -344,12 +349,16 @@ export function App() {
 				<FolderPickerModal />
 			</RegionalErrorBoundary>
 
+			<RegionalErrorBoundary region="导出日志">
+				<ExportLogModal />
+			</RegionalErrorBoundary>
+
 			<RegionalErrorBoundary region="命令面板">
 				<CommandPalette
 					onNewSession={handleCreateSession}
 					onCompactSession={() => sendWs({ type: "compact" })}
 					onSelectModel={(provider, modelId) => sendWs({ type: "set_model", provider, modelId })}
-					onSelectRoleProfile={(profileId) => sendWs({ type: "set_role_profile", profileId })}
+					onSelectRoleProfile={handleSelectRoleProfile}
 					onExportSession={handleExportSession}
 				/>
 			</RegionalErrorBoundary>

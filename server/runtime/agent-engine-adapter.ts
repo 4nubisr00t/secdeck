@@ -22,6 +22,7 @@ export interface EnginePromptOptions {
 }
 
 export interface EngineCreateSessionParams {
+	sessionId?: string;
 	cwd: string;
 	agentDir: string;
 	authStorage: AuthStorage;

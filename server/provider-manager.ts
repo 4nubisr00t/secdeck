@@ -50,6 +50,7 @@ export interface UserPreferences {
 	defaultModel: string;
 	pinnedModels: string[];
 	compactThresholdPct: number;
+	webSearchEnabled: boolean;
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -58,6 +59,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
 	defaultModel: "",
 	pinnedModels: [],
 	compactThresholdPct: 82,
+	webSearchEnabled: true,
 };
 
 const USER_PREFERENCES_SETTING_KEY = "user_preferences";
@@ -76,7 +78,11 @@ function normalizeUserPreferences(raw: unknown): UserPreferences {
 	const compactThresholdPct = Number.isFinite(rawThreshold) && rawThreshold > 0
 		? Math.min(99, Math.max(1, Math.round(rawThreshold)))
 		: DEFAULT_USER_PREFERENCES.compactThresholdPct;
-	return { theme, defaultLayoutMode, defaultModel, pinnedModels, compactThresholdPct };
+	const webSearchEnabled =
+		typeof rec.webSearchEnabled === "boolean"
+			? rec.webSearchEnabled
+			: DEFAULT_USER_PREFERENCES.webSearchEnabled;
+	return { theme, defaultLayoutMode, defaultModel, pinnedModels, compactThresholdPct, webSearchEnabled };
 }
 
 export function getUserPreferences(): UserPreferences {
@@ -539,9 +545,16 @@ export class ProviderManager {
 			if (id && !orderedIds.includes(id)) orderedIds.push(id);
 		};
 
+		// Place configured custom relays (e.g. helunox / user relays) at the very top so they are
+		// immediately visible in Settings -> Providers ahead of unconfigured built-in presets.
+		const dbList = Array.from(dbConfigs.values()).sort((a, b) => {
+			const customDiff = (b.is_custom ? 1 : 0) - (a.is_custom ? 1 : 0);
+			if (customDiff !== 0) return customDiff;
+			return (b.updated_at || 0) - (a.updated_at || 0);
+		});
+		for (const cfg of dbList) pushId(cfg.id);
 		for (const preset of PROVIDER_PRESETS) pushId(preset.id);
 		for (const id of Object.keys(piProviders)) pushId(id);
-		for (const id of dbConfigs.keys()) pushId(id);
 
 		return orderedIds.map((id) => {
 			const dbCfg = dbConfigs.get(id);

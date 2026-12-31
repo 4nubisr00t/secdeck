@@ -1,13 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-	BookOpen,
-	Boxes,
+	Blocks,
 	Cpu,
 	FolderKanban,
 	Globe,
 	Plug,
 	Search,
-	Server,
 	Settings,
 	Settings2,
 	ShieldCheck,
@@ -18,35 +16,65 @@ import { api } from "../../api";
 import { type SettingsTab, useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { ApprovalMode } from "../../types";
 import { BrowserSettingsTab } from "./BrowserSettingsTab";
+import { CapabilitiesSettingsTab, type CapabilitiesInitialMode } from "./CapabilitiesSettingsTab";
 import { GeneralSettingsTab } from "./GeneralSettingsTab";
-import { KbSkillsSettingsTab } from "./KbSkillsSettingsTab";
-import { McpSettingsTab } from "./McpSettingsTab";
-import { PacksRolesSettingsTab } from "./PacksRolesSettingsTab";
 import { ProvidersSettingsPanel } from "./ProvidersSettingsPanel";
 import { RuntimeTelemetryTab } from "./RuntimeTelemetryTab";
 import { SecuritySettingsTab } from "./SecuritySettingsTab";
 import { WorkspaceSettingsTab } from "./WorkspaceSettingsTab";
 
+type CanonicalSettingsTab = "providers" | "assistants" | "workspace" | "security" | "general";
+
 interface NavItemDef {
-	id: SettingsTab;
+	id: CanonicalSettingsTab;
 	label: string;
 	keywords: string;
 	icon: LucideIcon;
 }
 
 const NAV_ITEMS: NavItemDef[] = [
-	{ id: "providers", label: "模型与供应商", keywords: "provider model 模型 供应商 api key deepseek anthropic ollama 本地 路由", icon: Plug },
-	{ id: "runtime", label: "并发调度与评测", keywords: "runtime scheduler concurrency budget trace cache critic routing nmap checksec 调度 并发 预算 评测 异构", icon: Cpu },
-	{ id: "workspace", label: "工作区与执行环境", keywords: "workspace 工作区 创建 切换 scope agents.md 目录 execution wsl docker 执行后端 容器 .secdeck source", icon: FolderKanban },
-	{ id: "assistants", label: "武器库与执行原型", keywords: "assistant archetype role profile toolpack pack 能力包 武器库 执行原型 子代理 subagent 技能装配 skills prompt sec-arsenal", icon: Boxes },
-	{ id: "mcp", label: "MCP 工具服务", keywords: "mcp server stdio http json idapro 工具 服务 预设", icon: Server },
-	{ id: "kb", label: "知识库与技能", keywords: "knowledge kb 知识库 技能 skill 挂载 aikb pentestrag ctf markdown sec-arsenal", icon: BookOpen },
-	{ id: "security", label: "安全与审批", keywords: "approval supervised auto 安全 审批 沙箱 脱敏 policy 护栏", icon: ShieldCheck },
-	{ id: "browser", label: "内置浏览器", keywords: "browser 浏览器 chromium playwright 会话 配置", icon: Globe },
-	{ id: "general", label: "外观与通用", keywords: "general layout theme 通用 外观 主题 布局 重置 内核 模块 版本 快捷键", icon: Settings2 },
+	{
+		id: "providers",
+		label: "模型与路由",
+		keywords: "provider model runtime scheduler concurrency budget trace cache critic routing 模型 供应商 api key deepseek anthropic ollama 路由 并发 调度 评测",
+		icon: Plug,
+	},
+	{
+		id: "assistants",
+		label: "能力中心",
+		keywords: "capability capabilities toolpack pack mcp server stdio http oauth skill kb knowledge 能力 能力包 武器库 技能 知识库 工具 服务 预设",
+		icon: Blocks,
+	},
+	{
+		id: "workspace",
+		label: "工作区与环境",
+		keywords: "workspace folder scope agents.md execution wsl docker browser chromium playwright 工作区 文件夹 执行后端 容器 浏览器",
+		icon: FolderKanban,
+	},
+	{
+		id: "security",
+		label: "安全与审批",
+		keywords: "approval supervised auto security policy 安全 审批 沙箱 脱敏 护栏",
+		icon: ShieldCheck,
+	},
+	{
+		id: "general",
+		label: "通用与外观",
+		keywords: "general layout theme 通用 外观 主题 布局 重置 快捷键",
+		icon: Settings2,
+	},
 ];
 
-const GLOBAL_SETTINGS_TABS: SettingsTab[] = ["providers", "general", "kb"];
+const GLOBAL_SETTINGS_TABS: CanonicalSettingsTab[] = ["providers", "assistants", "general"];
+
+function mapToCanonicalTab(tab: SettingsTab): CanonicalSettingsTab {
+	if (tab === "runtime") return "providers";
+	if (tab === "mcp" || tab === "kb" || tab === "assistants") return "assistants";
+	if (tab === "browser" || tab === "workspace") return "workspace";
+	if (tab === "security") return "security";
+	if (tab === "general") return "general";
+	return "providers";
+}
 
 export function SettingsModalShell() {
 	const settingsOpen = useWorkbenchStore((s) => s.settingsOpen);
@@ -71,21 +99,35 @@ export function SettingsModalShell() {
 	const [searchQuery, setSearchQuery] = useState("");
 	const [isDirty, setIsDirty] = useState(false);
 	const [dirtyPromptOpen, setDirtyPromptOpen] = useState(false);
+	const [providersSubTab, setProvidersSubTab] = useState<"models" | "runtime">("models");
+	const [workspaceSubTab, setWorkspaceSubTab] = useState<"folder" | "browser">("folder");
 	const activeWorkspace = workspaces.find((w) => w.id === activeWsId) || null;
+	const canonicalTab = mapToCanonicalTab(settingsTab);
+
+	// Sync sub-tab automatically when opened via legacy tab keys (e.g. openSettings("mcp"), openSettings("runtime"))
+	useEffect(() => {
+		if (settingsTab === "runtime") setProvidersSubTab("runtime");
+		else if (settingsTab === "providers") setProvidersSubTab("models");
+		if (settingsTab === "browser") setWorkspaceSubTab("browser");
+		else if (settingsTab === "workspace") setWorkspaceSubTab("folder");
+	}, [settingsTab]);
+
+	const capabilitiesInitialMode: CapabilitiesInitialMode =
+		settingsTab === "mcp" ? "global-mcp" : settingsTab === "kb" ? "global-skills" : "packs";
 
 	const handleDirtyChange = useCallback((dirty: boolean) => {
 		setIsDirty(dirty);
 	}, []);
 
 	const handleSelectTab = useCallback(
-		(tab: SettingsTab) => {
-			if (tab !== settingsTab) {
+		(tab: CanonicalSettingsTab) => {
+			if (tab !== canonicalTab) {
 				setIsDirty(false);
 				setDirtyPromptOpen(false);
 			}
 			setSettingsTab(tab);
 		},
-		[setSettingsTab, settingsTab],
+		[setSettingsTab, canonicalTab],
 	);
 
 	const requestClose = useCallback(() => {
@@ -136,7 +178,7 @@ export function SettingsModalShell() {
 
 	if (!settingsOpen) return null;
 
-	const activeNavItem = NAV_ITEMS.find((i) => i.id === settingsTab);
+	const activeNavItem = NAV_ITEMS.find((i) => i.id === canonicalTab);
 	const activeTabLabel = activeNavItem?.label || "系统设置";
 	const ActiveTabIcon = activeNavItem?.icon;
 
@@ -153,7 +195,7 @@ export function SettingsModalShell() {
 		}
 	}
 
-	const isGlobalSettingsTab = GLOBAL_SETTINGS_TABS.includes(settingsTab);
+	const isGlobalSettingsTab = GLOBAL_SETTINGS_TABS.includes(canonicalTab);
 
 	return (
 		<div className="settings-backdrop" id="settingsModal" onClick={requestClose}>
@@ -208,9 +250,7 @@ export function SettingsModalShell() {
 							placeholder="搜索设置项..."
 							aria-label="搜索设置项"
 							style={{ paddingLeft: "27px" }}
-							onChange={(e) => {
-								setSearchQuery(e.currentTarget.value);
-							}}
+							onChange={(e) => setSearchQuery(e.currentTarget.value)}
 							onKeyDown={(e) => {
 								if (e.key === "Enter") {
 									e.preventDefault();
@@ -244,9 +284,9 @@ export function SettingsModalShell() {
 										key={item.id}
 										type="button"
 										role="tab"
-										aria-selected={settingsTab === item.id}
+										aria-selected={canonicalTab === item.id}
 										id={`settingsTab${item.id.charAt(0).toUpperCase()}${item.id.slice(1)}`}
-										className={`settings-nav-item${settingsTab === item.id ? " active" : ""}`}
+										className={`settings-nav-item${canonicalTab === item.id ? " active" : ""}`}
 										onClick={() => handleSelectTab(item.id)}
 									>
 										<ItemIcon size={15} strokeWidth={1.65} aria-hidden="true" />
@@ -265,13 +305,9 @@ export function SettingsModalShell() {
 
 				<div className="settings-main">
 					{dirtyPromptOpen && isDirty && (
-						<div
-							className="settings-dirty-banner"
-							role="alertdialog"
-							aria-label="未保存修改提醒"
-						>
+						<div className="settings-dirty-banner" role="alertdialog" aria-label="未保存修改提醒">
 							<span className="settings-dirty-banner-text">
-								当前有未保存的修改（API Key 或角色配置），关闭将丢失更改。
+								当前有未保存的修改，关闭将丢失更改。
 							</span>
 							<div className="settings-dirty-banner-actions">
 								<button
@@ -310,66 +346,103 @@ export function SettingsModalShell() {
 							{activeTabLabel}
 						</h2>
 						{isGlobalSettingsTab ? (
-							<span
-								className="badge"
-								title="该页配置为全局配置，所有工作区共享"
-							>
-								全局配置 · 所有工作区共享
+							<span className="badge" title="全局默认配置，所有文件夹工作区共享">
+								全局优先 · 所有文件夹共享
 							</span>
 						) : (
 							<span className="mono-sm">
-								{activeWorkspace
-									? `${activeWorkspace.name} (/${activeWorkspace.slug})`
-									: "未选择工作区"}
+								{activeWorkspace ? `${activeWorkspace.name} (${activeWorkspace.root_dir})` : "未选择文件夹"}
 							</span>
 						)}
 					</header>
 
 					<div className="settings-main-body">
-						{settingsTab === "providers" && (
-							<ProvidersSettingsPanel
-								providers={providers}
-								models={models}
-								modelRouting={modelRouting}
-								setProvidersAndModels={setProvidersAndModels}
-								setModelRouting={setModelRouting}
-								showToast={showToast}
-								onDirtyChange={handleDirtyChange}
-							/>
+						{canonicalTab === "providers" && (
+							<div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+								<div className="canvas-scope-seg" style={{ alignSelf: "flex-start" }}>
+									<button
+										type="button"
+										className={`canvas-scope-btn${providersSubTab === "models" ? " is-active" : ""}`}
+										style={{ height: 27, padding: "0 10px" }}
+										onClick={() => setProvidersSubTab("models")}
+									>
+										供应商与模型
+									</button>
+									<button
+										type="button"
+										className={`canvas-scope-btn${providersSubTab === "runtime" ? " is-active" : ""}`}
+										style={{ display: "inline-flex", alignItems: "center", gap: 4, height: 27, padding: "0 10px" }}
+										onClick={() => setProvidersSubTab("runtime")}
+									>
+										<Cpu size={12} strokeWidth={1.7} />
+										<span>并发调度与评测</span>
+									</button>
+								</div>
+								{providersSubTab === "models" ? (
+									<ProvidersSettingsPanel
+										providers={providers}
+										models={models}
+										modelRouting={modelRouting}
+										setProvidersAndModels={setProvidersAndModels}
+										setModelRouting={setModelRouting}
+										showToast={showToast}
+										onDirtyChange={handleDirtyChange}
+									/>
+								) : (
+									<RuntimeTelemetryTab />
+								)}
+							</div>
 						)}
 
-						{settingsTab === "runtime" && <RuntimeTelemetryTab />}
-
-						{settingsTab === "workspace" && <WorkspaceSettingsTab />}
-
-						{settingsTab === "assistants" && (
-							<PacksRolesSettingsTab onDirtyChange={handleDirtyChange} />
+						{canonicalTab === "assistants" && (
+							<CapabilitiesSettingsTab key={settingsTab} initialMode={capabilitiesInitialMode} />
 						)}
 
-						{settingsTab === "mcp" && <McpSettingsTab />}
+						{canonicalTab === "workspace" && (
+							<div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+								<div className="canvas-scope-seg" style={{ alignSelf: "flex-start" }}>
+									<button
+										type="button"
+										className={`canvas-scope-btn${workspaceSubTab === "folder" ? " is-active" : ""}`}
+										style={{ height: 27, padding: "0 10px" }}
+										onClick={() => setWorkspaceSubTab("folder")}
+									>
+										文件夹与执行环境
+									</button>
+									<button
+										type="button"
+										className={`canvas-scope-btn${workspaceSubTab === "browser" ? " is-active" : ""}`}
+										style={{ display: "inline-flex", alignItems: "center", gap: 4, height: 27, padding: "0 10px" }}
+										onClick={() => setWorkspaceSubTab("browser")}
+									>
+										<Globe size={12} strokeWidth={1.7} />
+										<span>内置浏览器</span>
+									</button>
+								</div>
+								{workspaceSubTab === "folder" ? (
+									<WorkspaceSettingsTab />
+								) : (
+									<BrowserSettingsTab
+										activeWorkspace={activeWorkspace}
+										activeWsId={activeWsId}
+										browserState={browserState}
+										onCloseSettings={closeSettings}
+										onOpenBrowserPreview={() => openPreview("browser")}
+										onBrowserStateChange={setBrowserState}
+										onToast={showToast}
+									/>
+								)}
+							</div>
+						)}
 
-						{settingsTab === "kb" && <KbSkillsSettingsTab />}
-
-						{settingsTab === "security" && (
+						{canonicalTab === "security" && (
 							<SecuritySettingsTab
 								activeWorkspace={activeWorkspace}
 								onToggleMode={handleToggleMode}
 							/>
 						)}
 
-						{settingsTab === "browser" && (
-							<BrowserSettingsTab
-								activeWorkspace={activeWorkspace}
-								activeWsId={activeWsId}
-								browserState={browserState}
-								onCloseSettings={closeSettings}
-								onOpenBrowserPreview={() => openPreview("browser")}
-								onBrowserStateChange={setBrowserState}
-								onToast={showToast}
-							/>
-						)}
-
-						{settingsTab === "general" && <GeneralSettingsTab />}
+						{canonicalTab === "general" && <GeneralSettingsTab />}
 					</div>
 				</div>
 			</div>

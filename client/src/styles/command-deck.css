@@ -934,6 +934,444 @@ textarea.input-control {
   }
 }
 
+/* ── Non-Overlapping Composer Flow & Compact Balanced Toolbar ────────────── */
+.chat-stage .composer-dock {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  flex-shrink: 0;
+  padding: 8px 20px 14px;
+  background: var(--bg);
+  border-top: 1px solid var(--border-subtle);
+  pointer-events: auto;
+}
+
+.chat-stage .chat-column {
+  padding: 16px 20px 24px;
+}
+
+.chat-stage .composer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  flex-wrap: wrap;
+}
+
+.chat-stage .composer-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  row-gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.chat-stage .composer-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+@media (max-width: 1440px) {
+  .app-stage[data-mode="split"] .composer-toolbar {
+    flex-wrap: wrap;
+    gap: 5px 6px;
+  }
+
+  .app-stage[data-mode="split"] .model-picker-root .model-trigger-provider {
+    display: none;
+  }
+
+  .app-stage[data-mode="split"] .model-trigger-btn {
+    max-width: 148px;
+    padding: 0 6px;
+    gap: 4px;
+  }
+
+  .app-stage[data-mode="split"] .thinking-trigger-pill,
+  .app-stage[data-mode="split"] .glass-select-trigger {
+    padding: 0 7px;
+    gap: 4px;
+  }
+
+  .app-stage[data-mode="split"] #btnContextCompact {
+    min-width: 58px !important;
+    flex: 0 1 64px !important;
+  }
+
+  .app-stage[data-mode="split"] .btn-send {
+    padding: 0 10px;
+  }
+}
+
+/* ── Unified Frosted-Glass SelectPopover (Replaces Raw OS <select>) ─────── */
+.glass-select-root {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.glass-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--bg-surface) 88%, transparent);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    box-shadow 180ms ease;
+}
+
+.glass-select-trigger:hover:not(:disabled),
+.glass-select-trigger.is-open {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.glass-select-trigger:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.glass-select-trigger:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.glass-select-icon {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.glass-select-caret {
+  opacity: 0.7;
+  flex-shrink: 0;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.glass-select-trigger.is-open .glass-select-caret {
+  transform: rotate(180deg);
+}
+
+.glass-select-trigger.canvas-hud-popover-trigger {
+  height: 28px;
+  border-color: transparent;
+  background: transparent;
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+
+.glass-select-trigger.canvas-hud-popover-trigger:hover,
+.glass-select-trigger.canvas-hud-popover-trigger.is-open {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.glass-select-popover {
+  position: absolute;
+  z-index: calc(var(--z-popover, 60) + 6);
+  padding: 7px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-elevated) 94%, transparent);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  box-shadow:
+    0 18px 42px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  animation: thinking-popover-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.glass-select-popover.is-top {
+  bottom: calc(100% + 8px);
+  transform-origin: bottom left;
+}
+
+.glass-select-popover.is-bottom {
+  top: calc(100% + 8px);
+  transform-origin: top left;
+}
+
+.glass-select-popover.is-align-left {
+  left: 0;
+}
+
+.glass-select-popover.is-align-right {
+  right: 0;
+}
+
+.glass-select-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 6px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.glass-select-head-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.glass-select-head-tag {
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  background: rgba(var(--accent-rgb), 0.14);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 650;
+}
+
+.glass-select-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.glass-select-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.glass-select-item:hover,
+.glass-select-item.is-focused {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.glass-select-item.is-selected {
+  background: rgba(var(--accent-rgb), 0.10);
+  border-color: rgba(var(--accent-rgb), 0.38);
+}
+
+.glass-select-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.glass-select-item.is-selected .glass-select-item-icon {
+  border-color: rgba(var(--accent-rgb), 0.35);
+  color: var(--accent);
+}
+
+.glass-select-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.glass-select-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.glass-select-item-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.glass-select-item-tag {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.glass-select-item-desc {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.glass-select-item-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+/* ── Canvas HUD Overflow Fix, Session/Workspace Scope Pill & Layering ───── */
+.ops-canvas-wrap .canvas-hud {
+  overflow: visible;
+  max-width: calc(100% - 16px);
+  box-sizing: border-box;
+}
+
+.canvas-scope-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--bg);
+  flex-shrink: 0;
+}
+
+.canvas-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, border-color 160ms ease;
+}
+
+.canvas-scope-btn:hover {
+  color: var(--text);
+}
+
+.canvas-scope-btn.is-active {
+  background: rgba(var(--accent-rgb), 0.16);
+  border-color: rgba(var(--accent-rgb), 0.40);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.canvas-session-empty-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 62px;
+  transform: translateX(-50%);
+  z-index: 14;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 28px);
+  padding: 7px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-md);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+/* Guarantee edges stay cleanly behind node cards; hovered edge labels float cleanly above */
+.ops-canvas-wrap .react-flow__edges {
+  z-index: 1;
+}
+
+.ops-canvas-wrap .react-flow__nodes {
+  z-index: 2;
+}
+
+.ops-canvas-wrap .react-flow__edgelabel-renderer {
+  z-index: 35;
+  pointer-events: none;
+}
+
+/* ── Refined Sidebar Workspace Switcher Dropdown ────────────────────────── */
+.ws-switcher-dropdown {
+  left: 8px !important;
+  right: 8px !important;
+  top: calc(100% + 2px) !important;
+  min-width: 0 !important;
+  padding: 6px !important;
+  border-radius: var(--radius-lg) !important;
+  background: color-mix(in srgb, var(--bg-elevated) 95%, transparent) !important;
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.54), inset 0 1px 0 rgba(255, 255, 255, 0.05) !important;
+}
+
+.ws-dropdown-label {
+  padding: 3px 10px 5px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.ws-switcher-dropdown .session-menu-option {
+  padding: 7px 10px;
+  gap: 8px;
+  border-radius: var(--radius-sm);
+}
+
+.ws-switcher-dropdown .session-menu-option.is-current {
+  background: rgba(var(--accent-rgb), 0.10);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* ── Global Cohesive Dark Styling for Secondary Form <select> Controls ──── */
+:root:not([data-theme="light"]) select,
+:root:not([data-theme="light"]) select.select-control,
+:root:not([data-theme="light"]) select.pv-routing-select {
+  color-scheme: dark;
+}
+
+:root:not([data-theme="light"]) select option {
+  background-color: var(--bg-elevated);
+  color: var(--text);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .deck-metric-card,
   .starter-card,
@@ -946,6 +1384,10 @@ textarea.input-control {
   .thinking-trigger-caret,
   .thinking-bar,
   .thinking-option-card,
+  .glass-select-trigger,
+  .glass-select-caret,
+  .glass-select-popover,
+  .glass-select-item,
   .canvas-zoom-dock,
   .canvas-zoom-btn,
   .canvas-zoom-pct,

@@ -251,7 +251,11 @@ export function resolveMcpStdioSpawnSpec(server, {
 } = {}) {
   const command = String(server?.command || "").trim();
   const args = Array.isArray(server?.args) ? server.args : [];
-  const env = { ...baseEnv, ...registryEnv(server), ...(server?.env || {}) };
+  const mergedEnv = { ...baseEnv, ...registryEnv(server), ...(server?.env || {}) };
+  const env = {};
+  for (const [k, v] of Object.entries(mergedEnv)) {
+    if (typeof v === "string") env[k] = v;
+  }
   if (platform !== "win32") return { command, args, env };
 
   const win32Command = resolveWin32Command(command, { env, existsSync });

@@ -117,6 +117,7 @@ db.exec(`
     transport TEXT NOT NULL,
     command TEXT,
     args_json TEXT NOT NULL DEFAULT '[]',
+    env_json TEXT NOT NULL DEFAULT '{}',
     url TEXT,
     headers_json TEXT NOT NULL DEFAULT '{}',
     enabled INTEGER NOT NULL DEFAULT 1,
@@ -304,12 +305,15 @@ export function applySchemaMigrations(): void {
 	ensureColumn("workspaces", "target_source_dir", "TEXT NOT NULL DEFAULT ''");
 	ensureColumn("workspaces", "exec_backend", "TEXT NOT NULL DEFAULT 'host'");
 	ensureColumn("workspaces", "exec_config_json", "TEXT NOT NULL DEFAULT '{}'");
+	ensureColumn("mcp_servers", "env_json", "TEXT NOT NULL DEFAULT '{}'");
+	ensureColumn("mcp_servers", "is_global", "INTEGER NOT NULL DEFAULT 0");
 	ensureColumn("mcp_servers", "disabled_tools_json", "TEXT NOT NULL DEFAULT '[]'");
 	ensureColumn("mcp_servers", "probe_status", "TEXT NOT NULL DEFAULT 'unverified'");
 	ensureColumn("mcp_servers", "last_probed_at", "TEXT");
 	ensureColumn("mcp_servers", "latency_ms", "INTEGER");
 	ensureColumn("mcp_servers", "discovered_tools_json", "TEXT NOT NULL DEFAULT '[]'");
 	ensureColumn("mcp_servers", "last_error_json", "TEXT NOT NULL DEFAULT '{}'");
+	ensureColumn("mcp_servers", "oauth_json", "TEXT NOT NULL DEFAULT '{}'");
 	ensureColumn("sessions", "role_profile", "TEXT NOT NULL DEFAULT 'general'");
 	ensureColumn("provider_configs", "headers_json", "TEXT NOT NULL DEFAULT '{}'");
 	ensureColumn("enabled_models", "max_tokens", "INTEGER NOT NULL DEFAULT 8192");
@@ -317,11 +321,18 @@ export function applySchemaMigrations(): void {
 
 	ensureColumn("ops_nodes", "subagent_run_id", "TEXT");
 	ensureColumn("ops_nodes", "branch_session_id", "TEXT");
+	ensureColumn("ops_nodes", "session_id", "TEXT");
 	ensureColumn("ops_nodes", "group_id", "TEXT");
 	ensureColumn("ops_nodes", "is_collapsed", "INTEGER NOT NULL DEFAULT 0");
 	ensureColumn("ops_nodes", "human_verdict", "TEXT NOT NULL DEFAULT 'unreviewed'");
 	ensureColumn("ops_nodes", "human_hints_json", "TEXT NOT NULL DEFAULT '[]'");
 	ensureColumn("ops_nodes", "domain_payload_json", "TEXT NOT NULL DEFAULT '{}'");
+	ensureColumn("ops_nodes", "owner_leader_id", "TEXT");
+	ensureColumn("ops_nodes", "claimed_by_run_id", "TEXT");
+	ensureColumn("ops_nodes", "claimed_by_role", "TEXT");
+	ensureColumn("ops_nodes", "claim_expires_at", "INTEGER");
+	ensureColumn("ops_nodes", "board_rev", "INTEGER NOT NULL DEFAULT 1");
+	ensureColumn("capability_ledger", "board_rev", "INTEGER NOT NULL DEFAULT 1");
 
 	ensureColumn("subagent_runs", "anchor_node_id", "TEXT");
 	ensureColumn("subagent_runs", "branch_node_id", "TEXT");

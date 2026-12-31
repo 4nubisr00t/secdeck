@@ -42,6 +42,12 @@ export function registerWebSocketRoutes(
 						}
 					};
 
+					// Send instant persisted JSONL history (~3ms) before full AgentSession + MCP warm-up finishes
+					const fastSnapshot = runtime.getFastSessionSnapshot(sessionId);
+					if (fastSnapshot) {
+						sendJson(fastSnapshot);
+					}
+
 					runtime
 						.subscribe(sessionId, sendJson)
 						.then((unsub) => {
