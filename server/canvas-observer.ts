@@ -9,7 +9,7 @@ import {
 	upsertOpsNode,
 } from "./db.js";
 import type { OpsGraphManager } from "./ops-graph.js";
-import { resolveModelForTier } from "./role-profiles.js";
+import { isLocalOnlyProvider, resolveModelForTier } from "./role-profiles.js";
 import { evaluateFindingEvidence } from "./runtime/evidence-gate.js";
 
 export interface ObserverNodeOp {
@@ -70,8 +70,20 @@ export interface CanvasObserverDeps {
 	debounceMs?: number;
 }
 
+export interface CanvasObserverTargetOptions {
+	/** Distinct stream key (e.g. subagent runId) so concurrent workers track independent message cursors. */
+	streamKey?: string;
+	/** Preferred parent OpsNode ID (e.g. subagent branchNodeId) for anchoring newly observed nodes. */
+	preferredParentNodeId?: string | null;
+	/** Human-readable worker/branch role label for observer context. */
+	roleLabel?: string;
+}
+
 interface SessionObserverState {
 	workspaceId: string;
+	sessionId: string;
+	preferredParentNodeId: string | null;
+	roleLabel: string;
 	lastSyncedMsgCount: number;
 	toolsSinceSync: number;
 	inFlight: boolean;
@@ -309,6 +321,7 @@ export function applyObserverOperations(
 	sessionId: string,
 	opsGraph: OpsGraphManager,
 	ops: ObserverOp[],
+	opts?: { preferredParentNodeId?: string | null },
 ): { appliedNodes: number; appliedCapabilities: number; changed: boolean } {
 	if (!ops || ops.length === 0) {
 		return { appliedNodes: 0, appliedCapabilities: 0, changed: false };
@@ -319,8 +332,14 @@ export function applyObserverOperations(
 	const currentGraph = opsGraph.getWorkspaceGraph(workspaceId, { sessionId, scopeMode: "session" });
 
 	const aliasToId = new Map<string, string>();
+	const preferredParent =
+		opts?.preferredParentNodeId && getOpsNodeById(opts.preferredParentNodeId)?.workspace_id === workspaceId
+			? opts.preferredParentNodeId
+			: "";
 	let primaryAssetId =
-		currentGraph.nodes.find((n) => n.node_type === "asset" && n.session_id === sessionId)?.id || "";
+		preferredParent ||
+		currentGraph.nodes.find((n) => n.node_type === "asset" && n.session_id === sessionId)?.id ||
+		"";
 
 	let appliedNodes = 0;
 	let appliedCapabilities = 0;
@@ -394,7 +413,9 @@ export function applyObserverOperations(
 				resolvedParent = "";
 			}
 			if (!resolvedParent) {
-				resolvedParent = nodeType === "asset" ? scopeRootId : primaryAssetId || scopeRootId;
+				resolvedParent =
+					preferredParent ||
+					(nodeType === "asset" ? scopeRootId : primaryAssetId || scopeRootId);
 			}
 			if (resolvedParent && resolvedParent !== nodeId && getOpsNodeById(resolvedParent)) {
 				upsertOpsEdge({
@@ -450,17 +471,29 @@ export class CanvasObserver {
 		this.debounceMs = deps.debounceMs ?? 700;
 	}
 
-	private getOrCreateState(workspaceId: string, sessionId: string, currentMsgCount: number): SessionObserverState {
-		let state = this.sessions.get(sessionId);
+	private getOrCreateState(
+		workspaceId: string,
+		sessionId: string,
+		currentMsgCount: number,
+		opts?: CanvasObserverTargetOptions,
+	): { key: string; state: SessionObserverState } {
+		const key = opts?.streamKey?.trim() || sessionId;
+		let state = this.sessions.get(key);
 		if (!state) {
+			const isSubagentStream = key !== sessionId;
 			const graph = this.deps.opsGraph.getWorkspaceGraph(workspaceId, { sessionId, scopeMode: "session" });
 			const hasExistingNodes = graph.nodes.some((n) => n.node_type !== "scope");
-			// If resuming an already-graphed session, only observe the new tail; if ungraphed, include recent context
-			const initialCursor = hasExistingNodes
-				? Math.max(0, currentMsgCount - 4)
-				: Math.max(0, currentMsgCount - 16);
+			// Subagent streams always start fresh from 0; main sessions resuming an already-graphed session observe the new tail
+			const initialCursor = isSubagentStream
+				? 0
+				: hasExistingNodes
+					? Math.max(0, currentMsgCount - 4)
+					: Math.max(0, currentMsgCount - 16);
 			state = {
 				workspaceId,
+				sessionId,
+				preferredParentNodeId: opts?.preferredParentNodeId ?? null,
+				roleLabel: opts?.roleLabel?.trim() || "",
 				lastSyncedMsgCount: initialCursor,
 				toolsSinceSync: 0,
 				inFlight: false,
@@ -468,9 +501,16 @@ export class CanvasObserver {
 				timer: null,
 				abortController: null,
 			};
-			this.sessions.set(sessionId, state);
+			this.sessions.set(key, state);
+		} else {
+			if (opts?.preferredParentNodeId !== undefined) {
+				state.preferredParentNodeId = opts.preferredParentNodeId;
+			}
+			if (opts?.roleLabel?.trim()) {
+				state.roleLabel = opts.roleLabel.trim();
+			}
 		}
-		return state;
+		return { key, state };
 	}
 
 	onToolComplete(
@@ -479,10 +519,11 @@ export class CanvasObserver {
 		toolName: string,
 		getMessages: () => readonly unknown[],
 		getSessionModel: () => Model<Api> | undefined,
+		opts?: CanvasObserverTargetOptions,
 	): void {
 		if (this.disposed || process.env.SECDECK_DISABLE_CANVAS_OBSERVER === "1") return;
 		const msgs = getMessages();
-		const state = this.getOrCreateState(workspaceId, sessionId, msgs.length);
+		const { key, state } = this.getOrCreateState(workspaceId, sessionId, msgs.length, opts);
 		state.latestGetMessages = getMessages;
 		state.latestGetModel = getSessionModel;
 
@@ -491,17 +532,17 @@ export class CanvasObserver {
 			state.lastSyncedMsgCount = msgs.length;
 			return;
 		}
-		if (toolName === "tool_search" || toolName === "skill_search" || toolName === "kb_search") {
+		if (toolName === "tool_search" || toolName === "skill_search" || toolName === "kb_search" || toolName === "list_subagents") {
 			return;
 		}
 
 		state.toolsSinceSync += 1;
 		const graph = this.deps.opsGraph.getWorkspaceGraph(workspaceId, { sessionId, scopeMode: "session" });
 		const nonScopeCount = graph.nodes.filter((n) => n.node_type !== "scope").length;
-		const threshold = nonScopeCount === 0 ? 2 : 4;
+		const threshold = nonScopeCount <= 2 ? 2 : 3;
 		if (state.toolsSinceSync >= threshold) {
 			state.toolsSinceSync = 0;
-			this.scheduleSync(workspaceId, sessionId);
+			this.scheduleSync(key);
 		}
 	}
 
@@ -510,19 +551,20 @@ export class CanvasObserver {
 		sessionId: string,
 		getMessages: () => readonly unknown[],
 		getSessionModel: () => Model<Api> | undefined,
+		opts?: CanvasObserverTargetOptions,
 	): void {
 		if (this.disposed || process.env.SECDECK_DISABLE_CANVAS_OBSERVER === "1") return;
 		const msgs = getMessages();
-		const state = this.getOrCreateState(workspaceId, sessionId, msgs.length);
+		const { key, state } = this.getOrCreateState(workspaceId, sessionId, msgs.length, opts);
 		state.latestGetMessages = getMessages;
 		state.latestGetModel = getSessionModel;
 		if (msgs.length <= state.lastSyncedMsgCount) return;
 		state.toolsSinceSync = 0;
-		this.scheduleSync(workspaceId, sessionId);
+		this.scheduleSync(key);
 	}
 
-	private scheduleSync(workspaceId: string, sessionId: string): void {
-		const state = this.sessions.get(sessionId);
+	private scheduleSync(streamKey: string): void {
+		const state = this.sessions.get(streamKey);
 		if (!state || this.disposed) return;
 
 		if (state.inFlight) {
@@ -532,10 +574,17 @@ export class CanvasObserver {
 		if (state.timer) clearTimeout(state.timer);
 		state.timer = setTimeout(() => {
 			state.timer = null;
-			if (this.disposed || !this.sessions.has(sessionId)) return;
-			const messages = state.latestGetMessages?.() ?? [];
-			const sessionModel = state.latestGetModel?.();
-			void this.syncSessionNow(workspaceId, sessionId, messages, sessionModel).catch(() => {});
+			const cur = this.sessions.get(streamKey);
+			if (this.disposed || !cur) return;
+			const messages = cur.latestGetMessages?.() ?? [];
+			const sessionModel = cur.latestGetModel?.();
+			void this.syncSessionNow(cur.workspaceId, cur.sessionId, messages, sessionModel, {
+				streamKey,
+				preferredParentNodeId: cur.preferredParentNodeId,
+				roleLabel: cur.roleLabel,
+			}).catch((err) => {
+				console.warn("[canvas-observer] scheduled sync error:", err instanceof Error ? err.message : String(err));
+			});
 		}, this.debounceMs);
 	}
 
@@ -544,7 +593,7 @@ export class CanvasObserver {
 			resolveModelForTier(this.deps.modelRegistry, "fast"),
 			sessionModel,
 			resolveModelForTier(this.deps.modelRegistry, "reasoning"),
-			...this.deps.modelRegistry.getAvailable(),
+			...this.deps.modelRegistry.getAvailable().filter((m) => !isLocalOnlyProvider(m.provider)),
 		];
 		return candidates.find((m) => Boolean(m) && this.deps.modelRegistry.hasConfiguredAuth(m!));
 	}
@@ -554,9 +603,10 @@ export class CanvasObserver {
 		sessionId: string,
 		messages: readonly unknown[],
 		sessionModel?: Model<Api>,
+		opts?: CanvasObserverTargetOptions,
 	): Promise<{ appliedNodes: number; appliedCapabilities: number; changed: boolean }> {
 		if (this.disposed) return { appliedNodes: 0, appliedCapabilities: 0, changed: false };
-		const state = this.getOrCreateState(workspaceId, sessionId, messages.length);
+		const { key: streamKey, state } = this.getOrCreateState(workspaceId, sessionId, messages.length, opts);
 		if (state.inFlight) {
 			state.dirty = true;
 			return { appliedNodes: 0, appliedCapabilities: 0, changed: false };
@@ -573,6 +623,7 @@ export class CanvasObserver {
 			? (sessionModel ?? this.resolveObserverModel(sessionModel) ?? ({ id: "mock-observer", provider: "mock" } as unknown as Model<Api>))
 			: this.resolveObserverModel(sessionModel);
 		if (!model) {
+			console.warn(`[canvas-observer] skipped sync for ${streamKey}: no authenticated observer model available`);
 			return { appliedNodes: 0, appliedCapabilities: 0, changed: false };
 		}
 
@@ -580,17 +631,22 @@ export class CanvasObserver {
 		state.dirty = false;
 		const ac = new AbortController();
 		state.abortController = ac;
-		const timeoutHandle = setTimeout(() => ac.abort(), 25_000);
+		const timeoutHandle = setTimeout(() => ac.abort(), 30_000);
 
 		try {
 			const graph = this.deps.opsGraph.getWorkspaceGraph(workspaceId, { sessionId, scopeMode: "session" });
 			const existingSummary = graph.nodes
 				.filter((n) => n.node_type !== "scope")
-				.slice(0, 20)
+				.slice(0, 24)
 				.map((n) => `- [${n.id}] (${n.node_type}/${n.status}) ${n.label}${n.summary ? ` — ${n.summary.slice(0, 70)}` : ""}`)
 				.join("\n");
 
+			const parentAnchorNote = state.preferredParentNodeId
+				? `【当前观察目标】子代理分支 ${state.roleLabel || streamKey}（请优先将新发现/分析/证据节点的 parent_id 挂在 \`${state.preferredParentNodeId}\` 下）`
+				: "";
+
 			const userPrompt = [
+				parentAnchorNote,
 				"【当前会话已有画布节点】",
 				existingSummary || "（当前为空，请优先为目标建立 1 个 asset 节点及初始 analysis/intent 节点）",
 				"",
@@ -598,7 +654,9 @@ export class CanvasObserver {
 				digest,
 				"",
 				'请仅输出严格 JSON（形如 {"ops": [...]}）：',
-			].join("\n");
+			]
+				.filter(Boolean)
+				.join("\n");
 
 			const context: Context = {
 				systemPrompt: OBSERVER_SYSTEM_PROMPT,
@@ -615,9 +673,10 @@ export class CanvasObserver {
 			} else {
 				const auth = await this.deps.modelRegistry.getApiKeyAndHeaders(model);
 				if (!auth.ok) {
+					console.warn(`[canvas-observer] auth failed for ${model.provider}/${model.id}`);
 					return { appliedNodes: 0, appliedCapabilities: 0, changed: false };
 				}
-				const cleanSid = sessionId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "default";
+				const cleanSid = streamKey.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) || "default";
 				const headers: Record<string, string> = {
 					...(auth.headers ?? {}),
 					"x-opencode-session": `secdeck-canvas-observer-${cleanSid}`,
@@ -638,7 +697,9 @@ export class CanvasObserver {
 				return { appliedNodes: 0, appliedCapabilities: 0, changed: false };
 			}
 
-			const applied = applyObserverOperations(workspaceId, sessionId, this.deps.opsGraph, payload.ops);
+			const applied = applyObserverOperations(workspaceId, sessionId, this.deps.opsGraph, payload.ops, {
+				preferredParentNodeId: state.preferredParentNodeId,
+			});
 			if (applied.changed) {
 				const updatedGraph = this.deps.opsGraph.getWorkspaceGraph(workspaceId);
 				this.deps.broadcastWorkspaceEvent(workspaceId, {
@@ -650,25 +711,29 @@ export class CanvasObserver {
 				});
 			}
 			return applied;
-		} catch {
+		} catch (err) {
+			console.warn(
+				`[canvas-observer] sync failed (${streamKey}, model=${model.provider}/${model.id}):`,
+				err instanceof Error ? err.message : String(err),
+			);
 			return { appliedNodes: 0, appliedCapabilities: 0, changed: false };
 		} finally {
 			clearTimeout(timeoutHandle);
 			state.inFlight = false;
 			if (state.abortController === ac) state.abortController = null;
-			if (state.dirty && !this.disposed && this.sessions.has(sessionId)) {
+			if (state.dirty && !this.disposed && this.sessions.has(streamKey)) {
 				state.dirty = false;
-				this.scheduleSync(workspaceId, sessionId);
+				this.scheduleSync(streamKey);
 			}
 		}
 	}
 
-	disposeSession(sessionId: string): void {
-		const state = this.sessions.get(sessionId);
+	disposeSession(streamOrSessionId: string): void {
+		const state = this.sessions.get(streamOrSessionId);
 		if (!state) return;
 		if (state.timer) clearTimeout(state.timer);
 		state.abortController?.abort();
-		this.sessions.delete(sessionId);
+		this.sessions.delete(streamOrSessionId);
 	}
 
 	shutdown(): void {

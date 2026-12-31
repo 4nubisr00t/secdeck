@@ -104,7 +104,14 @@ export class PiEngineAdapter implements AgentEngineAdapter {
 			customTools: params.customTools,
 		};
 		if (params.builtinToolsAllowlist) {
-			(createOpts as unknown as { tools?: string[] }).tools = params.builtinToolsAllowlist;
+			// CRITICAL (Pi SDK 0.73): `options.tools` is enforced as a GLOBAL `allowedToolNames`
+			// whitelist across BOTH built-in tools AND `customTools` (skipping `includeAllExtensionTools`).
+			// Always union every registered customTool name so orchestration, browser, PTY, MCP,
+			// tool_search/tool_invoke, and safe grep/find tools are NEVER silently stripped!
+			const customToolNames = (params.customTools ?? []).map((t) => t.name);
+			(createOpts as unknown as { tools?: string[] }).tools = Array.from(
+				new Set([...params.builtinToolsAllowlist, ...customToolNames]),
+			);
 		}
 		const { session } = await createAgentSession(createOpts);
 

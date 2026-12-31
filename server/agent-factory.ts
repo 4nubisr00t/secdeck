@@ -25,6 +25,7 @@ import type { PtySessionManager } from "./pty-session-manager.js";
 import {
 	type EffectiveRoleProfile,
 	type ToolGroup,
+	isLocalOnlyProvider,
 	resolveArchetypeAndPacks,
 	resolveModelForTier,
 	resolveModelWithOverflow,
@@ -35,6 +36,7 @@ import { PiEngineAdapter } from "./runtime/pi-engine-adapter.js";
 import { sharedRunScheduler } from "./runtime/run-scheduler.js";
 import { createTurnContextExtensionFactory } from "./runtime/turn-context.js";
 import { type RuntimeGuardsOptions, createRuntimeGuardsExtensionFactory } from "./runtime-guards.js";
+import { createSafeFsTools } from "./safe-fs-tools.js";
 import type { SkillRegistry, SkillTier } from "./skill-registry.js";
 import { createTargetSourceTools } from "./source-tools.js";
 import { createTodoTool } from "./todo-tool.js";
@@ -120,6 +122,8 @@ const READ_ONLY_SAFE_MEMORY_TOOLS = new Set(["memory_list", "memory_search"]);
 
 export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 	"bash",
+	"grep",
+	"find",
 	"structured_output",
 	"board_commit_fact",
 	"bg_exec",
@@ -144,6 +148,8 @@ export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
  * keeps its context ultra-clean and structurally delegates execution to parallel async workers.
  */
 export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
+	"grep",
+	"find",
 	"board_commit_fact",
 	"spawn_subagent",
 	"spawn_leader",
@@ -245,7 +251,7 @@ export class AgentSessionFactory {
 				ws.default_provider && ws.default_model
 					? this.deps.modelRegistry.find(ws.default_provider, ws.default_model)
 					: undefined,
-				...this.deps.modelRegistry.getAvailable(),
+				...this.deps.modelRegistry.getAvailable().filter((m) => !isLocalOnlyProvider(m.provider)),
 			];
 			const fallback = fallbackCandidates.find(
 				(m) => Boolean(m) && this.deps.modelRegistry.hasConfiguredAuth(m!),
@@ -274,15 +280,12 @@ export class AgentSessionFactory {
 			(opts.mode === "main" ? "leader" : profile.id === "general" ? "leader" : "worker");
 		const enabledSkills = { skills: [], diagnostics: [] };
 
-		const defaultGuards: RuntimeGuardsOptions =
-			opts.mode === "main"
-				? { maxToolCallsPerRun: 0, maxConsecutiveToolErrors: 3, maxDuplicateToolCalls: 3, maxRepeatedErrorHash: 3 }
-				: {
-						maxToolCallsPerRun: 120,
-						maxConsecutiveToolErrors: 3,
-						maxDuplicateToolCalls: 3,
-						maxRepeatedErrorHash: 3,
-					};
+		const defaultGuards: RuntimeGuardsOptions = {
+			maxToolCallsPerRun: 0,
+			maxConsecutiveToolErrors: 3,
+			maxDuplicateToolCalls: 3,
+			maxRepeatedErrorHash: 3,
+		};
 
 		let directToolNameSet = new Set<string>();
 
@@ -326,6 +329,7 @@ export class AgentSessionFactory {
 			cwd: ws.root_dir,
 			agentDir: PI_AGENT_DIR,
 			settingsManager,
+			noExtensions: true,
 			noSkills: true,
 			noThemes: true,
 			noPromptTemplates: true,
@@ -335,7 +339,9 @@ export class AgentSessionFactory {
 		await loader.reload();
 
 		// 4. Assemble domain custom tools declaratively
+		const effectiveCwd = opts.workingDir || ws.root_dir;
 		const customTools: ToolDefinition[] = [
+			...createSafeFsTools(effectiveCwd),
 			...this.deps.skillRegistry.createSkillTools(ws.id),
 		];
 
@@ -429,15 +435,16 @@ export class AgentSessionFactory {
 			...partitioned.searchTools,
 		];
 
+		// Never expose Pi's built-in `grep` / `find` (which attempt 120s GitHub downloads of rg/fd on Windows);
+		// our timeout-bounded pure-Node `grep` & `find` in `safe-fs-tools.ts` replace them cleanly.
 		const builtinToolsAllowlist = isCoordinator
-			? ["read", "grep", "find", "ls"]
+			? ["read", "ls"]
 			: opts.mode === "main"
-				? undefined
+				? ["read", "bash", "edit", "write", "ls"]
 				: isReadOnly
-					? ["read", "grep", "find", "ls"]
-					: ["read", "bash", "edit", "write", "grep", "find", "ls"];
+					? ["read", "ls"]
+					: ["read", "bash", "edit", "write", "ls"];
 
-		const effectiveCwd = opts.workingDir || ws.root_dir;
 		const engineHandle = await this.engineAdapter.createSession({
 			sessionId: opts.subagentRunId || opts.sessionId,
 			cwd: effectiveCwd,

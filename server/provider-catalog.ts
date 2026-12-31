@@ -1007,7 +1007,7 @@ export function normalizeRemoteModels(provider: string, payload: unknown, api: s
 			const hasImageModality =
 				Boolean(rec.vision) ||
 				Boolean(rec.architecture?.input_modalities?.includes("image")) ||
-				/vl|vision|omni|4o|4\.1|gpt-5|claude-|gemini-|kimi-k2\.5/i.test(id);
+				/vl|vision|omni|4o|4\.1|gpt-5|gpt-6|deepseek-v4|grok-4|claude-|gemini-|kimi-k2\.5|kimi-k3|qwen3\.[56]/i.test(id);
 			const isReasoning =
 				Boolean(rec.reasoning) ||
 				/(?:reasoner|thinking|-r1\b|\bo[134]\b|gpt-5|claude-(?:opus|sonnet)-4|glm-5|glm-4\.7|minimax-m|qwen3\.[56]|grok-4)/i.test(id);

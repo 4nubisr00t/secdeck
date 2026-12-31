@@ -363,6 +363,7 @@ export class SessionRuntimeManager {
 				parentSessionId: row.id,
 				agentFactory: this.agentFactory,
 				deferredCoordinator: this.deferredCoordinator,
+				canvasObserver: this.canvasObserver,
 				emitToParent: emit,
 				broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
 			}),

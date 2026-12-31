@@ -40,6 +40,7 @@ process.env.PORT = "0";
 const dbMod = await import("../server/db.ts");
 const evalMod = await import("../server/eval/mini-eval-engine.ts");
 const radarMod = await import("../server/eval/frontier-radar.ts");
+const safeFsMod = await import("../server/safe-fs-tools.ts");
 const indexMod = await import("../server/index.ts");
 
 const { app, runtime } = indexMod;
@@ -241,4 +242,201 @@ test("M4-2 Frontier Radar: parses Atom feeds, ranks high-signal items, enforces 
 	});
 	assert.equal(digest2.skippedSeen, 8);
 	assert.equal(digest2.selected.length, 2, "Only the 2 remaining unseen high-signal items should appear");
+});
+
+test("Safe pure-Node grep & find skip binary files and return fast without external rg/fd", async () => {
+	const dir = path.join(tmpRoot, "safe_fs_sample");
+	fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+	fs.writeFileSync(path.join(dir, "notes.txt"), "hello\nbrowser playwright ready\nend\n", "utf8");
+	fs.writeFileSync(path.join(dir, "sub", "firmware.bin"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x00, 0x62, 0x72, 0x6f, 0x77, 0x73, 0x65, 0x72]));
+
+	const tools = safeFsMod.createSafeFsTools(dir) as unknown as Array<{ name: string; execute: Function }>;
+	const grepTool = tools.find((t) => t.name === "grep")!;
+	const findTool = tools.find((t) => t.name === "find")!;
+
+	const t0 = Date.now();
+	const grepRes = await grepTool.execute("c1", { pattern: "browser|playwright", limit: 20 });
+	assert.ok(Date.now() - t0 < 2000);
+	assert.match(grepRes.content[0].text, /notes\.txt:2:browser playwright ready/);
+	assert.equal(grepRes.content[0].text.includes("firmware.bin"), false, "binary files must be skipped");
+
+	const findRes = await findTool.execute("c2", { pattern: "*.txt" });
+	assert.match(findRes.content[0].text, /notes\.txt/);
+});
+
+test("PiEngineAdapter real session active tools: NEVER strips customTools when builtinToolsAllowlist is set", async () => {
+	const ws = dbMod.listWorkspaces()[0];
+	assert.ok(ws);
+	const { SessionManager } = await import("@mariozechner/pi-coding-agent");
+	const { createSubagentTools } = await import("../server/subagent-runner.ts");
+
+	const makeExtra = (sessionId: string) =>
+		createSubagentTools({
+			workspaceId: ws.id,
+			parentSessionId: sessionId,
+			agentFactory: runtime.agentFactory,
+			deferredCoordinator: runtime.deferredCoordinator,
+			emitToParent: () => {},
+		});
+
+	// 1. Coordinator ("general"): MUST expose read/ls/grep/find + spawn_subagent/spawn_leader/monitor_start/bg_exec/tool_search/tool_invoke, NO foreground bash
+	const coordCreated = await runtime.agentFactory.createSession({
+		mode: "main",
+		workspace: ws,
+		sessionId: "ses_coord_tools_check",
+		subagentRunId: null,
+		sessionManager: SessionManager.inMemory(ws.root_dir),
+		emit: () => {},
+		roleProfileId: "general",
+		extraTools: makeExtra("ses_coord_tools_check"),
+	});
+	const coordTools = new Set(coordCreated.session.getActiveToolNames());
+	coordCreated.session.dispose();
+	assert.ok(coordTools.has("read"), "general must have read");
+	assert.ok(coordTools.has("ls"), "general must have ls");
+	assert.ok(coordTools.has("grep"), "general must have safe grep");
+	assert.ok(coordTools.has("spawn_subagent"), "general MUST have spawn_subagent");
+	assert.ok(coordTools.has("spawn_leader"), "general MUST have spawn_leader");
+	assert.ok(coordTools.has("monitor_start"), "general MUST have monitor_start");
+	assert.ok(coordTools.has("bg_exec"), "general MUST have bg_exec");
+	assert.ok(coordTools.has("tool_search"), "general MUST have tool_search");
+	assert.ok(coordTools.has("tool_invoke"), "general MUST have tool_invoke");
+	assert.equal(coordTools.has("bash"), false, "general Coordinator must NOT expose foreground bash");
+
+	// 2. Hands-on Worker ("worker"): MUST expose bash/pty_start/pty_send/spawn_subagent/board_commit_fact/tool_search
+	const workerCreated = await runtime.agentFactory.createSession({
+		mode: "main",
+		workspace: ws,
+		sessionId: "ses_worker_tools_check",
+		subagentRunId: null,
+		sessionManager: SessionManager.inMemory(ws.root_dir),
+		emit: () => {},
+		roleProfileId: "worker",
+		extraTools: makeExtra("ses_worker_tools_check"),
+	});
+	const workerTools = new Set(workerCreated.session.getActiveToolNames());
+	workerCreated.session.dispose();
+	assert.ok(workerTools.has("bash"), "worker MUST have bash");
+	assert.ok(workerTools.has("pty_start"), "worker MUST have pty_start");
+	assert.ok(workerTools.has("pty_send"), "worker MUST have pty_send");
+	assert.ok(workerTools.has("spawn_subagent"), "worker MUST have spawn_subagent");
+	assert.ok(workerTools.has("board_commit_fact"), "worker MUST have board_commit_fact");
+	assert.ok(workerTools.has("tool_search"), "worker MUST have tool_search");
+	assert.ok(workerTools.has("tool_invoke"), "worker MUST have tool_invoke");
+});
+
+test("Regression: Windows host Git Bash excludes WSL stub, DeepSeek V4 vision enabled, local-fast isolated, subagent CanvasObserver anchors under branchNodeId, and uncapped turns", async () => {
+	const { findWindowsGitBash } = await import("../server/execution-backend.js");
+	const { inferVisionSupport } = await import("../server/provider-manager.js");
+	const { isLocalOnlyProvider } = await import("../server/role-profiles.js");
+	const { CanvasObserver } = await import("../server/canvas-observer.js");
+	const { OpsGraphManager } = await import("../server/ops-graph.js");
+	const { upsertOpsNode, listOpsEdgesByWorkspace } = await import("../server/db.js");
+
+	// 1. Windows host bash MUST never resolve WSL's System32\bash.exe or WindowsApps\bash.exe
+	if (process.platform === "win32") {
+		const gitBash = findWindowsGitBash(true);
+		if (gitBash) {
+			assert.doesNotMatch(gitBash, /[\\/](?:system32|sysnative|windowsapps)[\\/]bash\.exe$/i);
+		}
+	}
+
+	// 2. Multimodal vision inference covers DeepSeek V4 / Grok-4 / GPT-6
+	assert.deepEqual(inferVisionSupport("deepseek-v4.1-flash", "opencode-go"), ["text", "image"]);
+	assert.deepEqual(inferVisionSupport("deepseek-v4.1-flash-1214", "helunox"), ["text", "image"]);
+	assert.deepEqual(inferVisionSupport("grok-4.7", "opencode-go"), ["text", "image"]);
+
+	// 3. Local-only providers are identified so automatic fallbacks never route silently to local Ollama
+	assert.equal(isLocalOnlyProvider("local-fast"), true);
+	assert.equal(isLocalOnlyProvider("ollama"), true);
+	assert.equal(isLocalOnlyProvider("opencode-go"), false);
+	assert.equal(isLocalOnlyProvider("helunox"), false);
+
+	// 4. DefaultResourceLoader uses noExtensions: true so zombie .pi-pentest/extensions/scope-guard.ts never loads
+	const repoRoot = process.cwd();
+	const factorySrc = fs.readFileSync(path.join(repoRoot, "server", "agent-factory.ts"), "utf8");
+	assert.match(factorySrc, /noExtensions:\s*true/);
+	assert.doesNotMatch(factorySrc, /maxToolCallsPerRun:\s*120/);
+
+	// 5. Subagent runner has no hardcoded 80-turn kill and starts in ws.root_dir
+	const runnerSrc = fs.readFileSync(path.join(repoRoot, "server", "subagent-runner.ts"), "utf8");
+	assert.doesNotMatch(runnerSrc, /defaultTurnsByArchetype/);
+	assert.match(runnerSrc, /workingDir:\s*ws\.root_dir/);
+	assert.match(runnerSrc, /subagent_milestone/);
+
+	// 6. CanvasObserver tracks independent subagent streamKeys and anchors new nodes under branchNodeId
+	const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "secdeck-obs-sub-"));
+	try {
+		const { insertWorkspace } = await import("../server/db.js");
+		const ws = insertWorkspace({
+			name: "Observer Subagent Test",
+			slug: `obs-sub-${Date.now()}`,
+			root_dir: wsDir,
+		});
+		const opsGraph = new OpsGraphManager();
+		opsGraph.ensureScopeNodes(ws.id);
+		const branchNodeId = `branch_test_${Date.now()}`;
+		upsertOpsNode({
+			id: branchNodeId,
+			workspace_id: ws.id,
+			session_id: "ses_parent_obs",
+			node_type: "intent",
+			subtype: "deep_dive",
+			label: "media-forensics",
+			status: "in_progress",
+			summary: "分析视频与图片线索",
+		});
+
+		const broadcasts: unknown[] = [];
+		const observer = new CanvasObserver({
+			modelRegistry: {
+				getAvailable: () => [],
+				hasConfiguredAuth: () => false,
+				find: () => undefined,
+			} as unknown as import("@mariozechner/pi-coding-agent").ModelRegistry,
+			opsGraph,
+			broadcastWorkspaceEvent: (_wsId, ev) => broadcasts.push(ev),
+			completeFn: async () =>
+				JSON.stringify({
+					ops: [
+						{
+							action: "upsert_node",
+							node_type: "analysis",
+							label: "发现芯片型号 XC500 与 PROMETHEUS",
+							summary: "视频第 15 帧 OCR 与视觉复核均证实 XC500 / PROMETHEUS。",
+							status: "confirmed",
+						},
+					],
+				}),
+		});
+
+		const subMsgs = [
+			{ role: "user", content: "分析视频帧" },
+			{
+				role: "assistant",
+				content: [
+					{ type: "toolCall", name: "read", arguments: { path: "frames/f_15.png" } },
+					{ type: "text", text: "确认画面中包含 XC500 / EVT 与 PROMETHEUS 大字。" },
+				],
+			},
+			{ role: "toolResult", toolName: "read", content: "Read image file [image/png]", isError: false },
+		];
+		const res = await observer.syncSessionNow(ws.id, "ses_parent_obs", subMsgs, undefined, {
+			streamKey: "sub_run_obs_1",
+			preferredParentNodeId: branchNodeId,
+			roleLabel: "media-forensics",
+		});
+		assert.equal(res.changed, true);
+		assert.equal(res.appliedNodes, 1);
+		assert.ok(broadcasts.length >= 1);
+
+		const edges = listOpsEdgesByWorkspace(ws.id);
+		assert.ok(
+			edges.some((e) => e.source_id === branchNodeId),
+			"Subagent-observed node must be anchored directly under the subagent's branchNodeId",
+		);
+		observer.shutdown();
+	} finally {
+		fs.rmSync(wsDir, { recursive: true, force: true });
+	}
 });

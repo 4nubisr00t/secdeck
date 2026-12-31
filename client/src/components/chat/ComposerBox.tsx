@@ -523,12 +523,6 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 	const completedTodoCount = todos.filter((t) => t.status === "completed").length;
 	const currentTodo = todos.find((t) => t.status === "in_progress") || todos.find((t) => t.status === "pending");
 	const runningSubagents = subagents.filter((r) => r.status === "running");
-	const subagentSummary = runningSubagents
-		.map((r) => {
-			const prog = subagentProgress[r.id];
-			return prog?.toolName ? `${r.role} (${prog.toolName})` : r.role;
-		})
-		.join(" · ");
 
 	const roleOptions = roleProfiles.length > 0 ? roleProfiles : [FALLBACK_ROLE_PROFILE];
 	const isSoloMode = currentRoleProfile === "worker";
@@ -553,57 +547,64 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 
 	return (
 		<div className="composer-dock">
-			{runningSubagents.length > 0 && (
+			{subagents.length > 0 && (
 				<div
 					className="todo-status-bar"
 					id="liveSubagentStrip"
-					role="button"
-					tabIndex={0}
-					style={{ cursor: "pointer" }}
-					onClick={() => setActiveSubagentRunId(runningSubagents[0]?.id ?? null)}
-					onKeyDown={(e) => {
-						if (e.key === "Enter" || e.key === " ") {
-							e.preventDefault();
-							setActiveSubagentRunId(runningSubagents[0]?.id ?? null);
-						}
-					}}
+					style={{ padding: "6px 10px", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
 				>
-					<div
-						style={{
-							display: "flex",
-							alignItems: "center",
-							justifyContent: "space-between",
-							gap: 8,
-							padding: "7px 10px",
-						}}
+					<span
+						className={`badge ${runningSubagents.length > 0 ? "warn" : "ok"}`}
+						style={{ flexShrink: 0 }}
 					>
-						<span
-							className="mono-sm"
-							style={{
-								display: "flex",
-								alignItems: "center",
-								gap: 6,
-								overflow: "hidden",
-								textOverflow: "ellipsis",
-								whiteSpace: "nowrap",
-							}}
-						>
-							<span className="badge warn">协同中</span>
-							<span>{subagentSummary}</span>
-						</span>
-						<span
-							className="mono-sm"
-							style={{
-								display: "inline-flex",
-								alignItems: "center",
-								gap: 2,
-								flexShrink: 0,
-								opacity: 0.75,
-							}}
-						>
-							查看详情
-							<ChevronRight size={12} strokeWidth={1.9} aria-hidden="true" />
-						</span>
+						{runningSubagents.length > 0
+							? `子代理运行中 ${runningSubagents.length}/${subagents.length}`
+							: `子代理窗口 (${subagents.length})`}
+					</span>
+					<div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", flex: 1, minWidth: 0 }}>
+						{subagents.slice(0, 6).map((run) => {
+							const prog = subagentProgress[run.id];
+							const dotColor =
+								run.status === "running"
+									? "#f59e0b"
+									: run.status === "completed"
+										? "#10b981"
+										: "#ef4444";
+							return (
+								<button
+									key={run.id}
+									type="button"
+									className="btn-xs"
+									title={`打开子代理窗口 · ${run.role} (${run.status})${run.error ? ` · ${run.error}` : ""}`}
+									style={{
+										height: 22,
+										padding: "0 8px",
+										gap: 5,
+										fontSize: 11,
+										maxWidth: 210,
+										overflow: "hidden",
+										textOverflow: "ellipsis",
+										whiteSpace: "nowrap",
+									}}
+									onClick={() => setActiveSubagentRunId(run.id)}
+								>
+									<span
+										style={{
+											width: 6,
+											height: 6,
+											borderRadius: "50%",
+											background: dotColor,
+											flexShrink: 0,
+										}}
+									/>
+									<span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
+										{run.role}
+										{run.status === "running" && prog?.toolName ? ` · ${prog.toolName}` : ""}
+									</span>
+									<ChevronRight size={10} strokeWidth={2} style={{ opacity: 0.7, flexShrink: 0 }} />
+								</button>
+							);
+						})}
 					</div>
 				</div>
 			)}

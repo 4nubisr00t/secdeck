@@ -1,5 +1,6 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
+import * as path from "node:path";
 import {
 	type BashOperations,
 	type ExtensionFactory,
@@ -125,6 +126,74 @@ async function probeWslDistrosOnWin32(): Promise<{ ok: boolean; distros: string[
 	const verbose = await execFileAsync("wsl.exe", ["-l", "-v"], 5000, wslEnv);
 	distros = verbose.ok ? parseWslVerboseDistros(verbose.stdout) : [];
 	return { ok: verbose.ok && distros.length > 0, distros };
+}
+
+const WSL_STUB_BASH_RE = /[\\/](?:system32|sysnative|windowsapps)[\\/]bash\.exe$/i;
+let cachedWindowsGitBash: string | null | undefined;
+
+/**
+ * Locate native Windows Git Bash while explicitly rejecting Windows' WSL stub
+ * (`C:\Windows\System32\bash.exe` / `WindowsApps\bash.exe`). Running WSL's bash.exe
+ * inside `host` backend causes split-brain path errors (`G:/...` vs `/mnt/g/...`)
+ * and Windows `WslService` E_UNEXPECTED crashes under concurrent subagents.
+ */
+export function findWindowsGitBash(forceRefresh = false): string | null {
+	if (process.platform !== "win32") return null;
+	if (!forceRefresh && cachedWindowsGitBash !== undefined) return cachedWindowsGitBash;
+
+	const candidates: string[] = [];
+	const pushIfSafe = (p?: string | null) => {
+		const clean = String(p || "").trim();
+		if (!clean || WSL_STUB_BASH_RE.test(clean)) return;
+		if (!candidates.includes(clean)) candidates.push(clean);
+	};
+
+	pushIfSafe(process.env.SECDECK_GIT_BASH);
+	const progFiles = process.env.ProgramFiles || "C:\\Program Files";
+	const progFilesX86 = process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)";
+	const localAppData = process.env.LOCALAPPDATA || "";
+
+	for (const base of [
+		"D:\\Git",
+		path.join(progFiles, "Git"),
+		path.join(progFilesX86, "Git"),
+		localAppData ? path.join(localAppData, "Programs", "Git") : "",
+		"C:\\Git",
+	]) {
+		if (!base) continue;
+		pushIfSafe(path.join(base, "bin", "bash.exe"));
+		pushIfSafe(path.join(base, "usr", "bin", "bash.exe"));
+	}
+
+	try {
+		const out = execFileSync("where.exe", ["git.exe"], {
+			timeout: 1500,
+			windowsHide: true,
+			encoding: "utf8",
+		});
+		for (const rawLine of out.split(/\r?\n/)) {
+			const gitPath = rawLine.trim();
+			if (!gitPath) continue;
+			const gitRoot = path.resolve(path.dirname(gitPath), "..");
+			pushIfSafe(path.join(gitRoot, "bin", "bash.exe"));
+			pushIfSafe(path.join(gitRoot, "usr", "bin", "bash.exe"));
+		}
+	} catch {
+		/* git not on PATH */
+	}
+
+	for (const candidate of candidates) {
+		try {
+			if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+				cachedWindowsGitBash = candidate;
+				return candidate;
+			}
+		} catch {
+			/* ignore inaccessible path */
+		}
+	}
+	cachedWindowsGitBash = null;
+	return null;
 }
 
 function killWindowsProcessTree(pid: number): void {
@@ -453,11 +522,17 @@ export class ExecutionBackendManager {
 		const config = parseExecConfig(ws);
 
 		if (backend === "host") {
+			const hostShellLabel =
+				process.platform === "win32"
+					? findWindowsGitBash()
+						? "宿主机 Git Bash 就绪"
+						: "宿主机 PowerShell 就绪"
+					: "宿主机 Shell 就绪";
 			return {
 				backend,
 				config,
 				ready: true,
-				summary: process.platform === "win32" ? "宿主机 PowerShell 就绪" : "宿主机 Shell 就绪",
+				summary: hostShellLabel,
 			};
 		}
 
@@ -598,6 +673,30 @@ export class ExecutionBackendManager {
 		const config = parseExecConfig(ws);
 
 		if (backend === "host") {
+			if (process.platform === "win32") {
+				const gitBash = findWindowsGitBash();
+				if (gitBash) {
+					return {
+						exec: (command, cwd, options) =>
+							spawnStreamingCommand(gitBash, ["-c", command], cwd, {
+								...options,
+								timeout: resolveEffectiveBashTimeoutSec(options.timeout),
+							}),
+					};
+				}
+				return {
+					exec: (command, cwd, options) =>
+						spawnStreamingCommand(
+							"powershell.exe",
+							["-NoProfile", "-NonInteractive", "-Command", command],
+							cwd,
+							{
+								...options,
+								timeout: resolveEffectiveBashTimeoutSec(options.timeout),
+							},
+						),
+				};
+			}
 			const localOps = createLocalBashOperations();
 			return {
 				exec: (command, cwd, options) =>
@@ -664,8 +763,11 @@ export class ExecutionBackendManager {
 				const lines: string[] = [`<execution_backend type="${backend}">`];
 
 				if (backend === "host") {
+					const winShellHint = findWindowsGitBash()
+						? `Windows 宿主机 Git Bash（原生 Windows 路径如 ${ws.root_dir.replace(/\\/g, "/")}，与 read/write/ls 路径完全一致，非 WSL /mnt/...；不要对普通短命令绕路用 bg_exec）`
+						: "Windows PowerShell / Win32 Shell";
 					lines.push(
-						`当前命令执行后端：宿主机（${process.platform === "win32" ? "Windows PowerShell / Win32 Shell" : "Local Shell"}）。工作目录：${ws.root_dir}。`,
+						`当前命令执行后端：宿主机（${process.platform === "win32" ? winShellHint : "Local Shell"}）。工作目录：${ws.root_dir}。`,
 					);
 				} else if (backend === "wsl") {
 					lines.push(
@@ -730,7 +832,9 @@ export class ExecutionBackendManager {
 		const ops = this.createBashOperations(ws);
 		const testCmd = backend === "host"
 			? process.platform === "win32"
-				? "echo SECDECK_HOST_OK && node -v && cd"
+				? findWindowsGitBash()
+					? "echo SECDECK_HOST_OK && node -v && pwd"
+					: "echo SECDECK_HOST_OK; node -v; (Get-Location).Path"
 				: "uname -a && pwd"
 			: "uname -a && id && pwd";
 		const chunks: Buffer[] = [];

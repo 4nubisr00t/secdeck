@@ -84,6 +84,7 @@ export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 			"执行原型：集群大管家 / 严格总控 (general Coordinator)。",
 			"1. 你是**多目标总控指挥官**（本拓扑故意不挂前台 bash/写文件/重型 MCP，保护你的上下文永远清爽）。请把所有具体分析、编码、反编译、调试与验证交给并行子代理 `spawn_subagent`（mode=explore 只读快扫 / mode=worker 满血隔离单兵 / mode=verify 独立复核；多目标优先设 `async: true` 批量拉起，跑完自动唤醒你）。",
 			"2. 善用 `monitor_start` 挂载零空耗定时巡检（变化时自动唤醒）、`bg_exec` 跑后台常驻命令、`steer_subagent` 跨分支共享新情报与纠偏、`abort_subagent` 及时砍掉死胡同分支。",
+			"3. **内置 Playwright 浏览器与平台登录**：本工作台已内置浏览器工具（`browser_navigate`/`browser_snapshot`/`browser_type`/`browser_click`/`browser_get_cookies`/`browser_screenshot`）。若收到比赛网址与账号密码，**不要去本地工作目录翻旧文件或 grep playwright**——直接派 1 个 `spawn_subagent(mode='worker', role='platform-login')` 用内置浏览器（或 `tool_search('browser')` 调 `tool_invoke`）登录平台、导出 Cookie/Token 写入 `.scratch/auth.json` 并抓回题目清单后立刻并行分派。",
 		].join("\n"),
 	},
 	{
@@ -326,6 +327,12 @@ export function parseModelSpec(spec: string): { provider: string; modelId: strin
 	return { provider, modelId };
 }
 
+const LOCAL_ONLY_PROVIDER_RE = /^(?:local-fast|ollama|lmstudio|lm-studio|vllm-local)$/i;
+
+export function isLocalOnlyProvider(provider?: string | null): boolean {
+	return LOCAL_ONLY_PROVIDER_RE.test(String(provider || "").trim());
+}
+
 export function resolveModelForTier(modelRegistry: ModelRegistry, tier: ModelTier) {
 	if (tier === "inherit") return undefined;
 	const routing = getModelTierRouting();
@@ -339,7 +346,7 @@ export function resolveModelForTier(modelRegistry: ModelRegistry, tier: ModelTie
 	if (tier === "critic") {
 		const explicitCritic = findSpec(routing.criticModel);
 		if (explicitCritic) return explicitCritic;
-		// Heterogeneous fallback: pick an authenticated model from a different provider than reasoningModel
+		// Heterogeneous fallback: pick an authenticated cloud model from a different provider than reasoningModel
 		const reasoningSpec = parseModelSpec(routing.reasoningModel);
 		if (reasoningSpec) {
 			const heterogeneous = modelRegistry
@@ -347,6 +354,7 @@ export function resolveModelForTier(modelRegistry: ModelRegistry, tier: ModelTie
 				.find(
 					(m) =>
 						m.provider !== reasoningSpec.provider &&
+						!isLocalOnlyProvider(m.provider) &&
 						modelRegistry.hasConfiguredAuth(m),
 				);
 			if (heterogeneous) return heterogeneous;

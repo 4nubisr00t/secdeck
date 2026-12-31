@@ -9,6 +9,7 @@ import {
 } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
 import type { AgentSessionFactory } from "./agent-factory.js";
+import type { CanvasObserver } from "./canvas-observer.js";
 import {
 	applyWorkerStructuredReportToBoard,
 	buildBoardSnapshotPrompt,
@@ -130,6 +131,7 @@ export interface SubagentRunnerDeps {
 	ownerLeaderId?: string | null;
 	agentFactory: AgentSessionFactory;
 	deferredCoordinator: DeferredResultCoordinator;
+	canvasObserver?: CanvasObserver;
 	emitToParent: (event: unknown) => void;
 	/** Broadcast an event to every live WebSocket subscriber of the workspace (canvas / node sub-windows). */
 	broadcastWorkspaceEvent?: (workspaceId: string, event: unknown) => void;
@@ -141,6 +143,9 @@ interface ActiveSubagent {
 	parentSessionId: string;
 	workspaceId: string;
 	aborted: boolean;
+	turns: number;
+	toolCalls: number;
+	lastTool: string;
 	abort: () => Promise<void>;
 	steer: (message: string) => Promise<void>;
 	emitWorkspace?: (event: unknown) => void;
@@ -245,20 +250,32 @@ function finalizeBoundNode(
 	updateOpsNodeRow(nodeId, patch);
 }
 
-function extractLastAssistantText(messages: ReadonlyArray<{ role?: string; content?: unknown }>): string {
+function extractLastAssistantOutcome(
+	messages: ReadonlyArray<{ role?: string; content?: unknown; stopReason?: string; errorMessage?: string }>,
+): { text: string; isError: boolean; errorMessage: string } {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const m = messages[i];
 		if (m.role !== "assistant") continue;
-		if (typeof m.content === "string") return m.content;
-		if (Array.isArray(m.content)) {
+		let text = "";
+		if (typeof m.content === "string") {
+			text = m.content.trim();
+		} else if (Array.isArray(m.content)) {
 			const texts = m.content
 				.filter((part): part is { type?: string; text?: string } => Boolean(part && typeof part === "object"))
 				.filter((part) => part.type === "text" && typeof part.text === "string")
 				.map((part) => part.text ?? "");
-			if (texts.length > 0) return texts.join("\n").trim();
+			text = texts.join("\n").trim();
 		}
+		if (m.stopReason === "error" || (!text && typeof m.errorMessage === "string" && m.errorMessage.trim())) {
+			return {
+				text,
+				isError: true,
+				errorMessage: (m.errorMessage || "Subagent model returned stopReason=error").trim(),
+			};
+		}
+		if (text) return { text, isError: false, errorMessage: "" };
 	}
-	return "(no assistant output)";
+	return { text: "(no assistant output)", isError: false, errorMessage: "" };
 }
 
 function contentToText(content: unknown): string {
@@ -459,7 +476,7 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 				sessionId: options.parentSessionId,
 				subagentRunId: runRow.id,
 				sessionManager,
-				workingDir: scratchDir,
+				workingDir: ws.root_dir,
 				focusPacks: options.focusPacks,
 				hierarchyTier: options.hierarchyTier,
 				domain: options.domain,
@@ -485,11 +502,25 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 				parentSessionId: options.parentSessionId,
 				workspaceId: ws.id,
 				aborted: false,
+				turns: 0,
+				toolCalls: 0,
+				lastTool: "",
 				abort: () => childSession.abort(),
 				steer: (message: string) => childSession.prompt(message, { streamingBehavior: "steer" }),
 				emitWorkspace,
 			};
 			activeSubagents.set(runRow.id, activeHandle);
+
+			// Immediately persist resolved provider/model onto subagent_runs so list_subagents & UI show real model while running
+			if (childSession.model?.provider || childSession.model?.id) {
+				const resolvedRun = updateSubagentRun(runRow.id, {
+					provider: childSession.model?.provider ?? runRow.provider,
+					model: childSession.model?.id ?? runRow.model,
+				});
+				if (resolvedRun) {
+					deps.emitToParent({ type: "subagent_event", action: "updated", run: resolvedRun });
+				}
+			}
 
 			const trace = new RunTraceRecorder(ws, runRow.id);
 			trace.append({
@@ -502,11 +533,40 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 				},
 			});
 			const toolStartTimes = new Map<string, number>();
+			const runStartedAt = Date.now();
+			let turnsCompleted = 0;
+			let toolCallsCompleted = 0;
+			const observerTargetOpts = {
+				streamKey: runRow.id,
+				preferredParentNodeId: nodeId,
+				roleLabel: role,
+			};
 
 			const unsubProgress = childSession.subscribe((ev) => {
-				if (ev.type === "tool_execution_start") {
+				if (ev.type === "turn_end") {
+					turnsCompleted += 1;
+					activeHandle.turns = turnsCompleted;
+					// Non-blocking milestone heartbeat every 25 turns so Leader/Operator can inspect or steer
+					// without the harness ever force-killing productive long-horizon workers.
+					if (turnsCompleted > 0 && turnsCompleted % 25 === 0) {
+						const milestoneEvent = {
+							type: "subagent_milestone",
+							workspaceId: ws.id,
+							runId: runRow.id,
+							nodeId,
+							role,
+							turns: turnsCompleted,
+							toolCalls: toolCallsCompleted,
+							elapsedSec: Math.round((Date.now() - runStartedAt) / 1000),
+							message: `子代理 ${role} 已持续推进 ${turnsCompleted} 轮（累计调用工具 ${toolCallsCompleted} 次，未硬杀，由总控/操作员按需纠偏或终止）`,
+						};
+						deps.emitToParent(milestoneEvent);
+						emitWorkspace(milestoneEvent);
+					}
+				} else if (ev.type === "tool_execution_start") {
 					const tcId = String((ev as { toolCallId?: string }).toolCallId || "");
 					const toolName = (ev as { toolName?: string }).toolName || "";
+					activeHandle.lastTool = toolName;
 					if (tcId) toolStartTimes.set(tcId, Date.now());
 					trace.append({ kind: "tool_start", toolName });
 					deps.emitToParent({
@@ -517,6 +577,8 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 						toolName,
 					});
 				} else if (ev.type === "tool_execution_end") {
+					toolCallsCompleted += 1;
+					activeHandle.toolCalls = toolCallsCompleted;
 					const tcId = String((ev as { toolCallId?: string }).toolCallId || "");
 					const toolName = (ev as { toolName?: string }).toolName || "";
 					const isError = Boolean((ev as { isError?: boolean }).isError);
@@ -560,6 +622,16 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 							});
 							emitGraphUpdated(deps, ws.id);
 						}
+					}
+					if (!isError) {
+						deps.canvasObserver?.onToolComplete(
+							ws.id,
+							options.parentSessionId,
+							toolName,
+							() => childSession.messages,
+							() => childSession.model,
+							observerTargetOpts,
+						);
 					}
 					deps.emitToParent({
 						type: "subagent_progress",
@@ -626,10 +698,30 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 					throw new Error(`Subagent timed out after ${Math.round(options.timeoutMs / 1000)}s`);
 				}
 
-				const rawSummary = extractLastAssistantText(
-					childSession.messages as Array<{ role?: string; content?: unknown }>,
+				const outcome = extractLastAssistantOutcome(
+					childSession.messages as Array<{
+						role?: string;
+						content?: unknown;
+						stopReason?: string;
+						errorMessage?: string;
+					}>,
 				);
+				if (outcome.isError && !activeHandle.aborted) {
+					const usedProvider = childSession.model?.provider || scheduledProvider;
+					if (/429|rate|stall|timeout|502|503|504|network|econn|socket|overloaded/i.test(outcome.errorMessage)) {
+						sharedRunScheduler.reportRateLimit(usedProvider, 45_000);
+					}
+					throw new Error(outcome.errorMessage);
+				}
+				const rawSummary = outcome.text;
 				const finalStatus = activeHandle.aborted ? "aborted" : "completed";
+				deps.canvasObserver?.onTurnEnd(
+					ws.id,
+					options.parentSessionId,
+					() => childSession.messages,
+					() => childSession.model,
+					observerTargetOpts,
+				);
 
 				// Parse & deterministically commit structured Worker report onto Shared Board (zero info loss)
 				let summary = rawSummary;
@@ -751,6 +843,7 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 					options.signal.removeEventListener("abort", onAbortSignal);
 				}
 				unsubProgress();
+				deps.canvasObserver?.disposeSession(runRow.id);
 				activeSubagents.delete(runRow.id);
 				releaseOpsIntentClaim({ workspaceId: ws.id, nodeId: nodeId ?? undefined, runId: runRow.id });
 				childSession.dispose();
@@ -946,6 +1039,20 @@ export async function launchNodeBranchSubagent(
 				relation: params.edgeRelationOverride || "spawns",
 				label: role,
 			});
+		} else {
+			// Always connect top-level spawned branch/leader nodes to the workspace root so the canvas
+			// renders a coherent live command tree instead of disconnected floating islands.
+			opsGraphManager.ensureScopeNodes(ws.id);
+			const rootId = opsGraphManager.getScopeRootId(ws.id);
+			if (rootId && rootId !== branchNodeId) {
+				upsertOpsEdge({
+					workspace_id: ws.id,
+					source_id: rootId,
+					target_id: branchNodeId,
+					relation: params.edgeRelationOverride || "spawns",
+					label: role,
+				});
+			}
 		}
 	}
 
@@ -964,7 +1071,8 @@ export async function launchNodeBranchSubagent(
 		ownerLeaderId: effectiveOwnerLeaderId,
 	});
 
-	// Immediate graph + branch events so the canvas reflects the new branch instantaneously.
+	// Immediate graph + subagent + branch events so BOTH the canvas AND chat subagent switcher update at 0ms!
+	deps.emitToParent({ type: "subagent_event", action: "started", run: runRow });
 	emitGraphUpdated(deps, ws.id);
 	emitWorkspaceEvent(deps, ws.id, {
 		type: "branch_event",
@@ -992,12 +1100,12 @@ export async function launchNodeBranchSubagent(
 		deps.emitToParent({ type: "deferred_task_event", task: deferredTask });
 	}
 
-	const defaultTurnsByArchetype =
-		profile.id === "explore" || profile.id === "verify" ? 25 : profile.id === "general" ? 40 : 80;
+	// Default 0 = uncapped long-horizon execution (no arbitrary turn-count kill);
+	// explicit positive params.maxTurns is still honored if a caller/test opts in.
 	const effectiveMaxTurns =
 		typeof params.maxTurns === "number" && Number.isFinite(params.maxTurns) && params.maxTurns > 0
-			? Math.min(200, Math.floor(params.maxTurns))
-			: defaultTurnsByArchetype;
+			? Math.floor(params.maxTurns)
+			: 0;
 	const effectiveMaxTokens =
 		typeof params.maxTokens === "number" && Number.isFinite(params.maxTokens) && params.maxTokens > 0
 			? Math.floor(params.maxTokens)
@@ -1008,8 +1116,10 @@ export async function launchNodeBranchSubagent(
 		excludeRunId: runRow.id,
 	});
 
+	const budgetNote = effectiveMaxTurns > 0 ? ` (explicit turn limit: ${effectiveMaxTurns})` : " (no hard turn cap; Leader/Operator decides continuation)";
 	const systemHint = [
-		`You are a focused Worker (${role}, mode=${profile.id}) inside workspace "${ws.name}", bound to Board Intent node \`${branchNodeId}\` (turn budget: ${effectiveMaxTurns}).`,
+		`You are a focused Worker (${role}, mode=${profile.id}) inside workspace "${ws.name}", bound to Board Intent node \`${branchNodeId}\`${budgetNote}.`,
+		`当前工作目录直接为工作区根目录（与 read/write/ls 路径一致）；临时产物写入提示里的 Isolated Run Scratch Directory。若需查看 PNG/JPG/WEBP 图片（截图、频谱图、视频帧），可直接用 \`read\` 工具读取识图，勿盲目安装本地 OCR/重模型。`,
 		`中途拿到关键精确突破（密钥/偏移/凭据/入口/核心函数或明确死胡同）时，直接调 1 次 \`board_commit_fact\` 立刻同步给 Leader 和兄弟分支（不要手动填大画布表）。`,
 		`任务结束时，除精炼人话结论外，务必在回复末尾附一个 \`\`\`secdeck-report\`\`\` JSON 块（包含 \`outcome\`, \`facts\`[含精确 value 与 evidence_ref], \`artifacts\`[磁盘产物路径], \`dead_ends\`, \`next_proposals\`[建议 Leader 拆分支/升格/开新领域 Leader]），确保精确坐标零丢失。`,
 	].join("\n");
@@ -1635,7 +1745,7 @@ export async function launchDomainLeader(
 		model: params.model,
 		thinkingLevel: params.thinkingLevel,
 		timeoutSeconds: params.timeoutSeconds,
-		maxTurns: params.maxTurns ?? 40,
+		maxTurns: params.maxTurns,
 		async: params.async,
 		anchorNodeId: params.sourceNodeId ?? null,
 		reuseNodeId: leaderNodeId,
@@ -1785,10 +1895,10 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				}),
 			),
 			provider: Type.Optional(
-				Type.String({ description: "Optional provider override (e.g., 'local-fast', 'deepseek')." }),
+				Type.String({ description: "Optional provider override (omit to inherit configured tier routing, e.g., 'opencode-go', 'helunox')." }),
 			),
 			model: Type.Optional(
-				Type.String({ description: "Optional model ID override (e.g., 'qwen2.5-coder:7b')." }),
+				Type.String({ description: "Optional model ID override (omit to inherit configured tier routing)." }),
 			),
 			thinkingLevel: Type.Optional(
 				Type.String({ description: "Optional thinking level: off, minimal, low, medium, high." }),
@@ -1806,7 +1916,7 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				Type.Number({ description: "Optional wall-clock timeout in seconds (omit or 0 for unlimited long-running tasks)." }),
 			),
 			maxTurns: Type.Optional(
-				Type.Number({ description: "Optional hard turn budget (defaults: explore/verify=25, worker=80)." }),
+				Type.Number({ description: "Optional turn limit (omit or 0 for unlimited long-horizon runs; platform emits non-blocking milestone reports instead of force-killing)." }),
 			),
 			maxTokens: Type.Optional(
 				Type.Number({ description: "Optional hard context token budget for this worker." }),
@@ -1948,9 +2058,15 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				};
 			}
 			const lines = runs.map((r) => {
-				const dur = r.ended_at ? `${((r.ended_at - r.started_at) / 1000).toFixed(1)}s` : "running";
+				const live = activeSubagents.get(r.id);
+				const dur = r.ended_at
+					? `${((r.ended_at - r.started_at) / 1000).toFixed(1)}s`
+					: `${((Date.now() - r.started_at) / 1000).toFixed(0)}s (running)`;
+				const liveInfo = live
+					? ` | turns=${live.turns} tools=${live.toolCalls}${live.lastTool ? ` last=${live.lastTool}` : ""}`
+					: "";
 				const branch = r.branch_node_id ? ` branch=${r.branch_node_id}` : "";
-				return `${r.id} | role=${r.role} | status=${r.status} | model=${r.provider ?? "-"}/${r.model ?? "-"} | ${dur}${branch}`;
+				return `${r.id} | role=${r.role} | status=${r.status} | model=${r.provider ?? "-"}/${r.model ?? "-"} | ${dur}${liveInfo}${branch}`;
 			});
 			return {
 				content: [{ type: "text", text: lines.join("\n") }],
@@ -2055,8 +2171,6 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				readOnly: true,
 				toolGroups: ["kb", "memory"],
 				hierarchyTier: "starter",
-				maxTurns: 8,
-				timeoutSeconds: 90,
 				async: false,
 				anchorNodeId: params.anchorNodeId ?? null,
 				branchTitle: `KB 侦察: ${truncateSingleLine(params.symptom, 32)}`,

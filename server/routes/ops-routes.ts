@@ -100,6 +100,7 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		parentSessionId,
 		agentFactory: runtime.agentFactory,
 		deferredCoordinator: runtime.deferredCoordinator,
+		canvasObserver: runtime.canvasObserver,
 		emitToParent: (event) => runtime.broadcastWorkspaceEvent(ws.id, event),
 		broadcastWorkspaceEvent: (workspaceId, event) => runtime.broadcastWorkspaceEvent(workspaceId, event),
 	});

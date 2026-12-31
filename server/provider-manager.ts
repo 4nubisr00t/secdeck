@@ -173,24 +173,35 @@ interface PiModelsJsonProvider {
 	models?: PiModelsJsonModel[];
 }
 
-function inferVisionSupport(modelId: string, provider: string): ("text" | "image")[] {
+export function inferVisionSupport(modelId: string, provider: string): ("text" | "image")[] {
 	const id = modelId.toLowerCase();
 	const p = provider.toLowerCase();
 	if (
 		id.includes("gpt-4o") ||
 		id.includes("gpt-4.1") ||
 		id.includes("gpt-5") ||
+		id.includes("gpt-6") ||
 		id.includes("o3") ||
 		id.includes("o4") ||
 		id.includes("claude-3") ||
 		id.includes("claude-4") ||
+		id.includes("claude-5") ||
 		id.includes("claude-sonnet-4") ||
 		id.includes("claude-opus-4") ||
+		id.includes("claude-haiku-5") ||
+		id.includes("deepseek-v4") ||
+		id.includes("grok-4") ||
 		id.includes("gemini") ||
 		id.includes("vl") ||
 		id.includes("vision") ||
+		id.includes("omni") ||
 		id.includes("glm-4v") ||
+		id.includes("glm-4.6v") ||
 		id.includes("kimi-k2.5") ||
+		id.includes("kimi-k3") ||
+		id.includes("qwen3.5") ||
+		id.includes("qwen3.6") ||
+		id.includes("doubao-seed") ||
 		p === "google" ||
 		p === "anthropic"
 	) {
@@ -486,17 +497,14 @@ export class ProviderManager {
 				const piModel = piModelsMap.get(cm.model_id);
 				const def = this.resolveCatalogDefault(cfg.id, cm.model_id);
 				const reasoning = Boolean(cm.reasoning ?? piModel?.reasoning);
+				const inferredVision = inferVisionSupport(cm.model_id, cfg.id).includes("image");
 				const vision =
-					cm.vision !== undefined
-						? Boolean(cm.vision)
-						: Boolean(
-								def?.vision ||
-									prev?.input.includes("image") ||
-									piModel?.input?.includes("image"),
-							);
-				const input: ("text" | "image")[] = vision
-					? ["text", "image"]
-					: inferVisionSupport(cm.model_id, cfg.id);
+					Boolean(cm.vision) ||
+					Boolean(def?.vision) ||
+					Boolean(prev?.input.includes("image")) ||
+					Boolean(piModel?.input?.includes("image")) ||
+					inferredVision;
+				const input: ("text" | "image")[] = vision ? ["text", "image"] : ["text"];
 				mergedMap.set(cm.model_id, {
 					id: cm.model_id,
 					name: cm.display_name || prev?.name || piModel?.name || def?.name || cm.model_id,
