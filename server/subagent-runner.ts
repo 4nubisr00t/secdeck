@@ -9,7 +9,6 @@ import {
 } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
 import type { AgentSessionFactory } from "./agent-factory.js";
-import type { CanvasObserver } from "./canvas-observer.js";
 import {
 	applyWorkerStructuredReportToBoard,
 	buildBoardSnapshotPrompt,
@@ -26,8 +25,6 @@ import {
 	getSubagentRunById,
 	getWorkspaceById,
 	insertSubagentRun,
-	listCapabilitiesByWorkspace,
-	listOpsNodesByWorkspace,
 	listSubagentRunsBySession,
 	releaseOpsIntentClaim,
 	updateOpsNodeRow,
@@ -50,77 +47,8 @@ import type { SkillTier } from "./skill-registry.js";
 import type { SubagentSpawnMode } from "./types-canvas.js";
 import { getWorkspaceRunScratchDir, getWorkspaceSubagentsDir } from "./workspace-manager.js";
 
-/** Runaway fork-bomb safety ceiling for recursive tree orchestration (Leader & Worker are dual faces of every tree node). */
+/** Runaway fork-bomb safety ceiling for recursive tree orchestration. */
 export const MAX_ORCHESTRATION_DEPTH = 5;
-/** Token threshold separating clean in-place promotion vs lossless distilled Evidence Pack promotion. */
-export const PROMOTION_CLEAN_TOKEN_THRESHOLD = 40_000;
-
-export type PromotionTrack = "in_place_clean" | "distilled_evidence_pack";
-
-export function canSpawnLeaderAtDepth(depth: number): boolean {
-	return depth === 0;
-}
-
-export function evaluatePromotionTrack(estimatedTokens: number): PromotionTrack {
-	return estimatedTokens < PROMOTION_CLEAN_TOKEN_THRESHOLD ? "in_place_clean" : "distilled_evidence_pack";
-}
-
-export function estimateSessionFileTokens(sessionFile: string | null | undefined): number {
-	if (!sessionFile) return 0;
-	try {
-		const stat = fs.statSync(sessionFile);
-		if (!stat.isFile()) return 0;
-		// Conservative JSONL-to-token ratio (~3.5 UTF-8 bytes per token including tool payloads)
-		return Math.ceil(stat.size / 3.5);
-	} catch {
-		return 0;
-	}
-}
-
-export function buildDistilledEvidencePack(opts: {
-	workspaceId: string;
-	sourceRun: SubagentRunRow;
-	domain?: string;
-	mission: string;
-	track: PromotionTrack;
-	estimatedTokens: number;
-}): string {
-	const facts = listCapabilitiesByWorkspace(opts.workspaceId)
-		.filter((c) => c.status === "active")
-		.slice(0, 12);
-	const allNodes = listOpsNodesByWorkspace(opts.workspaceId);
-	const deadEnds = allNodes
-		.filter((n) => n.status === "dead_end" || n.status === "false_positive")
-		.slice(0, 8);
-	const sourceNode = opts.sourceRun.branch_node_id ? getOpsNodeById(opts.sourceRun.branch_node_id) : undefined;
-
-	const lines: string[] = [
-		`<distilled_evidence_pack track="${opts.track}" source_run="${opts.sourceRun.id}" source_tokens_est="${opts.estimatedTokens}"${opts.domain ? ` domain="${opts.domain}"` : ""}>`,
-		`- 晋升交接任务：${opts.mission}`,
-		`- 原 Worker 角色：${opts.sourceRun.role} (${opts.sourceRun.status})${sourceNode ? ` | 锚点节点：${sourceNode.label} (${sourceNode.id})` : ""}`,
-	];
-
-	if (facts.length > 0) {
-		lines.push("- **已证实核心原语（Facts，严禁丢精度）**：");
-		for (const f of facts) {
-			lines.push(
-				`  - [${f.kind}] ${f.object}: \`${f.value_summary || f.verb}\`${f.evidence ? ` (ref: ${f.evidence})` : ""}`,
-			);
-		}
-	}
-	if (deadEnds.length > 0) {
-		lines.push("- **已证伪死胡同（Dead-Ends，勿重复投入）**：");
-		for (const d of deadEnds) {
-			lines.push(`  - [${d.id}] ${d.label}${d.summary ? ` — ${d.summary.slice(0, 120)}` : ""}`);
-		}
-	}
-	if (opts.sourceRun.summary?.trim()) {
-		const clipped = opts.sourceRun.summary.trim().slice(0, 2600);
-		lines.push("- **原 Worker 精炼结案报告与发现**：", clipped);
-	}
-	lines.push("</distilled_evidence_pack>");
-	return lines.join("\n");
-}
 
 export interface SubagentRunnerDeps {
 	workspaceId: string;
@@ -133,7 +61,6 @@ export interface SubagentRunnerDeps {
 	ownerLeaderId?: string | null;
 	agentFactory: AgentSessionFactory;
 	deferredCoordinator: DeferredResultCoordinator;
-	canvasObserver?: CanvasObserver;
 	emitToParent: (event: unknown) => void;
 	/** Broadcast an event to every live WebSocket subscriber of the workspace (canvas / node sub-windows). */
 	broadcastWorkspaceEvent?: (workspaceId: string, event: unknown) => void;
@@ -441,7 +368,7 @@ interface RunChildSessionOptions {
 	taskQuery?: string;
 	focusPacks?: string[];
 	extraTools?: ToolDefinition[];
-	toolGroups?: ("source" | "ops" | "toolpack" | "kb" | "memory" | "browser" | "mcp" | "todo")[];
+	toolGroups?: ("source" | "ops" | "toolpack" | "kb" | "browser" | "mcp" | "todo")[];
 	provider?: string;
 	model?: string;
 	thinkingLevel?: string;
@@ -542,11 +469,6 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 			const runStartedAt = Date.now();
 			let turnsCompleted = 0;
 			let toolCallsCompleted = 0;
-			const observerTargetOpts = {
-				streamKey: runRow.id,
-				preferredParentNodeId: nodeId,
-				roleLabel: role,
-			};
 
 			const unsubProgress = childSession.subscribe((ev) => {
 				if (ev.type === "turn_end") {
@@ -628,16 +550,6 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 							});
 							emitGraphUpdated(deps, ws.id);
 						}
-					}
-					if (!isError) {
-						deps.canvasObserver?.onToolComplete(
-							ws.id,
-							options.parentSessionId,
-							toolName,
-							() => childSession.messages,
-							() => childSession.model,
-							observerTargetOpts,
-						);
 					}
 					deps.emitToParent({
 						type: "subagent_progress",
@@ -721,13 +633,6 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 				}
 				const rawSummary = outcome.text;
 				const finalStatus = activeHandle.aborted ? "aborted" : "completed";
-				deps.canvasObserver?.onTurnEnd(
-					ws.id,
-					options.parentSessionId,
-					() => childSession.messages,
-					() => childSession.model,
-					observerTargetOpts,
-				);
 
 				// Parse & deterministically commit structured Worker report onto Shared Board (zero info loss)
 				let summary = rawSummary;
@@ -858,7 +763,6 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 					options.signal.removeEventListener("abort", onAbortSignal);
 				}
 				unsubProgress();
-				deps.canvasObserver?.disposeSession(runRow.id);
 				activeSubagents.delete(runRow.id);
 				releaseOpsIntentClaim({ workspaceId: ws.id, nodeId: nodeId ?? undefined, runId: runRow.id });
 				childSession.dispose();
@@ -886,10 +790,10 @@ export interface LaunchNodeBranchParams {
 	nodeTypeOverride?: "intent" | "step" | "leader";
 	/** Optional relation override for anchor edge (e.g. "provides_artifact"). */
 	edgeRelationOverride?: string;
-	/** Optional extra tools granted to a Depth-1 Domain Leader (never to Depth-2 Workers). */
+	/** Optional extra tools granted to this branch subagent. */
 	extraTools?: ToolDefinition[];
-	/** Optional restricted tool groups (e.g. read-only KB scout). */
-	toolGroups?: ("source" | "ops" | "toolpack" | "kb" | "memory" | "browser" | "mcp" | "todo")[];
+	/** Optional restricted tool groups. */
+	toolGroups?: ("source" | "ops" | "toolpack" | "kb" | "browser" | "mcp" | "todo")[];
 	/** Optional extra metadata merged onto the branch OpsNode. */
 	extraNodeMeta?: Record<string, unknown>;
 	roleProfile?: string;
@@ -1169,7 +1073,7 @@ export async function launchNodeBranchSubagent(
 			? `**一体两面（递归树能力）**：你既是执行者也是子分支统筹者。单线清晰时直接推进；一旦出现多个互不依赖的假设/方向（如多种隐写通道、多个服务入口/二进制），无需干等汇报，可直接调用 \`spawn_subagent(async: true)\` 在你当前节点下并行分叉子代理分头探索并汇总结果。`
 			: "",
 		`当前工作目录直接为工作区根目录（与 read/write/ls 路径一致）；临时产物写入 Isolated Run Scratch Directory。若需查看 PNG/JPG/WEBP 图片（截图、频谱图、视频帧），直接用 \`read\` 肉眼查看。`,
-		`中途拿到关键精确突破（密钥/偏移/凭据/入口/核心函数或明确死胡同）时，直接调 1 次 \`board_commit_fact\` 立刻同步共享画布。若收到旁路观察者发来的 \`<observer_advisory>\`，结合战况自主决策。`,
+		`中途拿到关键精确突破（密钥/偏移/凭据/入口/核心函数或明确死胡同）时，直接调 1 次 \`board_commit_fact\` 立刻同步共享画布。`,
 		`任务结束时，除精炼人话结论外，务必在回复末尾附一个 \`\`\`secdeck-report\`\`\` JSON 块（包含 \`outcome\`, \`facts\`[含精确 value 与 evidence_ref], \`artifacts\`[磁盘产物路径], \`dead_ends\`, \`next_proposals\`），确保精确坐标零丢失。`,
 	]
 		.filter(Boolean)
@@ -1730,194 +1634,6 @@ export function getSubagentRunTranscript(runId: string): SubagentRunTranscript {
 	return { run, isLive, messages, siblings };
 }
 
-export interface LaunchDomainLeaderParams {
-	domain: string;
-	mission: string;
-	title?: string;
-	sourceNodeId?: string | null;
-	packs?: string[];
-	provider?: string;
-	model?: string;
-	thinkingLevel?: string;
-	timeoutSeconds?: number;
-	maxTurns?: number;
-	async?: boolean;
-	signal?: AbortSignal;
-	extraNodeMeta?: Record<string, unknown>;
-}
-
-/**
- * Spawns a Depth-1 Domain Leader (hard ceiling: only Root/Planner at depth=0 may invoke).
- * Creates a deterministic `node_type: "leader"` branch head on the Shared Board and equips
- * the Leader with Depth-1 orchestration tools (`spawn_subagent` for Depth-2 Workers + `spawn_kb_scout`,
- * strictly excluding `spawn_leader` and `promote_to_leader`).
- */
-export async function launchDomainLeader(
-	deps: SubagentRunnerDeps,
-	params: LaunchDomainLeaderParams,
-): Promise<LaunchNodeBranchResult> {
-	const currentDepth = deps.depth ?? 0;
-	const domain = params.domain.trim().toLowerCase() || "general";
-	if (!canSpawnLeaderAtDepth(currentDepth)) {
-		return {
-			ok: false,
-			runId: "",
-			branchNodeId: null,
-			anchorNodeId: params.sourceNodeId?.trim() || null,
-			role: `leader-${domain}`,
-			status: "failed",
-			error: `Depth ceiling reached (current depth=${currentDepth}, max=${MAX_ORCHESTRATION_DEPTH}): only Root/Planner (depth=0) may spawn a Domain Leader.`,
-			summary: "",
-			deferredTaskId: null,
-			roleProfile: "general",
-			spawnMode: "deep_dive",
-		};
-	}
-
-	const leaderNodeId = `leader_${crypto.randomUUID().slice(0, 10)}`;
-	const leaderChildTools = createSubagentTools({
-		...deps,
-		depth: 1,
-		ownerLeaderId: leaderNodeId,
-	});
-	const title = params.title?.trim() || `[Leader:${domain}] ${truncateSingleLine(params.mission, 36)}`;
-	const leaderDirective = [
-		`你是领域指挥官 Domain Leader（domain=${domain}，depth=1，不可再建 Leader，可按需用 spawn_subagent 派发最多并行 Depth-2 Workers；逆风卡壳/连续 3 次报错时用 spawn_kb_scout 查静态知识库）。`,
-		`你的职责：统筹本领域攻击面拆解、给 Worker 明确边界、避免重复试错、把关键精确原语通过 board_commit_fact 落到共享画布，并在结案时附 \`\`\`secdeck-report\`\`\` 汇总。`,
-		"",
-		`领域任务目标：\n${params.mission}`,
-	].join("\n");
-
-	return launchNodeBranchSubagent(deps, {
-		role: `leader-${domain}`,
-		task: leaderDirective,
-		mode: "worker",
-		roleProfile: "general",
-		hierarchyTier: "leader",
-		domain,
-		packs: params.packs,
-		provider: params.provider,
-		model: params.model,
-		thinkingLevel: params.thinkingLevel,
-		timeoutSeconds: params.timeoutSeconds,
-		maxTurns: params.maxTurns,
-		async: params.async,
-		anchorNodeId: params.sourceNodeId ?? null,
-		reuseNodeId: leaderNodeId,
-		branchTitle: title,
-		spawnMode: "deep_dive",
-		nodeTypeOverride: "leader",
-		edgeRelationOverride: params.sourceNodeId ? "provides_artifact" : undefined,
-		extraTools: leaderChildTools,
-		extraNodeMeta: {
-			isDomainLeader: true,
-			domain,
-			...(params.extraNodeMeta ?? {}),
-		},
-		signal: params.signal,
-	});
-}
-
-export interface PromoteWorkerToLeaderParams {
-	sourceRunId: string;
-	domain: string;
-	mission: string;
-	title?: string;
-	packs?: string[];
-	async?: boolean;
-	signal?: AbortSignal;
-}
-
-export interface PromoteWorkerToLeaderResult extends LaunchNodeBranchResult {
-	promotionTrack?: PromotionTrack;
-	estimatedTokens?: number;
-}
-
-/**
- * Dual-track Worker -> Domain Leader promotion (v4):
- * - `< 40,000` estimated tokens: `in_place_clean` fast promotion (clean summary + Facts/Artifacts handoff)
- * - `>= 40,000` estimated tokens: `distilled_evidence_pack` lossless fresh Depth-1 Leader spawn
- * Always places the promoted Leader at sibling Depth 1 (never exceeds Depth 2).
- */
-export async function promoteWorkerToLeader(
-	deps: SubagentRunnerDeps,
-	params: PromoteWorkerToLeaderParams,
-): Promise<PromoteWorkerToLeaderResult> {
-	const currentDepth = deps.depth ?? 0;
-	const domain = params.domain.trim().toLowerCase() || "general";
-	if (!canSpawnLeaderAtDepth(currentDepth)) {
-		return {
-			ok: false,
-			runId: "",
-			branchNodeId: null,
-			anchorNodeId: null,
-			role: `leader-${domain}`,
-			status: "failed",
-			error: `Depth ceiling reached (current depth=${currentDepth}): only Root/Planner (depth=0) may promote a Worker to Domain Leader.`,
-			summary: "",
-			deferredTaskId: null,
-			roleProfile: "general",
-			spawnMode: "deep_dive",
-		};
-	}
-
-	const sourceRun = getSubagentRunById(params.sourceRunId.trim());
-	if (!sourceRun || sourceRun.workspace_id !== deps.workspaceId) {
-		return {
-			ok: false,
-			runId: "",
-			branchNodeId: null,
-			anchorNodeId: null,
-			role: `leader-${domain}`,
-			status: "failed",
-			error: `Source worker run not found in workspace: ${params.sourceRunId}`,
-			summary: "",
-			deferredTaskId: null,
-			roleProfile: "general",
-			spawnMode: "deep_dive",
-		};
-	}
-
-	const estimatedTokens = estimateSessionFileTokens(sourceRun.session_file);
-	const promotionTrack = evaluatePromotionTrack(estimatedTokens);
-	const evidencePack = buildDistilledEvidencePack({
-		workspaceId: deps.workspaceId,
-		sourceRun,
-		domain,
-		mission: params.mission,
-		track: promotionTrack,
-		estimatedTokens,
-	});
-
-	const promotedMission = [
-		`你由原 Worker (${sourceRun.id} / ${sourceRun.role}) 通过双轨升格机制（track=${promotionTrack}, est_tokens=${estimatedTokens}）晋升为全新干净的 Depth-1 领域指挥官。`,
-		`下方已为你无损移交所有已证实原语、产物路径、已排除死胡同与结案发现——请直接基于这些精确证据统筹后续多分支推进，切勿重复原 Worker 的原始探索。`,
-		"",
-		evidencePack,
-	].join("\n");
-
-	const res = await launchDomainLeader(deps, {
-		domain,
-		mission: promotedMission,
-		title: params.title?.trim() || `[Leader:${domain}] 升格接管 · ${truncateSingleLine(params.mission, 28)}`,
-		sourceNodeId: sourceRun.branch_node_id ?? null,
-		packs: params.packs,
-		async: params.async,
-		signal: params.signal,
-		extraNodeMeta: {
-			promotedFromRunId: sourceRun.id,
-			promotionTrack,
-			sourceEstimatedTokens: estimatedTokens,
-		},
-	});
-
-	return {
-		...res,
-		promotionTrack,
-		estimatedTokens,
-	};
-}
-
 export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] {
 	const currentDepth = deps.depth ?? 0;
 	// Hard depth ceiling: Depth-2 Workers NEVER receive spawning tools.
@@ -2188,187 +1904,12 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 		},
 	});
 
-	const kbScoutTool = defineTool({
-		name: "spawn_kb_scout",
-		label: "Disadvantage KB Scout",
-		description:
-			"逆风局/卡壳专用的低成本只读静态知识库侦察兵（顺风推进时严禁调用）。当遭遇连续报错死循环、多方向死胡同、或不熟悉的底层保护/协议机制时，派发只读快模型 Worker 检索本地静态知识库（kb_search/kb_read），仅带回 2-3 条全新替代假设与精确条目引用，不污染当前主上下文。",
-		parameters: Type.Object({
-			symptom: Type.String({
-				description: "Current stall symptom, dead-end summary, or unfamiliar mechanism/error.",
-			}),
-			keywords: Type.Optional(
-				Type.Array(Type.String(), {
-					description: "Optional focused search terms (e.g. ['glibc 2.39', 'house of apple', 'upx custom']).",
-				}),
-			),
-			anchorNodeId: Type.Optional(
-				Type.String({ description: "Optional Board node ID where the stall occurred." }),
-			),
-		}),
-		async execute(_toolCallId, params, signal) {
-			const kwLine =
-				Array.isArray(params.keywords) && params.keywords.length > 0
-					? `建议优先检索关键词：${params.keywords.join(", ")}`
-					: "";
-			const scoutTask = [
-				"你是逆风局只读静态知识库侦察兵（KB Scout）。严禁执行任何渗透命令、修改文件或联网。",
-				"请仅使用 kb_list / kb_search / kb_read（以及必要时只读 grep）检索工作区已挂载的静态知识库，针对下方卡壳症状提取 2-3 条具体可落地的新思路/绕过方法与精确文件路径引用，严禁大段粘贴原文。",
-				kwLine,
-				`当前卡壳症状 / 阻塞点：\n${params.symptom}`,
-			]
-				.filter(Boolean)
-				.join("\n\n");
-
-			const res = await launchNodeBranchSubagent(deps, {
-				role: "kb-scout",
-				task: scoutTask,
-				mode: "explore",
-				readOnly: true,
-				toolGroups: ["kb", "memory"],
-				hierarchyTier: "starter",
-				async: false,
-				anchorNodeId: params.anchorNodeId ?? null,
-				branchTitle: `KB 侦察: ${truncateSingleLine(params.symptom, 32)}`,
-				spawnMode: "parallel_explore",
-				signal,
-			});
-
-			if (!res.ok) {
-				return {
-					content: [{ type: "text" as const, text: `[kb-scout ${res.runId} | ${res.status}] ${res.error}` }],
-					details: { ok: false, runId: res.runId, branchNodeId: res.branchNodeId, status: res.status },
-					isError: true,
-				};
-			}
-			return {
-				content: [{ type: "text" as const, text: `[kb-scout ${res.runId}]\n${res.summary}` }],
-				details: { ok: true, runId: res.runId, branchNodeId: res.branchNodeId, status: res.status },
-			};
-		},
-	});
-
 	const tools: ToolDefinition[] = [
 		spawnTool as unknown as ToolDefinition,
-		kbScoutTool as unknown as ToolDefinition,
 		listTool as unknown as ToolDefinition,
 		abortTool as unknown as ToolDefinition,
 		steerTool as unknown as ToolDefinition,
 	];
-
-	if (canSpawnLeaderAtDepth(currentDepth)) {
-		const spawnLeaderTool = defineTool({
-			name: "spawn_leader",
-			label: "Spawn Domain Leader",
-			description:
-				"由根控（depth=0）拉起一个独立的 Depth-1 领域指挥官（Domain Leader，例如 reverse/pwn/web/crypto/mobile）。仅当存在独立跨领域攻击面或需要专职多分支统筹时使用（硬上限 depth ≤ 2，Leader 下方只可派发 Depth-2 Worker，不可再套娃建 Leader）。",
-			parameters: Type.Object({
-				domain: Type.String({
-					description: "Domain specialization (e.g. 'reverse', 'pwn', 'web', 'crypto', 'mobile', 'misc').",
-				}),
-				mission: Type.String({
-					description: "Clear mission objective, target scope, and expected deliverables for this Domain Leader.",
-				}),
-				title: Type.Optional(Type.String({ description: "Optional Board leader node title." })),
-				sourceNodeId: Type.Optional(
-					Type.String({ description: "Optional artifact/discovery node ID triggering this Domain Leader." }),
-				),
-				packs: Type.Optional(Type.Array(Type.String(), { description: "Optional focused Toolpack IDs." })),
-				maxTurns: Type.Optional(Type.Number({ description: "Optional turn budget (default 40)." })),
-				async: Type.Optional(
-					Type.Boolean({ description: "Run asynchronously and auto-wake Planner upon completion." }),
-				),
-			}),
-			async execute(_toolCallId, params, signal) {
-				const res = await launchDomainLeader(deps, {
-					domain: params.domain,
-					mission: params.mission,
-					title: params.title,
-					sourceNodeId: params.sourceNodeId,
-					packs: params.packs,
-					maxTurns: params.maxTurns,
-					async: params.async,
-					signal,
-				});
-				if (!res.ok) {
-					return {
-						content: [{ type: "text" as const, text: res.error || "Failed to spawn domain leader." }],
-						details: { ok: false, runId: res.runId, branchNodeId: res.branchNodeId, status: res.status },
-						isError: true,
-					};
-				}
-				return {
-					content: [
-						{
-							type: "text" as const,
-							text: params.async
-								? `Started Domain Leader ${res.runId} (domain=${params.domain}, leaderNode=${res.branchNodeId}, task=${res.deferredTaskId}).`
-								: `[Domain Leader ${res.runId} | ${params.domain} | ${res.status}]\n${res.summary}`,
-						},
-					],
-					details: { ok: true, runId: res.runId, branchNodeId: res.branchNodeId, status: res.status },
-				};
-			},
-		});
-
-		const promoteToLeaderTool = defineTool({
-			name: "promote_to_leader",
-			label: "Promote Worker to Domain Leader",
-			description:
-				"当某 Worker 在探索中挖出重大独立方向（如从 Web 挖出定制二进制/内网凭据）且建议升格统筹时，由根控（depth=0）将其双轨升格为平级 Depth-1 Domain Leader：<40K Token 快速清爽升格，≥40K Token 自动切换无损蒸馏证据包（Facts+Artifacts+Dead-Ends）拉起干净新 Leader，确保零精度丢失且严守 depth ≤ 2。",
-			parameters: Type.Object({
-				sourceRunId: Type.String({ description: "Completed/active Worker run ID (sub_xxxx) to promote." }),
-				domain: Type.String({ description: "Target domain for the promoted Leader (e.g. 'reverse', 'pwn', 'web')." }),
-				mission: Type.String({ description: "Clear follow-up mission for the promoted Domain Leader." }),
-				title: Type.Optional(Type.String({ description: "Optional Board leader node title." })),
-				packs: Type.Optional(Type.Array(Type.String(), { description: "Optional focused Toolpack IDs." })),
-				async: Type.Optional(Type.Boolean({ description: "Run asynchronously (default false)." })),
-			}),
-			async execute(_toolCallId, params, signal) {
-				const res = await promoteWorkerToLeader(deps, {
-					sourceRunId: params.sourceRunId,
-					domain: params.domain,
-					mission: params.mission,
-					title: params.title,
-					packs: params.packs,
-					async: params.async,
-					signal,
-				});
-				if (!res.ok) {
-					return {
-						content: [{ type: "text" as const, text: res.error || "Failed to promote worker." }],
-						details: {
-							ok: false,
-							runId: res.runId,
-							branchNodeId: res.branchNodeId,
-							promotionTrack: res.promotionTrack ?? null,
-							estimatedTokens: res.estimatedTokens ?? 0,
-						},
-						isError: true,
-					};
-				}
-				return {
-					content: [
-						{
-							type: "text" as const,
-							text: params.async
-								? `Promoted worker ${params.sourceRunId} -> Domain Leader ${res.runId} (track=${res.promotionTrack}, estTokens=${res.estimatedTokens}, leaderNode=${res.branchNodeId}).`
-								: `[Promoted Leader ${res.runId} | track=${res.promotionTrack} | estTokens=${res.estimatedTokens}]\n${res.summary}`,
-						},
-					],
-					details: {
-						ok: true,
-						runId: res.runId,
-						branchNodeId: res.branchNodeId,
-						promotionTrack: res.promotionTrack ?? null,
-						estimatedTokens: res.estimatedTokens ?? 0,
-					},
-				};
-			},
-		});
-
-		tools.splice(1, 0, spawnLeaderTool as unknown as ToolDefinition, promoteToLeaderTool as unknown as ToolDefinition);
-	}
 
 	return tools;
 }

@@ -745,7 +745,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 								className={`canvas-scope-btn${isSoloMode ? " is-active" : ""}`}
 								aria-pressed={isSoloMode}
 								disabled={!session || isStreaming}
-								title="自动执刀（Scale-From-One 默认）：单点直接执刀零多余指挥开销，遇到并行探索/跨领域攻击面时自动调用 spawn_subagent / spawn_leader 动态扩编"
+								title="自动执刀（Scale-From-One 默认）：单点直接执刀零多余指挥开销，遇到并行探索/多分支假设时自动调用 spawn_subagent 动态扩编"
 								style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "0 9px" }}
 								onClick={() => {
 									if (!isSoloMode) onSelectRoleProfile("worker");

@@ -47,8 +47,6 @@ const READ_ONLY_TOOLS = new Set([
 	"find",
 	"grep",
 	"list_subagents",
-	"memory_list",
-	"memory_search",
 	"tool_search",
 	"skill_search",
 	"skill_read",

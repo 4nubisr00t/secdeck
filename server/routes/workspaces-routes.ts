@@ -7,13 +7,9 @@ import { rollbackCheckpoint } from "../checkpoint-store.js";
 import {
 	type ApprovalMode,
 	type ExecBackendType,
-	type MemoryKind,
-	deleteMemoryItem,
 	getWorkspaceById,
-	insertMemoryItem,
 	listAuditLogsByWorkspace,
 	listCheckpointsByWorkspace,
-	listMemoryItems,
 	listSessionsByWorkspace,
 	listWorkspaces,
 } from "../db.js";
@@ -476,7 +472,7 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 		}
 	});
 
-	// ── Audit, Checkpoints & Memory ──
+	// ── Audit & Checkpoints ──
 
 	app.get("/api/workspaces/:id/audit", (c) => {
 		const ws = getWorkspaceById(c.req.param("id"));
@@ -497,38 +493,5 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 		} catch (err) {
 			return c.json({ error: err instanceof Error ? err.message : String(err) }, 404);
 		}
-	});
-
-	app.get("/api/workspaces/:id/memory", (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		return c.json({ items: listMemoryItems(ws.id) });
-	});
-
-	app.post("/api/workspaces/:id/memory", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const body = (await c.req.json().catch(() => ({}))) as {
-			kind?: MemoryKind;
-			category?: string;
-			content?: string;
-			source_session_id?: string | null;
-		};
-		if (!body.content || !body.content.trim()) {
-			return c.json({ error: "Memory content is required" }, 400);
-		}
-		const item = insertMemoryItem({
-			workspace_id: ws.id,
-			kind: body.kind === "pinned" ? "pinned" : "fact",
-			category: body.category,
-			content: body.content,
-			source_session_id: body.source_session_id ?? null,
-		});
-		return c.json({ item }, 201);
-	});
-
-	app.delete("/api/memory/:id", (c) => {
-		const ok = deleteMemoryItem(c.req.param("id"));
-		return ok ? c.json({ ok: true }) : c.json({ error: "Memory item not found" }, 404);
 	});
 }

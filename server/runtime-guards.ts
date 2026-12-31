@@ -242,7 +242,7 @@ export function createRuntimeGuardsExtensionFactory(options: RuntimeGuardsOption
 				repeatedErrorLockTool = "";
 				return {
 					block: true,
-					reason: `[runtime_guard] 检测到语义死循环：工具 ${event.toolName} 已连续 ${maxRepeatedErrorHash} 次命中相同错误根因（即使微调了参数）。请停止原地打转，换一种验证路径、切换工具，或调用 spawn_kb_scout 启动逆风局只读查库换思路 / 向 Leader 回报阻塞。`,
+					reason: `[runtime_guard] 检测到语义死循环：工具 ${event.toolName} 已连续 ${maxRepeatedErrorHash} 次命中相同错误根因（即使微调了参数）。请停止原地打转，换一种验证路径或切换工具继续推进。`,
 				};
 			}
 

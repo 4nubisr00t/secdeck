@@ -18,7 +18,6 @@ import { type WorkspaceRow, getWorkspaceById } from "./db.js";
 import { type ExecutionBackendManager, parseExecConfig } from "./execution-backend.js";
 import type { KbManager } from "./kb-manager.js";
 import type { McpManager } from "./mcp-manager.js";
-import { createMemoryTools } from "./memory-store.js";
 import type { MonitorManager } from "./monitor-manager.js";
 import type { OpsGraphManager } from "./ops-graph.js";
 import type { PtySessionManager } from "./pty-session-manager.js";
@@ -93,7 +92,7 @@ export interface CreateUnifiedSessionOptions {
 	readOnly?: boolean;
 	/** Override tool groups assembled for subagent/workflow sessions. */
 	toolGroups?: ToolGroup[];
-	/** Extra custom tools (e.g., spawn_subagent / run_workflow for main sessions only). */
+	/** Extra custom tools (e.g., spawn_subagent for main sessions only). */
 	extraTools?: ToolDefinition[];
 	/** Override runtime guard limits. */
 	guards?: RuntimeGuardsOptions;
@@ -112,13 +111,10 @@ const ALL_MAIN_TOOL_GROUPS: ToolGroup[] = [
 	"ops",
 	"toolpack",
 	"kb",
-	"memory",
 	"browser",
 	"mcp",
 	"todo",
 ];
-
-const READ_ONLY_SAFE_MEMORY_TOOLS = new Set(["memory_list", "memory_search"]);
 
 export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 	"bash",
@@ -134,9 +130,6 @@ export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 	"pty_read",
 	"pty_stop",
 	"spawn_subagent",
-	"spawn_leader",
-	"promote_to_leader",
-	"spawn_kb_scout",
 	"list_subagents",
 	"web_search",
 	"web_fetch",
@@ -145,8 +138,7 @@ export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 /**
  * Coordinator ("大管家") direct toolset for multi-target Swarm mode (`general`).
  * Retains full execution capability (`bash`, `bg_exec`, `write`, `edit`) alongside recursive
- * tree delegation (`spawn_subagent`, `spawn_leader`, `steer_subagent`) and sighted asynchronous
- * observer guidance — zero mechanical hands-on handcuffs.
+ * tree delegation (`spawn_subagent`, `steer_subagent`) — zero mechanical hands-on handcuffs.
  */
 export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
 	"bash",
@@ -154,9 +146,6 @@ export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
 	"find",
 	"board_commit_fact",
 	"spawn_subagent",
-	"spawn_leader",
-	"promote_to_leader",
-	"spawn_kb_scout",
 	"list_subagents",
 	"steer_subagent",
 	"abort_subagent",
@@ -361,12 +350,6 @@ export class AgentSessionFactory {
 			customTools.push(...this.deps.monitorManager.createTools(ws, opts.sessionId, opts.emit));
 		}
 
-		if (toolGroups.has("memory")) {
-			const memTools = createMemoryTools(ws.id, opts.sessionId);
-			customTools.push(
-				...(isReadOnly ? memTools.filter((t) => READ_ONLY_SAFE_MEMORY_TOOLS.has(t.name)) : memTools),
-			);
-		}
 		if (toolGroups.has("kb")) {
 			customTools.push(...this.deps.kbManager.createKbTools(ws.id));
 		}

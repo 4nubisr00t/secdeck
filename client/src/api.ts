@@ -7,7 +7,6 @@ import type {
 	Checkpoint,
 	CoverageFrontierCell,
 	DeferredTask,
-	DistilledExperienceDraft,
 	ExecBackendConfig,
 	ExecBackendType,
 	ExecutionEnvProbe,
@@ -23,7 +22,6 @@ import type {
 	McpPreset,
 	McpProbeAllResult,
 	McpServerState,
-	MemoryItem,
 	ModelInfo,
 	ModelTierRouting,
 	NodeSubSessionData,
@@ -49,7 +47,6 @@ import type {
 	SubagentSpawnMode,
 	ToolpackView,
 	UserPreferences,
-	WorkflowRun,
 	Workspace,
 	WorkspaceExecStatus,
 	WorkspaceFileEntry,
@@ -361,16 +358,6 @@ export const api = {
 			method: "POST",
 		}),
 
-	listMemory: (wsId: string) =>
-		req<{ items: MemoryItem[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/memory`),
-	addMemory: (wsId: string, payload: { kind: "pinned" | "fact"; category: string; content: string }) =>
-		req<{ item: MemoryItem }>(`/api/workspaces/${encodeURIComponent(wsId)}/memory`, {
-			method: "POST",
-			body: JSON.stringify(payload),
-		}),
-	deleteMemory: (id: string) =>
-		req<{ ok: boolean }>(`/api/memory/${encodeURIComponent(id)}`, { method: "DELETE" }),
-
 	listMcpServers: (wsId: string) =>
 		req<{ servers: McpServerState[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/mcp`),
 	addMcpServer: (
@@ -484,18 +471,6 @@ export const api = {
 		req<{ sourceName: string; relPath: string; content: string; totalLines: number }>(
 			`/api/kb/${encodeURIComponent(kbId)}/file?path=${encodeURIComponent(relPath)}&startLine=${startLine}&endLine=${endLine}`,
 		),
-
-	listWorkflows: (wsId: string) =>
-		req<{ runs: WorkflowRun[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/workflows`),
-	runWorkflow: (wsId: string, payload: { sessionId?: string | null; name: string; input?: string; steps: unknown[] }) =>
-		req<{ run: WorkflowRun }>(`/api/workspaces/${encodeURIComponent(wsId)}/workflows/run`, {
-			method: "POST",
-			body: JSON.stringify(payload),
-		}),
-	abortWorkflow: (runId: string) =>
-		req<{ ok: boolean }>(`/api/workflows/${encodeURIComponent(runId)}/abort`, { method: "POST" }),
-	resumeWorkflow: (runId: string) =>
-		req<{ run: WorkflowRun }>(`/api/workflows/${encodeURIComponent(runId)}/resume`, { method: "POST" }),
 
 	browserState: (wsId: string) =>
 		req<{ state: BrowserState }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/state`),
@@ -636,11 +611,6 @@ export const api = {
 		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/phase`, {
 			method: "PUT",
 			body: JSON.stringify({ phase }),
-		}),
-	launchOpsCampaign: (wsId: string, payload?: { sessionId?: string | null; input?: string }) =>
-		req<{ run: WorkflowRun }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/launch-campaign`, {
-			method: "POST",
-			body: JSON.stringify(payload ?? {}),
 		}),
 	saveOpsScope: (wsId: string, scope: Partial<OpsScopeConfig>) =>
 		req<{ graph: OpsGraphSnapshot }>(`/api/workspaces/${encodeURIComponent(wsId)}/ops-graph/scope`, {
@@ -847,29 +817,6 @@ export const api = {
 				body: JSON.stringify(payload),
 			},
 		),
-	distillOpsNode: (
-		workspaceId: string,
-		nodeId: string,
-		payload: { targetKind?: "skill" | "kb"; domain?: string } = {},
-	) =>
-		req<{ ok: boolean; draft: DistilledExperienceDraft }>(
-			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/nodes/${encodeURIComponent(nodeId)}/distill`,
-			{
-				method: "POST",
-				body: JSON.stringify(payload),
-			},
-		),
-	saveDistilledExperience: (
-		workspaceId: string,
-		payload: { slug: string; targetKind: "skill" | "kb"; domain?: string; markdown: string },
-	) =>
-		req<{ ok: boolean; savedPath: string; targetKind: "skill" | "kb"; slug: string }>(
-			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/distill/save`,
-			{
-				method: "POST",
-				body: JSON.stringify(payload),
-			},
-		),
 	setOpsNodeHintActive: (
 		workspaceId: string,
 		nodeId: string,
@@ -914,11 +861,6 @@ export const api = {
 				method: "PATCH",
 				body: JSON.stringify({ collapsed }),
 			},
-		),
-	coldFoldOpsGraph: (workspaceId: string) =>
-		req<Record<string, unknown>>(
-			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/cold-fold`,
-			{ method: "POST" },
 		),
 	listOpsCapabilities: (workspaceId: string) =>
 		req<{ capabilities: CapabilityItem[] }>(

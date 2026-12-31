@@ -71,7 +71,6 @@ export function AppTitlebar() {
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const deferredTasks = useWorkbenchStore((s) => s.deferredTasks);
 	const pendingApprovals = useWorkbenchStore((s) => s.pendingApprovals);
-	const workflows = useWorkbenchStore((s) => s.workflows);
 	const subagents = useWorkbenchStore((s) => s.subagents);
 	const activeSubagentRunId = useWorkbenchStore((s) => s.activeSubagentRunId);
 	const toolpacks = useWorkbenchStore((s) => s.toolpacks);
@@ -87,7 +86,6 @@ export function AppTitlebar() {
 
 	const runningBackgroundCount =
 		deferredTasks.filter((t) => t.status === "running").length +
-		workflows.filter((w) => w.status === "running").length +
 		subagents.filter((r) => r.status === "running").length;
 	const hasActivity = pendingApprovals.length > 0 || runningBackgroundCount > 0;
 	const activityTitle =

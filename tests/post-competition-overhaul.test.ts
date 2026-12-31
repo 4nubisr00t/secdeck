@@ -17,7 +17,6 @@ const wsMod = await import("../server/workspace-manager.ts");
 const opsMod = await import("../server/ops-graph.ts");
 const toolpackMod = await import("../server/toolpack-manager.ts");
 const turnCtxMod = await import("../server/runtime/turn-context.ts");
-const observerMod = await import("../server/canvas-observer.ts");
 const compactionMod = await import("../server/compaction-guard.ts");
 const approvalMod = await import("../server/approval-gateway.ts");
 const execMod = await import("../server/execution-backend.ts");
@@ -183,8 +182,8 @@ test("Bash timeout defaults to 120s (capped at 300s) and WSL root-scan guard blo
 	assert.equal(execMod.detectDangerousRootScan("find / -name '*.so'", "docker"), null);
 });
 
-test("Lean combat prompt + decoupled async CanvasObserver syncs graph cleanly without taxing solver", async () => {
-	const ws = wsMod.createWorkspace({ name: "canvas-observer-ws", rootDir: path.join(tmpRoot, "observer-ws") });
+test("Lean combat prompt stays compact and clean fresh session has zero blackboard bloat", async () => {
+	const ws = wsMod.createWorkspace({ name: "lean-prompt-ws", rootDir: path.join(tmpRoot, "lean-prompt-ws") });
 	const opsGraph = new opsMod.OpsGraphManager();
 	const toolpackManager = new toolpackMod.ToolpackManager();
 	opsGraph.ensureScopeNodes(ws.id);
@@ -219,101 +218,6 @@ test("Lean combat prompt + decoupled async CanvasObserver syncs graph cleanly wi
 		false,
 		"clean session with scope disabled must not inject empty blackboard boilerplate",
 	);
-
-	// 3. Background CanvasObserver digests messages (stripping thinking), parses fenced JSON,
-	// persists asset + analysis + capability nodes with edges, and broadcasts ops_graph_updated
-	const broadcasts: Array<Record<string, unknown>> = [];
-	const authStorage = AuthStorage.create(path.join(tmpRoot, "pi-agent", "auth.json"));
-	const modelRegistry = ModelRegistry.create(authStorage, path.join(tmpRoot, "pi-agent", "models.json"));
-
-	const observer = new observerMod.CanvasObserver({
-		modelRegistry,
-		opsGraph,
-		broadcastWorkspaceEvent: (_wsId, ev) => broadcasts.push(ev as Record<string, unknown>),
-		completeFn: async () =>
-			[
-				"```json",
-				JSON.stringify({
-					ops: [
-						{
-							action: "upsert_node",
-							node_type: "asset",
-							subtype: "binary",
-							label: "vault_check.elf 目标二进制",
-							summary: "64位 PIE ELF，开启 NX 与 Canary，含 license 校验逻辑",
-							body_md: "### 目标与动作\n完成 file 与 checksec 分诊\n### 关键发现\nPIE + NX + Canary",
-							status: "active",
-						},
-						{
-							action: "upsert_node",
-							node_type: "analysis",
-							subtype: "reverse_function",
-							label: "verify_key 异或轮换校验",
-							summary: "定位到 0x14e0 的 16 字节逐轮 XOR+ROL 校验循环",
-							body_md: "### 关键发现\n16 字节逐轮异或循环左移比较 .rdata 常量表",
-							status: "confirmed",
-							parent_id: "vault_check.elf 目标二进制",
-							address: "0x14e0",
-							original_name: "FUN_001014e0",
-							semantic_name: "verify_key",
-						},
-						{
-							action: "record_capability",
-							kind: "key",
-							holder: "solver",
-							verb: "recovers",
-							object: "license_key",
-							value_summary: "VLT-TEST-2026",
-							verified: true,
-						},
-					],
-				}),
-				"```",
-			].join("\n"),
-	});
-
-	const sampleMessages = [
-		{ role: "user", content: "分析当前目录的 vault_check.elf" },
-		{
-			role: "assistant",
-			content: [
-				{ type: "thinking", thinking: "X".repeat(20_000) },
-				{ type: "text", text: "先用 file 和 checksec 看看保护属性。" },
-				{ type: "toolCall", id: "t1", name: "bash", arguments: { command: "file vault_check.elf" } },
-			],
-		},
-		{
-			role: "toolResult",
-			toolCallId: "t1",
-			toolName: "bash",
-			content: [{ type: "text", text: "vault_check.elf: ELF 64-bit LSB pie executable" }],
-			isError: false,
-		},
-	];
-
-	const digestRes = observerMod.buildObserverTranscriptDigest(sampleMessages, 0);
-	assert.equal(digestRes.hasSubstantiveSignal, true);
-	assert.equal(digestRes.digest.includes("XXXXX"), false, "observer digest must strip giant thinking blocks");
-
-	const syncRes = await observer.syncSessionNow(ws.id, "ses_obs_1", sampleMessages);
-	assert.equal(syncRes.changed, true);
-	assert.equal(syncRes.appliedNodes, 2);
-	assert.equal(syncRes.appliedCapabilities, 1);
-	assert.equal(broadcasts.length, 1);
-	assert.equal(broadcasts[0]?.type, "ops_graph_updated");
-	assert.equal(broadcasts[0]?.sessionId, "ses_obs_1");
-
-	const graph = opsGraph.getWorkspaceGraph(ws.id, { sessionId: "ses_obs_1", scopeMode: "session" });
-	const assetNode = graph.nodes.find((n) => n.node_type === "asset");
-	const fnNode = graph.nodes.find((n) => n.node_type === "analysis");
-	assert.ok(assetNode, "observer must create asset node");
-	assert.ok(fnNode, "observer must create child analysis node");
-	assert.ok(
-		graph.edges.some((e) => e.source_id === assetNode!.id && e.target_id === fnNode!.id),
-		"child analysis node must be linked under its parent asset node",
-	);
-	assert.equal(graph.capabilities.length, 1);
-	observer.shutdown();
 });
 
 test("Configured custom providers sort to the top; Ghidra preset caps JVM cores/RAM; top RE/Pwn MCP tools promoted", () => {

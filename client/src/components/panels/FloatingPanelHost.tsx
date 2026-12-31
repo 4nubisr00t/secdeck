@@ -61,7 +61,6 @@ export function FloatingPanelHost() {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const auditLogs = useWorkbenchStore((s) => s.auditLogs);
-	const workflows = useWorkbenchStore((s) => s.workflows);
 	const subagents = useWorkbenchStore((s) => s.subagents);
 	const deferredTasks = useWorkbenchStore((s) => s.deferredTasks);
 
@@ -69,7 +68,6 @@ export function FloatingPanelHost() {
 	const togglePanel = useWorkbenchStore((s) => s.togglePanel);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
 	const setAuditLogs = useWorkbenchStore((s) => s.setAuditLogs);
-	const setWorkflows = useWorkbenchStore((s) => s.setWorkflows);
 	const setSubagents = useWorkbenchStore((s) => s.setSubagents);
 	const setActiveSubagentRunId = useWorkbenchStore((s) => s.setActiveSubagentRunId);
 	const showToast = useWorkbenchStore((s) => s.showToast);
@@ -264,50 +262,6 @@ export function FloatingPanelHost() {
 								)}
 							</div>
 
-							{workflows.length > 0 && (
-								<div className="settings-section-card">
-									<div className="settings-section-head">
-										<span className="settings-section-title">历史工作流记录</span>
-										<span className="ui-pill">{workflows.length}</span>
-									</div>
-									<div className="settings-section-body">
-										{workflows.map((wf, idx, list) => (
-											<div key={wf.id} style={itemStyle(idx === list.length - 1)}>
-												<div className="settings-section-head">
-													<span className="settings-row-title">{wf.name}</span>
-													<div className="settings-section-actions">
-														<span className={`ui-pill ${runStatusPill(wf.status)}`}>{wf.status}</span>
-														{wf.status === "running" && (
-															<button
-																type="button"
-																className="btn-danger"
-																style={compactDangerStyle}
-																onClick={async () => {
-																	try {
-																		await api.abortWorkflow(wf.id);
-																		if (activeWsId) {
-																			const r = await api.listWorkflows(activeWsId);
-																			setWorkflows(() => r.runs);
-																		}
-																		showToast(`已中止：${wf.name}`);
-																	} catch (err) {
-																		showToast(`中止失败：${err instanceof Error ? err.message : String(err)}`);
-																	}
-																}}
-															>
-																中止
-															</button>
-														)}
-													</div>
-												</div>
-												{wf.error && (
-													<div className="settings-row-desc" style={{ color: "var(--danger)" }}>{wf.error}</div>
-												)}
-											</div>
-										))}
-									</div>
-								</div>
-							)}
 						</>
 					)}
 				</div>

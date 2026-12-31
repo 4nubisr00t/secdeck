@@ -4,7 +4,6 @@
 // - Multiplexed WorkspaceEventBus (monotonic seq, sinceSeq replay, overflow fallback, ops_graph_delta)
 // - Client applyOpsGraphDelta pure O(1) graph patcher & stats recalculation
 // - Per-run isolated scratch directories & BrowserManager multi-context keying
-// - Durable workflow spec_json persistence & lossless reconstructWorkflowResumeSpec
 // - AgentEngineAdapter wiring & /api/runtime/scheduler routes
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -35,7 +34,6 @@ const schedulerMod = await import("../server/runtime/run-scheduler.ts");
 const eventBusMod = await import("../server/runtime/event-bus.ts");
 const browserMod = await import("../server/browser-manager.ts");
 const wsMgrMod = await import("../server/workspace-manager.ts");
-const workflowMod = await import("../server/workflow-engine.ts");
 const dbMod = await import("../server/db.ts");
 const indexMod = await import("../server/index.ts");
 const deltaMod = await import("../client/src/stores/ops-delta.ts");
@@ -361,57 +359,6 @@ test("Concurrency isolation: per-run scratch dirs are isolated & safe, BrowserMa
 	assert.notEqual(keyMain, keySub1);
 	assert.notEqual(keySub1, keySub2);
 	assert.deepEqual(runtime.browserManager.getActiveSlotKeys(ws.id), []);
-});
-
-// ── 5. Durable Workflow spec_json persistence & lossless resume reconstruction ──
-
-test("Durable workflow resume: persists and reconstructs exact step specs + input from spec_json", () => {
-	const ws = dbMod.listWorkspaces()[0];
-	assert.ok(ws);
-	const originalSteps = [
-		{
-			id: "recon",
-			role: "recon",
-			roleProfile: "web-recon",
-			promptTemplate: "Enumerate endpoints for {{input}} and return JSON.",
-			provider: "deepseek",
-			model: "deepseek-chat",
-			readOnly: true,
-			expectJson: true,
-			retries: 2,
-		},
-		{
-			id: "verify",
-			role: "verifier",
-			roleProfile: "verifier",
-			dependsOn: ["recon"],
-			when: "contains:admin",
-			promptTemplate: "Verify findings from {{step.recon}}",
-			readOnly: true,
-		},
-	];
-	const row = dbMod.insertWorkflowRun({
-		workspace_id: ws.id,
-		name: "Durable Test WF",
-		steps_json: JSON.stringify(originalSteps.map((s) => ({ id: s.id, role: s.role, dependsOn: s.dependsOn, status: "pending" }))),
-		spec_json: JSON.stringify({ input: "https://lab.local", steps: originalSteps }),
-	});
-	const loaded = dbMod.getWorkflowRunById(row.id)!;
-	const reconstructed = workflowMod.reconstructWorkflowResumeSpec(loaded);
-	assert.equal(reconstructed.fromPersistedSpec, true);
-	assert.equal(reconstructed.input, "https://lab.local");
-	assert.deepEqual(reconstructed.steps, originalSteps);
-
-	// Legacy row without spec_json still reconstructs gracefully
-	const legacyRow = dbMod.insertWorkflowRun({
-		workspace_id: ws.id,
-		name: "Legacy WF",
-		steps_json: JSON.stringify([{ id: "s1", role: "recon", status: "completed" }]),
-	});
-	const legacyLoaded = dbMod.getWorkflowRunById(legacyRow.id)!;
-	const legacyRec = workflowMod.reconstructWorkflowResumeSpec(legacyLoaded);
-	assert.equal(legacyRec.fromPersistedSpec, false);
-	assert.equal(legacyRec.steps[0].id, "s1");
 });
 
 // ── 6. Live routes: /api/runtime/scheduler, budget config, and ops_graph_delta broadcast ──

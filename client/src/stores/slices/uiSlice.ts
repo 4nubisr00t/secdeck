@@ -14,7 +14,6 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 	workspaceMode: "chat",
 	pendingComposerDraft: null,
 	rightWorkspaceTab: "files",
-	memoryDrawerOpen: false,
 	activePanel: null,
 	settingsOpen: false,
 	settingsTab: "workspace",
@@ -106,7 +105,6 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 		return txt;
 	},
 	setRightWorkspaceTab: (tab) => set({ rightWorkspaceTab: tab }),
-	setMemoryDrawerOpen: (open) => set({ memoryDrawerOpen: open }),
 	togglePanel: (panel) => set((s) => ({ activePanel: s.activePanel === panel ? null : panel, guideOpen: false })),
 	closePanel: () => set({ activePanel: null }),
 	openSettings: (tab) =>

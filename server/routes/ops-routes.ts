@@ -1,7 +1,6 @@
 import * as crypto from "node:crypto";
 import type { Hono } from "hono";
 import { resolveCanvasHintCommandChain } from "../board-protocol.js";
-import { distillNodeToExperienceCard, saveDistilledExperienceCard } from "../experience-distiller.js";
 import {
 	type CapabilityItemPatch,
 	type WorkspaceRow,
@@ -14,8 +13,6 @@ import {
 	getWorkspaceById,
 	listCapabilitiesByWorkspace,
 	listFrontierByWorkspace,
-	listOpsEdgesByWorkspace,
-	listOpsNodesByWorkspace,
 	listSessionsByWorkspace,
 	setOpsGroupCollapsed,
 	setOpsNodeGroup,
@@ -28,7 +25,7 @@ import {
 	upsertOpsEdge,
 	upsertOpsNode,
 } from "../db.js";
-import { buildBranchProjection, computeHotColdSets } from "../graph-projection.js";
+import { buildBranchProjection } from "../graph-projection.js";
 import { type OpsNodeType, isPentestPhase } from "../ops-graph.js";
 import { autoIngestSecurityToolOutput } from "../runtime/tool-output-parsers.js";
 import {
@@ -100,7 +97,6 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		parentSessionId,
 		agentFactory: runtime.agentFactory,
 		deferredCoordinator: runtime.deferredCoordinator,
-		canvasObserver: runtime.canvasObserver,
 		emitToParent: (event) => runtime.broadcastWorkspaceEvent(ws.id, event),
 		broadcastWorkspaceEvent: (workspaceId, event) => runtime.broadcastWorkspaceEvent(workspaceId, event),
 	});
@@ -207,31 +203,6 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		const graph = runtime.opsGraph.setWorkspacePhase(ws.id, body.phase);
 		runtime.broadcastWorkspaceDelta(ws.id, { phase: body.phase });
 		return c.json({ graph });
-	});
-
-	app.post("/api/workspaces/:id/ops-graph/launch-campaign", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const body = (await c.req.json().catch(() => ({}))) as { sessionId?: string | null; input?: string };
-		const scope = runtime.opsGraph.getScopeConfig(ws.id);
-		const defaultInput =
-			body.input?.trim() ||
-			`授权域名: ${scope.allowedDomains.join(", ")} | 授权IP: ${scope.allowedIPs.join(", ")} | 种子目标: ${scope.seedTargets.join(", ") || "请从工作区与scope.json发现"}`;
-		runtime.opsGraph.setWorkspacePhase(ws.id, "recon");
-		broadcastFullGraph(ws.id);
-		const steps = runtime.opsGraph.buildStandardPentestCampaignSteps(ws.id);
-		const run = await runtime.workflowEngine.runWorkflow({
-			workspaceId: ws.id,
-			sessionId: body.sessionId ?? null,
-			name: `标准五阶段渗透战役 (${ws.name})`,
-			input: defaultInput,
-			steps,
-			agentFactory: runtime.agentFactory,
-			emit: (ev) => runtime.broadcastWorkspaceEvent(ws.id, ev),
-			deferredCoordinator: runtime.deferredCoordinator,
-			asyncTask: true,
-		});
-		return c.json({ run }, 202);
 	});
 
 	app.put("/api/workspaces/:id/ops-graph/scope", async (c) => {
@@ -685,58 +656,6 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		});
 	});
 
-	// ── One-Click Experience Distillation (Node -> Editable Markdown Draft -> Local Skill / KB) ──
-
-	app.post("/api/workspaces/:id/ops/nodes/:nodeId/distill", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const node = findWorkspaceNode(ws.id, c.req.param("nodeId"));
-		if (!node) return c.json({ error: "Node not found" }, 404);
-		const body = (await c.req.json().catch(() => ({}))) as {
-			targetKind?: "skill" | "kb";
-			domain?: string;
-		};
-		try {
-			const draft = distillNodeToExperienceCard({
-				workspaceId: ws.id,
-				nodeId: node.id,
-				targetKind: body.targetKind,
-				domain: body.domain,
-			});
-			return c.json({ ok: true, draft });
-		} catch (err) {
-			return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
-		}
-	});
-
-	app.post("/api/workspaces/:id/ops/distill/save", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const body = (await c.req.json().catch(() => ({}))) as {
-			slug?: string;
-			targetKind?: "skill" | "kb";
-			domain?: string;
-			markdown?: string;
-		};
-		if (!body.slug?.trim() || !body.markdown?.trim()) {
-			return c.json({ error: "slug and markdown are required" }, 400);
-		}
-		try {
-			const saved = saveDistilledExperienceCard({
-				slug: body.slug.trim(),
-				targetKind: body.targetKind === "kb" ? "kb" : "skill",
-				domain: body.domain?.trim() || "general",
-				markdown: body.markdown,
-			});
-			// Immediately refresh in-memory registries so the distilled card takes effect on the next turn
-			runtime.skillRegistry.invalidateCache();
-			runtime.kbManager.invalidateCache();
-			return c.json({ ...saved }, 201);
-		} catch (err) {
-			return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
-		}
-	});
-
 	app.post("/api/workspaces/:id/ops/groups", async (c) => {
 		const ws = getWorkspaceById(c.req.param("id"));
 		if (!ws) return c.json({ error: "Workspace not found" }, 404);
@@ -785,97 +704,6 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		}
 		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
 		return c.json({ ok: true, group: updated, graph });
-	});
-
-	app.post("/api/workspaces/:id/ops/cold-fold", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const nodes = listOpsNodesByWorkspace(ws.id);
-		const edges = listOpsEdgesByWorkspace(ws.id);
-		const sets = computeHotColdSets(nodes, edges);
-		const existingGroups = nodes.filter((node) => node.node_type === "group");
-
-		const foldedGroups: Array<{
-			groupId: string;
-			label: string;
-			rootParentId: string | null;
-			memberIds: string[];
-		}> = [];
-
-		for (const cluster of sets.coldClusters) {
-			if (cluster.memberIds.length < 2) continue;
-			const foldKey = cluster.rootParentId ?? [...cluster.memberIds].sort().join("|");
-			let existingGroupId: string | undefined;
-			for (const group of existingGroups) {
-				try {
-					const meta = JSON.parse(group.meta_json || "{}") as Record<string, unknown>;
-					if (meta.coldFoldKey === foldKey) {
-						existingGroupId = group.id;
-						break;
-					}
-				} catch {
-					/* ignore malformed meta */
-				}
-			}
-
-			let memberIds = cluster.memberIds.filter((id) => {
-				const node = getOpsNodeById(id);
-				return Boolean(node && node.workspace_id === ws.id);
-			});
-			if (existingGroupId) {
-				const existingGroup = getOpsNodeById(existingGroupId);
-				if (existingGroup) {
-					try {
-						const meta = JSON.parse(existingGroup.meta_json || "{}") as { memberIds?: unknown };
-						if (Array.isArray(meta.memberIds)) {
-							const previous = meta.memberIds.map(String).filter((id) => {
-								const node = getOpsNodeById(id);
-								return Boolean(node && node.workspace_id === ws.id) && !sets.hotIds.has(id);
-							});
-							memberIds = [...new Set([...previous, ...memberIds])];
-						}
-					} catch {
-						/* ignore malformed meta */
-					}
-				}
-			}
-
-			const groupId =
-				existingGroupId ||
-				`group_cold_${crypto.createHash("sha1").update(`${ws.id}:${foldKey}`).digest("hex").slice(0, 10)}`;
-			const result = createOrUpdateOpsGroup(ws.id, {
-				id: groupId,
-				label: cluster.suggestedLabel,
-				summary: `自动冷分支折叠：共同父节点 ${cluster.rootParentId ?? "无"}，成员 ${memberIds.length} 个`,
-				nodeIds: memberIds,
-				collapsed: true,
-				extraMeta: {
-					coldFold: true,
-					coldFoldKey: foldKey,
-					rootParentId: cluster.rootParentId,
-				},
-			});
-			foldedGroups.push({
-				groupId: result.groupId,
-				label: cluster.suggestedLabel,
-				rootParentId: cluster.rootParentId,
-				memberIds: result.memberIds,
-			});
-		}
-
-		const snapshot = broadcastFullGraph(ws.id);
-		return c.json({
-			ok: true,
-			foldedClusters: foldedGroups.length,
-			foldedNodes: foldedGroups.reduce((sum, group) => sum + group.memberIds.length, 0),
-			hotCount: sets.hotIds.size,
-			coldCandidateCount: sets.coldCandidateIds.size,
-			hotIds: [...sets.hotIds],
-			coldCandidateIds: [...sets.coldCandidateIds],
-			groups: foldedGroups,
-			snapshot,
-			graph: snapshot,
-		});
 	});
 
 	// ── Capability Ledger ──

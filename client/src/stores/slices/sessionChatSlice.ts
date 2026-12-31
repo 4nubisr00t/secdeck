@@ -10,7 +10,6 @@ import type {
 	SubagentRun,
 	ThinkingLevel,
 	TodoItem,
-	WorkflowRun,
 } from "../../types";
 import { applyStreamEventToTurns, messagesToTurns } from "../chat-helpers";
 import type { OpsGraphDeltaPatch } from "../ops-delta";
@@ -317,20 +316,6 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 						return { deferredTasks: copy };
 					}
 					return { deferredTasks: [task, ...s.deferredTasks] };
-				});
-				break;
-			}
-			case "workflow_event": {
-				const wf = msg.run as WorkflowRun | undefined;
-				if (!wf) break;
-				set((s) => {
-					const idx = s.workflows.findIndex((w) => w.id === wf.id);
-					if (idx >= 0) {
-						const copy = [...s.workflows];
-						copy[idx] = wf;
-						return { workflows: copy };
-					}
-					return { workflows: [wf, ...s.workflows] };
 				});
 				break;
 			}

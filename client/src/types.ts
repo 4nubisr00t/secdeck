@@ -169,17 +169,6 @@ export interface Checkpoint {
 	created_at: number;
 }
 
-export interface MemoryItem {
-	id: string;
-	workspace_id: string;
-	kind: "pinned" | "fact";
-	category: string;
-	content: string;
-	source_session_id: string | null;
-	created_at: number;
-	updated_at: number;
-}
-
 export interface McpServerRow {
 	id: string;
 	workspace_id: string;
@@ -300,20 +289,6 @@ export interface McpPresetBinding {
 	created: boolean;
 	pending: string[];
 	notes: string[];
-}
-
-export interface WorkflowRun {
-	id: string;
-	workspace_id: string;
-	session_id: string | null;
-	name: string;
-	status: "running" | "completed" | "failed" | "aborted" | "interrupted";
-	steps_json: string;
-	current_step: number;
-	output_json: string | null;
-	error: string | null;
-	started_at: number;
-	ended_at: number | null;
 }
 
 export interface BrowserNetworkEntry {
@@ -718,16 +693,6 @@ export interface OpsNode {
 	claimed_by_role?: string | null;
 	claim_expires_at?: number | null;
 	board_rev?: number;
-}
-
-export interface DistilledExperienceDraft {
-	suggestedSlug: string;
-	suggestedTitle: string;
-	targetKind: "skill" | "kb";
-	domain: string;
-	markdown: string;
-	sourceNodeId: string;
-	sourceLabel: string;
 }
 
 export interface OpsEdge {

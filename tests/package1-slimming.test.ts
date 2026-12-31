@@ -99,7 +99,7 @@ test("Lean direct tools: partitions 44+ workspace tools into <= 16 direct core t
 		makeStub("skill_read", "read skill"),
 		makeStub("kb_search", "search kb"),
 		makeStub("kb_read", "read kb"),
-		// Non-core deferred tools (browser, legacy ops, codec, memory, workflow, todo)
+		// Non-core deferred tools (browser, legacy ops, codec, todo)
 		makeStub("browser_navigate", "open url in browser"),
 		makeStub("browser_snapshot", "capture dom snapshot"),
 		makeStub("browser_click", "click browser element"),
@@ -107,7 +107,6 @@ test("Lean direct tools: partitions 44+ workspace tools into <= 16 direct core t
 		makeStub("ops_finding_upsert", "legacy finding upsert"),
 		makeStub("codec_transform", "base64/hex codec transform"),
 		makeStub("codec_jwt_decode", "decode jwt"),
-		makeStub("memory_save", "save workspace memory"),
 		makeStub("todo_write", "write session todo"),
 		makeStub("run_workflow", "run static workflow"),
 		makeStub("source_grep", "grep target source"),
@@ -119,23 +118,23 @@ test("Lean direct tools: partitions 44+ workspace tools into <= 16 direct core t
 	);
 
 	// Without mounted target source, only ultra-lean combat/orchestration core tools are direct;
-	// canvas/kb/skill/browser/codec/ops/memory/source are deferred behind tool_search + tool_invoke.
+	// canvas/kb/skill/browser/codec/ops/source are deferred behind tool_search + tool_invoke.
 	const split = agentFactoryMod.partitionWorkspaceCustomTools(allCustom, { hasTargetSource: false });
 	assert.equal(split.directCoreTools.length, 2);
 	assert.deepEqual(
 		split.directCoreTools.map((t) => t.name).sort(),
 		["list_subagents", "spawn_subagent"],
 	);
-	assert.equal(split.deferredDomainTools.length, 22);
+	assert.equal(split.deferredDomainTools.length, 21);
 
 	const part = toolSearchMod.buildDynamicToolSearch({
 		coreTools: split.directCoreTools,
 		deferredTools: split.deferredDomainTools,
 		mcpTools,
 	});
-	// 2 core + 4 direct MCP = 6 direct tools (+ 2 search/invoke meta-tools), 28 deferred tools!
+	// 2 core + 4 direct MCP = 6 direct tools (+ 2 search/invoke meta-tools), 27 deferred tools!
 	assert.ok(part.directTools.length <= toolSearchMod.MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS);
-	assert.equal(part.deferredCount, 28);
+	assert.equal(part.deferredCount, 27);
 	assert.ok(part.deferredNames.includes("canvas_upsert_node"));
 	assert.ok(part.deferredNames.includes("skill_search"));
 	assert.ok(part.deferredNames.includes("browser_navigate"));
@@ -173,7 +172,7 @@ test("Prompt Cache preservation: static systemPrompt is byte-identical across li
 		skillRegistry: runtime.skillRegistry,
 	});
 
-	// Mutate live blackboard: add asset, finding, capability, frontier cell, and memory item
+	// Mutate live blackboard: add finding and capability item
 	dbMod.upsertOpsNode({
 		id: "node_cache_test_1",
 		workspace_id: ws.id,
@@ -191,13 +190,6 @@ test("Prompt Cache preservation: static systemPrompt is byte-identical across li
 		value_summary: "token_xyz",
 		pinned: 1,
 	});
-	dbMod.insertMemoryItem({
-		workspace_id: ws.id,
-		kind: "fact",
-		category: "env",
-		content: "Target runs glibc 2.39",
-	});
-
 	const staticAfter = turnCtxMod.buildStaticSystemAddendum({
 		workspaceId: ws.id,
 		roleProfileId: "general",
@@ -215,5 +207,4 @@ test("Prompt Cache preservation: static systemPrompt is byte-identical across li
 	assert.notEqual(dynamicAfter, dynamicBefore);
 	assert.match(dynamicAfter, /Cache-Test SQLi/);
 	assert.match(dynamicAfter, /token_xyz/);
-	assert.match(dynamicAfter, /Target runs glibc 2\.39/);
 });

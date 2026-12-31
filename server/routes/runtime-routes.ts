@@ -5,7 +5,6 @@ import {
 	listDeferredTasksBySession,
 	listSessionsByWorkspace,
 	listSubagentRunsBySession,
-	listWorkflowRunsByWorkspace,
 	setAppSetting,
 	updateSession,
 } from "../db.js";
@@ -17,73 +16,10 @@ import {
 	parseExportQueryOptions,
 } from "../session-exporter.js";
 import { abortSubagentRun, getSubagentRunTranscript, steerNodeSubagent } from "../subagent-runner.js";
-import type { WorkflowStepSpec } from "../types-runtime.js";
 import type { RouteContext } from "./context.js";
 
 export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 	const { runtime } = ctx;
-
-	// ── Workflows ──
-
-	app.get("/api/workspaces/:id/workflows", (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		return c.json({ runs: listWorkflowRunsByWorkspace(ws.id) });
-	});
-
-	app.post("/api/workspaces/:id/workflows/run", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const body = (await c.req.json().catch(() => ({}))) as {
-			sessionId?: string | null;
-			name?: string;
-			input?: string;
-			resumeFromRunId?: string;
-			steps?: WorkflowStepSpec[];
-		};
-		if (!body.name || !Array.isArray(body.steps) || body.steps.length === 0) {
-			return c.json({ error: "name and steps[] are required" }, 400);
-		}
-		const run = await runtime.workflowEngine.runWorkflow({
-			workspaceId: ws.id,
-			sessionId: body.sessionId ?? null,
-			name: body.name,
-			input: body.input,
-			resumeFromRunId: body.resumeFromRunId,
-			steps: body.steps,
-			agentFactory: runtime.agentFactory,
-			emit: (ev) => runtime.broadcastWorkspaceEvent(ws.id, ev),
-			deferredCoordinator: runtime.deferredCoordinator,
-			asyncTask: true,
-		});
-		return c.json({ run }, 202);
-	});
-
-	app.post("/api/workflows/:runId/abort", async (c) => {
-		const ok = await runtime.workflowEngine.abortWorkflow(c.req.param("runId"));
-		return c.json({ ok });
-	});
-
-	app.post("/api/workflows/:runId/resume", async (c) => {
-		const runId = c.req.param("runId");
-		try {
-			const run = await runtime.workflowEngine.resumeWorkflow({
-				runId,
-				agentFactory: runtime.agentFactory,
-				emit: (ev) => {
-					if (ev && typeof ev === "object" && "run" in ev) {
-						const r = (ev as { run?: { workspace_id?: string } }).run;
-						if (r?.workspace_id) runtime.broadcastWorkspaceEvent(r.workspace_id, ev);
-					}
-				},
-				deferredCoordinator: runtime.deferredCoordinator,
-				asyncTask: true,
-			});
-			return c.json({ run }, 202);
-		} catch (err) {
-			return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
-		}
-	});
 
 	// ── Built-in Browser ──
 

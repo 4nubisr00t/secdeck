@@ -202,8 +202,6 @@ export function CommandPalette(props: CommandPaletteProps): React.ReactElement |
 	const setWorkspaceMode = useWorkbenchStore((s) => s.setWorkspaceMode);
 	const theme = useWorkbenchStore((s) => s.theme);
 	const setTheme = useWorkbenchStore((s) => s.setTheme);
-	const ledgerDrawerOpen = useWorkbenchStore((s) => s.ledgerDrawerOpen);
-	const setLedgerDrawerOpen = useWorkbenchStore((s) => s.setLedgerDrawerOpen);
 	const previewOpen = useWorkbenchStore((s) => s.previewOpen);
 	const togglePreview = useWorkbenchStore((s) => s.togglePreview);
 	const togglePanel = useWorkbenchStore((s) => s.togglePanel);
@@ -286,21 +284,12 @@ export function CommandPalette(props: CommandPaletteProps): React.ReactElement |
 				run: togglePreview,
 			},
 			{
-				id: "view:ledger-drawer",
-				group: "view",
-				title: ledgerDrawerOpen ? "收起全局能力账本与前沿抽屉" : "打开全局能力账本与前沿抽屉",
-				icon: BookOpen,
-				desc: ledgerDrawerOpen ? "关闭能力凭据与覆盖前沿视图" : "查看能力凭据、覆盖前沿与未测攻击面",
-				keywords: "ledger capability frontier 能力 账本 前沿 覆盖 抽屉 凭据 打开 收起",
-				run: () => setLedgerDrawerOpen(!ledgerDrawerOpen),
-			},
-			{
 				id: "view:panel-workflows",
 				group: "view",
-				title: "打开/收起工作流面板",
+				title: "打开/收起子代理与后台任务面板",
 				icon: Workflow,
-				desc: "查看后台工作流、子代理与延迟任务",
-				keywords: "workflow panel subagent 工作流 面板 后台 任务 子代理",
+				desc: "查看子代理运行、后台任务与延迟回调",
+				keywords: "subagent panel background task 子代理 面板 后台 任务",
 				run: () => togglePanel("workflows"),
 			},
 			{
@@ -538,8 +527,6 @@ export function CommandPalette(props: CommandPaletteProps): React.ReactElement |
 		setTheme,
 		previewOpen,
 		togglePreview,
-		ledgerDrawerOpen,
-		setLedgerDrawerOpen,
 		togglePanel,
 		hasQuery,
 		sessions,

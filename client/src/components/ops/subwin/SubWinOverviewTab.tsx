@@ -1,5 +1,4 @@
 import {
-	BookMarked,
 	Braces,
 	Check,
 	CircleX,
@@ -13,13 +12,7 @@ import {
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import { api } from "../../../api";
-import type {
-	DistilledExperienceDraft,
-	HumanVerdict,
-	NodeDomainPayload,
-	NodeHintItem,
-	OpsNode,
-} from "../../../types";
+import type { HumanVerdict, NodeDomainPayload, NodeHintItem, OpsNode } from "../../../types";
 import { renderMarkdownSafe } from "../../../utils/markdownSafe";
 
 interface SubWinOverviewTabProps {
@@ -94,13 +87,6 @@ export function SubWinOverviewTab({
 	const [hintBusy, setHintBusy] = useState(false);
 	const [togglingHintId, setTogglingHintId] = useState<string | null>(null);
 	const [deepDiveBusy, setDeepDiveBusy] = useState(false);
-	const [distillBusy, setDistillBusy] = useState(false);
-	const [distillSaveBusy, setDistillSaveBusy] = useState(false);
-	const [distillDraft, setDistillDraft] = useState<DistilledExperienceDraft | null>(null);
-	const [distillSlug, setDistillSlug] = useState("");
-	const [distillTargetKind, setDistillTargetKind] = useState<"skill" | "kb">("skill");
-	const [distillDomain, setDistillDomain] = useState("general");
-	const [distillMarkdown, setDistillMarkdown] = useState("");
 
 	const allHints = useMemo(() => parseAllHints(node?.human_hints_json), [node?.human_hints_json]);
 	const bodyMd = node?.body_md?.trim() || "";
@@ -206,42 +192,6 @@ export function SubWinOverviewTab({
 		}
 	}
 
-	async function handleOpenDistill() {
-		if (distillBusy) return;
-		setDistillBusy(true);
-		try {
-			const res = await api.distillOpsNode(activeWsId, nodeId);
-			setDistillDraft(res.draft);
-			setDistillSlug(res.draft.suggestedSlug);
-			setDistillTargetKind(res.draft.targetKind);
-			setDistillDomain(res.draft.domain);
-			setDistillMarkdown(res.draft.markdown);
-		} catch (err) {
-			showToast(`生成经验卡草稿失败：${err instanceof Error ? err.message : String(err)}`);
-		} finally {
-			setDistillBusy(false);
-		}
-	}
-
-	async function handleSaveDistill() {
-		if (distillSaveBusy || !distillSlug.trim() || !distillMarkdown.trim()) return;
-		setDistillSaveBusy(true);
-		try {
-			const res = await api.saveDistilledExperience(activeWsId, {
-				slug: distillSlug.trim(),
-				targetKind: distillTargetKind,
-				domain: distillDomain.trim() || "general",
-				markdown: distillMarkdown,
-			});
-			setDistillDraft(null);
-			showToast(`经验卡已入库 (${res.targetKind.toUpperCase()}): ${res.slug}.md，已刷新索引`);
-		} catch (err) {
-			showToast(`经验卡入库失败：${err instanceof Error ? err.message : String(err)}`);
-		} finally {
-			setDistillSaveBusy(false);
-		}
-	}
-
 	async function handleCopyMarkdown() {
 		const content = [
 			`# ${node?.label || nodeId}`,
@@ -310,16 +260,6 @@ export function SubWinOverviewTab({
 						<span>详细分析记录 (Markdown)</span>
 					</span>
 					<div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-						<button
-							type="button"
-							className="btn-xs"
-							disabled={distillBusy}
-							title="将本节点与关联原语/死胡同提炼为可复用的本地 Skill 或 KB 经验卡"
-							onClick={() => void handleOpenDistill()}
-						>
-							<BookMarked size={11} strokeWidth={1.8} aria-hidden="true" />
-							<span>{distillBusy ? "提炼中…" : "沉淀经验卡"}</span>
-						</button>
 						{(bodyMd || summary) ? (
 							<button type="button" className="btn-xs" onClick={() => void handleCopyMarkdown()}>
 								{copiedMd ? <Check size={11} strokeWidth={2} aria-hidden="true" /> : <Copy size={11} strokeWidth={1.8} aria-hidden="true" />}
@@ -328,64 +268,6 @@ export function SubWinOverviewTab({
 						) : null}
 					</div>
 				</div>
-				{distillDraft ? (
-					<div className="node-distill-box">
-						<div className="node-distill-head">
-							<span className="mono-sm" style={{ color: "var(--accent)", fontWeight: 600 }}>
-								经验蒸馏草稿（人工审校后入库）
-							</span>
-							<div style={{ display: "inline-flex", gap: 6 }}>
-								<button
-									type="button"
-									className="btn-xs"
-									onClick={() => setDistillDraft(null)}
-								>
-									取消
-								</button>
-								<button
-									type="button"
-									className="btn-xs primary"
-									disabled={distillSaveBusy || !distillSlug.trim() || !distillMarkdown.trim()}
-									onClick={() => void handleSaveDistill()}
-								>
-									{distillSaveBusy ? "入库中…" : "确认入库"}
-								</button>
-							</div>
-						</div>
-						<div className="node-distill-meta">
-							<select
-								className="node-distill-select"
-								value={distillTargetKind}
-								onChange={(e) => setDistillTargetKind(e.target.value === "kb" ? "kb" : "skill")}
-							>
-								<option value="skill">沉淀为 Skill 技能卡</option>
-								<option value="kb">沉淀为 KB 静态知识库</option>
-							</select>
-							<input
-								type="text"
-								className="node-distill-input"
-								value={distillDomain}
-								onChange={(e) => setDistillDomain(e.target.value)}
-								placeholder="领域 (reverse/pwn/web)"
-								style={{ width: 108 }}
-							/>
-							<input
-								type="text"
-								className="node-distill-input"
-								value={distillSlug}
-								onChange={(e) => setDistillSlug(e.target.value)}
-								placeholder="文件名 slug"
-								style={{ flex: 1, minWidth: 120 }}
-							/>
-						</div>
-						<textarea
-							className="node-distill-textarea"
-							rows={8}
-							value={distillMarkdown}
-							onChange={(e) => setDistillMarkdown(e.target.value)}
-						/>
-					</div>
-				) : null}
 				{bodyMd ? (
 					<div
 						className="markdown-body node-overview-md-body"

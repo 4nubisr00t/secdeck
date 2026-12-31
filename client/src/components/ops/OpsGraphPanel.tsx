@@ -41,12 +41,11 @@ import type {
 	OpsNodeType,
 } from "../../types";
 import { SelectPopover } from "../common/SelectPopover";
-import { IconAutoLayout, IconColdFold, IconLedger } from "../icons/SecDeckIcons";
+import { IconAutoLayout } from "../icons/SecDeckIcons";
 import { CanvasZoomController } from "./CanvasZoomController";
 import { GlowEdge } from "./GlowEdge";
 import { OpsCanvasBackdrop } from "./OpsCanvasBackdrop";
 import { OpsCanvasFocusContext, type OpsCanvasFocusState } from "./OpsCanvasFocusContext";
-import { LedgerFrontierDrawer } from "./LedgerFrontierDrawer";
 import { NodeSubSessionWindow } from "./NodeSubSessionWindow";
 import { OpsNodeCard } from "./OpsNodeCard";
 import { OpsScopeManager } from "./OpsScopeManager";
@@ -429,8 +428,6 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const setOpsGraphScope = useWorkbenchStore((s) => s.setOpsGraphScope);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
-	const setWorkflows = useWorkbenchStore((s) => s.setWorkflows);
-	const togglePanel = useWorkbenchStore((s) => s.togglePanel);
 
 	const closeOps = useWorkbenchStore((s) => s.closeOps);
 	const setWorkspaceMode = useWorkbenchStore((s) => s.setWorkspaceMode);
@@ -439,14 +436,10 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const setOpsGraph = useWorkbenchStore((s) => s.setOpsGraph);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const openNodeWindow = useWorkbenchStore((s) => s.openNodeWindow);
-	const ledgerDrawerOpen = useWorkbenchStore((s) => s.ledgerDrawerOpen);
-	const setLedgerDrawerOpen = useWorkbenchStore((s) => s.setLedgerDrawerOpen);
 
 	const [layoutSeed, setLayoutSeed] = useState(0);
 	const [showStepNodes, setShowStepNodes] = useState(false);
 	const [showMiniMap, setShowMiniMap] = useState(false);
-	const [campaignBusy, setCampaignBusy] = useState(false);
-	const [coldFoldBusy, setColdFoldBusy] = useState(false);
 	const [groupBusy, setGroupBusy] = useState(false);
 	const [groupComposerOpen, setGroupComposerOpen] = useState(false);
 	const [groupLabel, setGroupLabel] = useState("");
@@ -837,41 +830,6 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		}
 	}
 
-	async function handleColdFold() {
-		if (!activeWsId) return;
-		setColdFoldBusy(true);
-		try {
-			const res = await api.coldFoldOpsGraph(activeWsId);
-			const graph = extractOpsGraph(res);
-			if (graph) {
-				setOpsGraph(graph);
-			} else {
-				const refreshed = await api.getOpsGraph(activeWsId);
-				setOpsGraph(refreshed.graph);
-			}
-			const foldedClusters =
-				typeof res.foldedClusters === "number"
-					? res.foldedClusters
-					: Array.isArray(res.groups)
-						? res.groups.length
-						: 0;
-			const foldedNodes = typeof res.foldedNodes === "number" ? res.foldedNodes : null;
-			if (foldedClusters > 0) {
-				showToast(
-					`冷分支折叠完成：已折叠 ${foldedClusters} 个簇${
-						foldedNodes !== null ? `（${foldedNodes} 个节点）` : ""
-					}`,
-				);
-			} else {
-				showToast("冷分支折叠完成：暂无可折叠的冷分支簇");
-			}
-		} catch (err) {
-			showToast(`冷分支折叠失败：${err instanceof Error ? err.message : String(err)}`);
-		} finally {
-			setColdFoldBusy(false);
-		}
-	}
-
 	async function handleSetVerdict(nodeId: string, verdict: HumanVerdict) {
 		if (!activeWsId) return;
 		setVerdictBusy(true);
@@ -948,21 +906,6 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 			showToast(`归组失败：${err instanceof Error ? err.message : String(err)}`);
 		} finally {
 			setGroupBusy(false);
-		}
-	}
-
-	async function handleLaunchCampaign() {
-		if (!activeWsId || campaignBusy) return;
-		setCampaignBusy(true);
-		try {
-			const res = await api.launchOpsCampaign(activeWsId, { sessionId: activeSessionId });
-			setWorkflows((prev) => [res.run, ...prev.filter((w) => w.id !== res.run.id)]);
-			showToast("已启动标准五阶段 DAG 渗透流程，各阶段进展将实时写入作战图谱");
-			togglePanel("workflows");
-		} catch (err) {
-			showToast(`启动失败：${err instanceof Error ? err.message : String(err)}`);
-		} finally {
-			setCampaignBusy(false);
 		}
 	}
 
@@ -1102,24 +1045,6 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 											{!compactHud && <span>自动排布</span>}
 										</button>
 
-										<button
-											type="button"
-											id="btnOpsLedgerToggle"
-											className={`canvas-hud-btn${ledgerDrawerOpen ? " active" : ""}`}
-											aria-pressed={ledgerDrawerOpen}
-											title={`能力账本与覆盖前沿（能力 ${capabilityCount} · 前沿 ${frontierOpenCount}）`}
-											aria-label="账本与前沿"
-											onClick={() => setLedgerDrawerOpen(!ledgerDrawerOpen)}
-										>
-											<IconLedger size={13} strokeWidth={1.65} aria-hidden="true" />
-											{!compactHud && <span>账本 &amp; 前沿</span>}
-											{(capabilityCount > 0 || frontierOpenCount > 0) && (
-												<span className="canvas-hud-badge">
-													{capabilityCount}/{frontierOpenCount}
-												</span>
-											)}
-										</button>
-
 										<div
 											ref={overflowRef}
 											style={{ position: "relative", display: "flex", flexShrink: 0 }}
@@ -1218,22 +1143,6 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 													>
 														<Plus size={13} strokeWidth={1.7} aria-hidden="true" />
 														<span>{groupComposerOpen ? "收起新建宏组" : "新建宏组"}</span>
-													</button>
-
-													<button
-														type="button"
-														id="btnOpsColdFold"
-														role="menuitem"
-														className="canvas-overflow-item"
-														disabled={coldFoldBusy}
-														title="自动识别并折叠已完结冷分支簇为宏节点"
-														onClick={() => {
-															setOverflowOpen(false);
-															void handleColdFold();
-														}}
-													>
-														<IconColdFold size={13} strokeWidth={1.65} aria-hidden="true" />
-														<span>{coldFoldBusy ? "折叠中..." : "冷分支折叠"}</span>
 													</button>
 
 													<div className="canvas-overflow-sep" />
@@ -1656,7 +1565,6 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 
 							<NodeSubSessionWindow />
 						</div>
-						<LedgerFrontierDrawer />
 					</>
 				) : (
 					<div className="ops-body">

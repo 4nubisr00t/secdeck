@@ -21,7 +21,6 @@ export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set,
 	selectedOpsNodeId: null,
 	openNodeWindows: [],
 	activeNodeWindowId: null,
-	ledgerDrawerOpen: false,
 	opsGraph: null,
 	opsGraphCache: {},
 	opsGraphOwnerKey: null,
@@ -127,7 +126,6 @@ export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set,
 			const next = [...s.openNodeWindows, nodeId].slice(-3);
 			return { openNodeWindows: next, activeNodeWindowId: nodeId };
 		}),
-	setLedgerDrawerOpen: (open) => set({ ledgerDrawerOpen: open }),
 	ingestBranchStreamEvent: (ev) => {
 		const nodeId = ev.nodeId;
 		if (!nodeId) return;

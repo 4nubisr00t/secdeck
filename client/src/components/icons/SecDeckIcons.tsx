@@ -169,25 +169,6 @@ export function IconAutoLayout({ size = 13, strokeWidth = 1.65, ...rest }: Tacti
 	);
 }
 
-export function IconLedger({ size = 13, strokeWidth = 1.65, ...rest }: TacticalIconProps) {
-	return (
-		<svg {...baseProps(size, strokeWidth, rest)}>
-			<path d="M4.5 4.5H17L19.5 7V19.5H4.5V4.5Z" />
-			<path d="M8 9.5H16M8 13H13.5M8 16.5H11" />
-		</svg>
-	);
-}
-
-export function IconColdFold({ size = 13, strokeWidth = 1.65, ...rest }: TacticalIconProps) {
-	return (
-		<svg {...baseProps(size, strokeWidth, rest)}>
-			<path d="M7.5 6L12 10.5L16.5 6" />
-			<path d="M7.5 18L12 13.5L16.5 18" />
-			<path d="M4 12H20" strokeOpacity="0.45" />
-		</svg>
-	);
-}
-
 /* ── 8 Bespoke OpsGraph Node Archetype Icons ─────────────────────────────── */
 
 export function IconNodeScope({ size = 13, strokeWidth = 1.65, ...rest }: TacticalIconProps) {

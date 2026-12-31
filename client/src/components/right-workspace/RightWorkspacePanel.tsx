@@ -1,8 +1,6 @@
 import { useState } from "react";
 import {
 	ArrowUp,
-	Brain,
-	ChevronDown,
 	ChevronRight,
 	Clock,
 	Eye,
@@ -14,14 +12,11 @@ import {
 	Lock,
 	Plug,
 	RotateCcw,
-	Save,
 	Search,
 	ShieldCheck,
 	Square,
 	Users,
 	WandSparkles,
-	Workflow,
-	X,
 	Zap,
 } from "lucide-react";
 import { api } from "../../api";
@@ -42,38 +37,26 @@ export function RightWorkspacePanel() {
 	const targetSourceFiles = useWorkbenchStore((s) => s.targetSourceFiles);
 	const targetSourceDirPath = useWorkbenchStore((s) => s.targetSourceDirPath);
 	const checkpoints = useWorkbenchStore((s) => s.checkpoints);
-	const memoryItems = useWorkbenchStore((s) => s.memoryItems);
-	const workflows = useWorkbenchStore((s) => s.workflows);
 	const subagents = useWorkbenchStore((s) => s.subagents);
 	const deferredTasks = useWorkbenchStore((s) => s.deferredTasks);
 	const mcpServers = useWorkbenchStore((s) => s.mcpServers);
 	const skills = useWorkbenchStore((s) => s.skills);
 	const rightWorkspaceTab = useWorkbenchStore((s) => s.rightWorkspaceTab);
-	const memoryDrawerOpen = useWorkbenchStore((s) => s.memoryDrawerOpen);
 
 	const setRightWorkspaceTab = useWorkbenchStore((s) => s.setRightWorkspaceTab);
-	const setMemoryDrawerOpen = useWorkbenchStore((s) => s.setMemoryDrawerOpen);
 	const openPreview = useWorkbenchStore((s) => s.openPreview);
 	const setSelectedFile = useWorkbenchStore((s) => s.setSelectedFile);
 	const refreshWorkspaceFiles = useWorkbenchStore((s) => s.refreshWorkspaceFiles);
 	const refreshTargetSourceFiles = useWorkbenchStore((s) => s.refreshTargetSourceFiles);
-	const setMemoryItems = useWorkbenchStore((s) => s.setMemoryItems);
-	const setWorkflows = useWorkbenchStore((s) => s.setWorkflows);
 	const setSubagents = useWorkbenchStore((s) => s.setSubagents);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 
-	const [memKind, setMemKind] = useState<"pinned" | "fact">("pinned");
-	const [memCategory, setMemCategory] = useState("rule");
-	const [memContent, setMemContent] = useState("");
-	const [wfExpanded, setWfExpanded] = useState(false);
 	const [subExpanded, setSubExpanded] = useState(false);
 	const [fileQuery, setFileQuery] = useState("");
 
 	const activeWorkspace = workspaces.find((w) => w.id === activeWsId) || null;
 	const connectedMcp = mcpServers.filter((m) => m.connected).length;
-	const hasRunningWorkflow = workflows.some((w) => w.status === "running");
 	const hasRunningSubagent = subagents.some((r) => r.status === "running") || deferredTasks.some((t) => t.status === "running");
-	const showWorkflowsBody = wfExpanded || hasRunningWorkflow;
 	const showSubagentsBody = subExpanded || hasRunningSubagent;
 
 	const query = fileQuery.trim().toLowerCase();
@@ -530,176 +513,6 @@ export function RightWorkspacePanel() {
 					)}
 				</div>
 
-				<section className="jian-drawer">
-					<button
-						type="button"
-						id="btnToggleMemoryDrawer"
-						className="jian-drawer-toggle"
-						aria-expanded={memoryDrawerOpen}
-						onClick={() => setMemoryDrawerOpen(!memoryDrawerOpen)}
-					>
-						<span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-							<Brain size={13} strokeWidth={1.65} aria-hidden="true" />
-							持久化记忆 ({memoryItems.length})
-						</span>
-						<span style={{ display: "inline-flex", alignItems: "center" }} aria-hidden="true">
-							{memoryDrawerOpen ? (
-								<ChevronDown size={13} strokeWidth={1.65} />
-							) : (
-								<ChevronRight size={13} strokeWidth={1.65} />
-							)}
-						</span>
-					</button>
-
-					{memoryDrawerOpen && (
-						<div className="jian-drawer-body">
-							<form
-								style={{ display: "flex", flexDirection: "column", gap: "6px" }}
-								onSubmit={async (e) => {
-									e.preventDefault();
-									if (!activeWsId || !memContent.trim()) return;
-									const res = await api.addMemory(activeWsId, {
-										kind: memKind,
-										category: memCategory.trim() || "general",
-										content: memContent.trim(),
-									});
-									setMemoryItems((prev) => [res.item, ...prev]);
-									setMemContent("");
-									showToast(`已保存${res.item.kind === "pinned" ? "置顶规则" : "发现事实"}记忆`);
-								}}
-							>
-								<div style={{ display: "flex", gap: "6px" }}>
-									<select
-										id="memoryKindSelect"
-										className="select-control"
-										style={{ width: "92px", flexShrink: 0 }}
-										value={memKind}
-										onChange={(e) => setMemKind(e.target.value as "pinned" | "fact")}
-									>
-										<option value="pinned">置顶规则</option>
-										<option value="fact">发现事实</option>
-									</select>
-									<input
-										id="memoryCategoryInput"
-										className="input-control"
-										value={memCategory}
-										onChange={(e) => setMemCategory(e.target.value)}
-										placeholder="分类"
-									/>
-								</div>
-								<textarea
-									id="memoryContentInput"
-									className="code-editor"
-									style={{ minHeight: "54px" }}
-									placeholder="长期生效规则或目标关键事实..."
-									value={memContent}
-									onChange={(e) => setMemContent(e.target.value)}
-								/>
-								<button
-									type="submit"
-									id="btnAddMemory"
-									className="btn-primary"
-									style={{
-										...ICON_BTN_STYLE,
-										justifyContent: "center",
-										height: "28px",
-										padding: "0 10px",
-										fontSize: "11.5px",
-									}}
-									disabled={!memContent.trim()}
-								>
-									<Save size={12} strokeWidth={1.65} aria-hidden="true" />
-									保存记忆
-								</button>
-							</form>
-
-							{memoryItems.map((m) => (
-								<div
-									key={m.id}
-									style={{
-										border: "1px solid var(--border)",
-										borderRadius: "var(--radius-sm)",
-										background: "var(--bg-surface)",
-										padding: "6px",
-										display: "flex",
-										flexDirection: "column",
-										gap: "4px",
-									}}
-								>
-									<div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
-										<span className={`ui-pill ${m.kind === "pinned" ? "is-warn" : ""}`}>
-											{m.kind === "pinned" ? "置顶" : "事实"} | {m.category}
-										</span>
-										<button
-											type="button"
-											className="btn-xs"
-											aria-label="删除记忆"
-											title="删除记忆"
-											onClick={async () => {
-												await api.deleteMemory(m.id);
-												setMemoryItems((prev) => prev.filter((item) => item.id !== m.id));
-											}}
-										>
-											<X size={12} strokeWidth={1.65} aria-hidden="true" />
-										</button>
-									</div>
-									<div className="mono-sm" style={{ color: "var(--text)" }}>
-										{m.content}
-									</div>
-								</div>
-							))}
-						</div>
-					)}
-				</section>
-			</div>
-
-			<div className="universal-card rw-fold-card">
-				<button
-					type="button"
-					id="btnToggleWorkflowsCard"
-					className="rw-fold-toggle"
-					aria-expanded={showWorkflowsBody}
-					onClick={() => setWfExpanded((v) => !v)}
-				>
-					<span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-						<Workflow size={13} strokeWidth={1.65} aria-hidden="true" />
-						工作流记录
-					</span>
-					<span className="ui-pill">{workflows.length}</span>
-				</button>
-				{showWorkflowsBody && (
-					<div className="rw-fold-body">
-						{workflows.length === 0 ? (
-							<span className="mono-sm">编排记录将显示在此处。</span>
-						) : (
-							workflows.slice(0, 5).map((wf) => (
-								<div key={wf.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "6px" }}>
-									<span className="mono-sm truncate" style={{ color: "var(--text)", flex: 1, minWidth: 0 }} title={wf.name}>{wf.name}</span>
-									<span className={`ui-pill ${wf.status === "completed" ? "is-ok" : wf.status === "running" ? "is-warn" : "is-danger"}`}>
-										{wf.status}
-									</span>
-									{wf.status === "running" && (
-										<button
-											type="button"
-											className="btn-danger"
-											style={{ ...ICON_BTN_STYLE, height: "24px", padding: "0 8px", fontSize: "11px" }}
-											onClick={async () => {
-												await api.abortWorkflow(wf.id);
-												if (activeWsId) {
-													const r = await api.listWorkflows(activeWsId);
-													setWorkflows(() => r.runs);
-												}
-											}}
-										>
-											<Square size={10} strokeWidth={1.65} aria-hidden="true" />
-											中断
-										</button>
-									)}
-								</div>
-							))
-						)}
-					</div>
-				)}
 			</div>
 
 			<div className="universal-card rw-fold-card">

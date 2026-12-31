@@ -694,7 +694,7 @@ export function GeneralSettingsTab() {
 						<SectionIcon icon={Cpu} />
 						<span>系统内核与布局重置</span>
 					</div>
-					<span className="badge ok">统一底座 + DAG 编排</span>
+					<span className="badge ok">统一底座</span>
 				</div>
 
 				<div
@@ -707,12 +707,11 @@ export function GeneralSettingsTab() {
 					<span className="badge">Pi Coding Agent SDK</span>
 					<span className="badge">AgentSessionFactory</span>
 					<span className="badge">三层防死锁上下文压缩守卫</span>
-					<span className="badge">断点续跑 DAG 工作流引擎</span>
 					<span className="badge">OpenHanako 核心原语</span>
 				</div>
 
 				<div className="settings-section-desc">
-					核心引擎由 Pi Coding Agent SDK、统一 AgentSessionFactory、上下文压缩守卫与可断点续跑工作流组成。
+					核心引擎由 Pi Coding Agent SDK、统一 AgentSessionFactory 与上下文压缩守卫组成。
 				</div>
 
 				<div

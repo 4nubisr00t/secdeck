@@ -14,7 +14,6 @@ import type {
 	KbSource,
 	McpPreset,
 	McpServerState,
-	MemoryItem,
 	ModelInfo,
 	ModelTierRouting,
 	OpsGraphSnapshot,
@@ -32,7 +31,6 @@ import type {
 	TodoItem,
 	ToolpackView,
 	UiTheme,
-	WorkflowRun,
 	Workspace,
 	WorkspaceExecStatus,
 	WorkspaceFileEntry,
@@ -66,7 +64,6 @@ export interface UiSlice {
 	workspaceMode: WorkspaceMode;
 	pendingComposerDraft: string | null;
 	rightWorkspaceTab: RightWorkspaceTab;
-	memoryDrawerOpen: boolean;
 	activePanel: FloatingPanelId;
 	settingsOpen: boolean;
 	settingsTab: SettingsTab;
@@ -92,7 +89,6 @@ export interface UiSlice {
 	queueComposerDraft: (text: string) => void;
 	consumeComposerDraft: () => string | null;
 	setRightWorkspaceTab: (tab: RightWorkspaceTab) => void;
-	setMemoryDrawerOpen: (open: boolean) => void;
 	togglePanel: (panel: Exclude<FloatingPanelId, null>) => void;
 	closePanel: () => void;
 	openSettings: (tab?: SettingsTab) => void;
@@ -130,7 +126,6 @@ export interface OpsCanvasSlice {
 	selectedOpsNodeId: string | null;
 	openNodeWindows: string[];
 	activeNodeWindowId: string | null;
-	ledgerDrawerOpen: boolean;
 	opsGraph: OpsGraphSnapshot | null;
 	opsGraphCache: Record<string, OpsGraphSnapshot>;
 	opsGraphOwnerKey: string | null;
@@ -149,7 +144,6 @@ export interface OpsCanvasSlice {
 	openNodeWindow: (nodeId: string) => void;
 	closeNodeWindow: (nodeId: string) => void;
 	focusNodeWindow: (nodeId: string) => void;
-	setLedgerDrawerOpen: (open: boolean) => void;
 	ingestBranchStreamEvent: (ev: BranchLiveEvent) => void;
 	clearBranchStream: (nodeId: string) => void;
 	setOpsGraph: (graph: OpsGraphSnapshot | null) => void;
@@ -177,12 +171,10 @@ export interface WorkspaceSlice {
 	skillSources: SkillSource[];
 	auditLogs: AuditLog[];
 	checkpoints: Checkpoint[];
-	memoryItems: MemoryItem[];
 	mcpServers: McpServerState[];
 	mcpPresets: McpPreset[];
 	kbSources: KbSource[];
 	kbPresets: KbPreset[];
-	workflows: WorkflowRun[];
 	browserState: BrowserState | null;
 	toolpacks: ToolpackView[];
 	roleProfiles: RoleProfileDef[];
@@ -202,13 +194,11 @@ export interface WorkspaceSlice {
 	refreshTargetSourceFiles: (relDir?: string) => Promise<void>;
 	setWorkspaces: (fn: (prev: Workspace[]) => Workspace[]) => void;
 	setSessions: (fn: (prev: Session[]) => Session[]) => void;
-	setMemoryItems: (fn: (prev: MemoryItem[]) => MemoryItem[]) => void;
 	setMcpServers: (fn: (prev: McpServerState[]) => McpServerState[]) => void;
 	setProvidersAndModels: (providers: ProviderSummary[], models: ModelInfo[]) => void;
 	setSkillBundlePayload: (payload: { skills: SkillInfo[]; bundles: SkillBundle[]; sources: SkillSource[] }) => void;
 	setKbSources: (fn: (prev: KbSource[]) => KbSource[]) => void;
 	refreshSkills: () => Promise<void>;
-	setWorkflows: (fn: (prev: WorkflowRun[]) => WorkflowRun[]) => void;
 	setAuditLogs: (logs: AuditLog[]) => void;
 	setToolpacks: (toolpacks: ToolpackView[]) => void;
 	refreshToolpacks: () => Promise<void>;

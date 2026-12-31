@@ -17,7 +17,6 @@ import { AgentSessionFactory } from "./agent-factory.js";
 import { ApprovalGateway } from "./approval-gateway.js";
 import { BgProcessManager } from "./bg-process-manager.js";
 import { BrowserManager } from "./browser-manager.js";
-import { CanvasObserver } from "./canvas-observer.js";
 import { PI_AGENT_DIR } from "./config.js";
 import {
 	type SessionRow,
@@ -53,7 +52,7 @@ import {
 import { acquireSessionLock } from "./session-lock.js";
 import { SkillRegistry } from "./skill-registry.js";
 import { SessionStreamStore } from "./stream-store.js";
-import { abortAllActiveSubagents, createSubagentTools, isSubagentActive, steerNodeSubagent } from "./subagent-runner.js";
+import { abortAllActiveSubagents, createSubagentTools } from "./subagent-runner.js";
 import { disposeAllWorkspaceTerminals } from "./terminal-manager.js";
 import { extractLatestTodosFromMessages } from "./todo-tool.js";
 import { ToolpackManager } from "./toolpack-manager.js";
@@ -67,7 +66,6 @@ import type {
 	SkillSummary,
 	WorkspaceSessionSearchResult,
 } from "./types-runtime.js";
-import { WorkflowEngine } from "./workflow-engine.js";
 import { getWorkspaceSessionsDir } from "./workspace-manager.js";
 
 export type {
@@ -92,7 +90,6 @@ export class SessionRuntimeManager {
 	readonly streamStore = new SessionStreamStore();
 	readonly deferredCoordinator = new DeferredResultCoordinator();
 	readonly mcpManager = new McpManager();
-	readonly workflowEngine = new WorkflowEngine();
 	readonly browserManager = new BrowserManager();
 	readonly providerManager = new ProviderManager();
 	readonly skillRegistry = new SkillRegistry();
@@ -106,7 +103,6 @@ export class SessionRuntimeManager {
 	readonly monitorManager: MonitorManager;
 	readonly ptySessionManager = new PtySessionManager();
 	readonly agentFactory: AgentSessionFactory;
-	readonly canvasObserver: CanvasObserver;
 
 	private active = new Map<string, ActiveSessionEntry>();
 	private loading = new Map<string, Promise<ActiveSessionEntry>>();
@@ -147,24 +143,6 @@ export class SessionRuntimeManager {
 			monitorManager: this.monitorManager,
 			ptySessionManager: this.ptySessionManager,
 			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
-		});
-
-		this.canvasObserver = new CanvasObserver({
-			modelRegistry: this.modelRegistry,
-			opsGraph: this.opsGraph,
-			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
-			onAdvisory: async (ev) => {
-				const note = `<observer_advisory source="canvas_observer" target="${ev.roleLabel}">\n${ev.advisory}\n（这是旁路异步观察者基于全局画布与多分支态势发来的非阻塞策略建议，请结合当前实况自主判断采纳或忽略。）\n</observer_advisory>`;
-				if (ev.runId) {
-					if (!isSubagentActive(ev.runId)) return;
-					await steerNodeSubagent(ev.runId, note, { recordHint: false }).catch(() => {});
-					return;
-				}
-				const entry = this.active.get(ev.sessionId);
-				if (entry && entry.agentSession.isStreaming) {
-					await entry.agentSession.prompt(note, { streamingBehavior: "steer" }).catch(() => {});
-				}
-			},
 		});
 
 		this.deferredCoordinator.setDeliverHandler(async (parentSessionId, message) => {
@@ -369,24 +347,14 @@ export class SessionRuntimeManager {
 			}
 		};
 
-		const orchestrationTools: ToolDefinition[] = [
-			...createSubagentTools({
-				workspaceId: ws.id,
-				parentSessionId: row.id,
-				agentFactory: this.agentFactory,
-				deferredCoordinator: this.deferredCoordinator,
-				canvasObserver: this.canvasObserver,
-				emitToParent: emit,
-				broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
-			}),
-			this.workflowEngine.createWorkflowTool({
-				workspaceId: ws.id,
-				sessionId: row.id,
-				agentFactory: this.agentFactory,
-				emit,
-				deferredCoordinator: this.deferredCoordinator,
-			}),
-		];
+		const orchestrationTools: ToolDefinition[] = createSubagentTools({
+			workspaceId: ws.id,
+			parentSessionId: row.id,
+			agentFactory: this.agentFactory,
+			deferredCoordinator: this.deferredCoordinator,
+			emitToParent: emit,
+			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
+		});
 
 		const { session: agentSession } = await this.agentFactory.createSession({
 			mode: "main",
@@ -445,13 +413,6 @@ export class SessionRuntimeManager {
 					isError: Boolean(ev.isError),
 					durationMs: startedAt ? Date.now() - startedAt : undefined,
 				});
-				this.canvasObserver.onToolComplete(
-					ws.id,
-					row.id,
-					ev.toolName || "unknown",
-					() => agentSession.messages,
-					() => agentSession.model,
-				);
 			} else if (event.type === "agent_end") {
 				touchSession(row.id);
 				const updatedFile = agentSession.sessionFile;
@@ -476,12 +437,6 @@ export class SessionRuntimeManager {
 					contextUsage: buildContextUsage(agentSession),
 					stats,
 				});
-				this.canvasObserver.onTurnEnd(
-					ws.id,
-					row.id,
-					() => agentSession.messages,
-					() => agentSession.model,
-				);
 			}
 			emit(event);
 		});
@@ -946,7 +901,6 @@ export class SessionRuntimeManager {
 	disposeSession(sessionId: string): void {
 		this.approvalGateway.denyAllForSession(sessionId);
 		this.cancelPendingRetry(sessionId);
-		this.canvasObserver.disposeSession(sessionId);
 		this.bgProcessManager.disposeSession(sessionId);
 		this.monitorManager.disposeSession(sessionId);
 		this.ptySessionManager.disposeSession(sessionId);
@@ -960,7 +914,6 @@ export class SessionRuntimeManager {
 	}
 
 	async shutdown(): Promise<void> {
-		this.canvasObserver.shutdown();
 		this.bgProcessManager.shutdown();
 		this.monitorManager.shutdown();
 		this.ptySessionManager.shutdown();
@@ -968,10 +921,7 @@ export class SessionRuntimeManager {
 		for (const sessionId of Array.from(this.retryAbortControllers.keys())) {
 			this.cancelPendingRetry(sessionId);
 		}
-		await Promise.allSettled([
-			abortAllActiveSubagents("Interrupted by server shutdown"),
-			this.workflowEngine.abortAll("Interrupted by server shutdown"),
-		]);
+		await Promise.allSettled([abortAllActiveSubagents("Interrupted by server shutdown")]);
 		for (const sessionId of Array.from(this.active.keys())) {
 			this.disposeSession(sessionId);
 		}

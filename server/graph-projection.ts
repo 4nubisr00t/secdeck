@@ -70,25 +70,10 @@ export interface BranchProjection {
 	};
 }
 
-export interface ColdCluster {
-	rootParentId: string | null;
-	memberIds: string[];
-	suggestedLabel: string;
-}
-
-export interface HotColdSets {
-	hotIds: Set<string>;
-	coldCandidateIds: Set<string>;
-	coldClusters: ColdCluster[];
-}
-
 const DEFAULT_MAX_FACTS = 12;
 const DEFAULT_MAX_FINDINGS = 8;
 const DEFAULT_MAX_FRONTIER = 12;
 const DEFAULT_MAX_CAPABILITIES = 12;
-
-const ACTIVE_NODE_STATUSES = new Set(["in_progress", "running", "scanning", "pending", "open", "paused"]);
-const NON_FOLDABLE_NODE_TYPES = new Set(["scope", "finding", "report", "group"]);
 
 function clampLimit(value: number | undefined, fallback: number): number {
 	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return fallback;
@@ -133,19 +118,6 @@ export function parseNodeDomainPayload(raw: string | null | undefined): Record<s
 	return {};
 }
 
-export function hasActiveHumanHint(node: Pick<OpsNodeRow, "human_hints_json">): boolean {
-	if (!node.human_hints_json) return false;
-	try {
-		const parsed = JSON.parse(node.human_hints_json) as unknown;
-		if (!Array.isArray(parsed)) return false;
-		return parsed.some(
-			(item) => Boolean(item) && typeof item === "object" && (item as { active?: unknown }).active === true,
-		);
-	} catch {
-		return false;
-	}
-}
-
 function toProjectionNode(node: OpsNodeRow): BranchProjectionNode {
 	return {
 		id: node.id,
@@ -172,34 +144,6 @@ function listRunningSubagentRuns(workspaceId: string): SubagentRunRow[] {
 		return rows.map((row) => ({ ...row }) as unknown as SubagentRunRow);
 	} catch {
 		return [];
-	}
-}
-
-function getRunningSubagentRunIds(): Set<string> {
-	try {
-		const rows = db
-			.prepare("SELECT id FROM subagent_runs WHERE status = 'running'")
-			.all() as unknown as Array<{ id?: unknown }>;
-		const ids = new Set<string>();
-		for (const row of rows) {
-			if (typeof row.id === "string" && row.id) ids.add(row.id);
-		}
-		return ids;
-	} catch {
-		return new Set();
-	}
-}
-
-function getKnownSubagentRunIds(): Set<string> {
-	try {
-		const rows = db.prepare("SELECT id FROM subagent_runs").all() as unknown as Array<{ id?: unknown }>;
-		const ids = new Set<string>();
-		for (const row of rows) {
-			if (typeof row.id === "string" && row.id) ids.add(row.id);
-		}
-		return ids;
-	} catch {
-		return new Set();
 	}
 }
 
@@ -504,99 +448,4 @@ export function renderBranchProjectionPrompt(proj: BranchProjection): string {
 		"- 协作落盘提示：关键阶段成果请通过 `canvas_upsert_node` / `canvas_group_nodes` / `canvas_record_capability` 挂载到当前分支节点（`parent_ids: [branchNodeId]`）下，避免与并行兄弟分支重复扫描同一目标。",
 	);
 	return lines.join("\n");
-}
-
-export function computeHotColdSets(nodes: OpsNodeRow[], edges: OpsEdgeRow[]): HotColdSets {
-	const nodeMap = new Map<string, OpsNodeRow>();
-	for (const node of nodes) nodeMap.set(node.id, node);
-
-	const runningRunIds = getRunningSubagentRunIds();
-	const knownRunIds = getKnownSubagentRunIds();
-	const activeIds = new Set<string>();
-	for (const node of nodes) {
-		if (ACTIVE_NODE_STATUSES.has(node.status)) {
-			activeIds.add(node.id);
-			continue;
-		}
-		const boundRunId = node.subagent_run_id || node.branch_session_id || null;
-		// Treat unknown (not persisted) run IDs as active so purely in-memory callers stay safe;
-		// persisted runs only keep the node hot while their status is "running".
-		if (boundRunId && (runningRunIds.has(boundRunId) || !knownRunIds.has(boundRunId))) {
-			activeIds.add(node.id);
-		}
-	}
-
-	const incomingParents = new Map<string, string[]>();
-	const children = new Map<string, string[]>();
-	for (const edge of edges) {
-		if (!nodeMap.has(edge.source_id) || !nodeMap.has(edge.target_id)) continue;
-		if (edge.source_id === edge.target_id) continue;
-		const parents = incomingParents.get(edge.target_id) ?? [];
-		parents.push(edge.source_id);
-		incomingParents.set(edge.target_id, parents);
-		const kids = children.get(edge.source_id) ?? [];
-		kids.push(edge.target_id);
-		children.set(edge.source_id, kids);
-	}
-
-	// Hot = active nodes + all their upstream ancestors + direct downstream outputs
-	const hotIds = new Set<string>();
-	const markWithAncestors = (startId: string): void => {
-		const stack: string[] = [startId];
-		const seen = new Set<string>();
-		while (stack.length > 0) {
-			const current = stack.pop() as string;
-			if (seen.has(current)) continue;
-			seen.add(current);
-			if (nodeMap.has(current)) hotIds.add(current);
-			for (const parentId of incomingParents.get(current) ?? []) {
-				if (!seen.has(parentId)) stack.push(parentId);
-			}
-		}
-	};
-	for (const activeId of activeIds) {
-		markWithAncestors(activeId);
-		for (const childId of children.get(activeId) ?? []) {
-			if (nodeMap.has(childId)) hotIds.add(childId);
-		}
-	}
-
-	// Cold candidates = converged, ungrouped, non-hot, non-protected nodes
-	const coldCandidateIds = new Set<string>();
-	for (const node of nodes) {
-		if (hotIds.has(node.id)) continue;
-		if (node.group_id) continue;
-		if (NON_FOLDABLE_NODE_TYPES.has(node.node_type)) continue;
-		if (node.human_verdict === "confirmed") continue;
-		if (hasActiveHumanHint(node)) continue;
-		if (ACTIVE_NODE_STATUSES.has(node.status)) continue;
-		coldCandidateIds.add(node.id);
-	}
-
-	// Cluster cold candidates by shared parent node (>= 2 members)
-	const byParent = new Map<string | null, string[]>();
-	for (const node of nodes) {
-		if (!coldCandidateIds.has(node.id)) continue;
-		const parents = (incomingParents.get(node.id) ?? []).filter((parentId) => nodeMap.has(parentId));
-		const parentKey = parents.length > 0 ? (parents[0] as string) : null;
-		const members = byParent.get(parentKey) ?? [];
-		members.push(node.id);
-		byParent.set(parentKey, members);
-	}
-
-	const coldClusters: ColdCluster[] = [];
-	for (const [rootParentId, memberIds] of byParent) {
-		if (memberIds.length < 2) continue;
-		const parentNode = rootParentId ? nodeMap.get(rootParentId) : undefined;
-		const suggestedLabel = parentNode
-			? `${parentNode.label} · 冷分支簇 (${memberIds.length})`
-			: `冷分支簇 (${memberIds.length})`;
-		coldClusters.push({ rootParentId, memberIds: [...memberIds], suggestedLabel });
-	}
-	coldClusters.sort((a, b) => {
-		if (a.memberIds.length !== b.memberIds.length) return b.memberIds.length - a.memberIds.length;
-		return (a.rootParentId ?? "").localeCompare(b.rootParentId ?? "");
-	});
-
-	return { hotIds, coldCandidateIds, coldClusters };
 }

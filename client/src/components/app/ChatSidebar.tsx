@@ -27,7 +27,6 @@ import {
 	IconFolderClosed,
 	IconFolderOpen,
 	IconGuideBook,
-	IconLedger,
 	IconModeCanvas,
 	IconModeChat,
 	IconModeSplit,
@@ -129,7 +128,6 @@ export function ChatSidebar({
 	const currentRoleProfile = useWorkbenchStore((s) => s.currentRoleProfile);
 	const theme = useWorkbenchStore((s) => s.theme);
 	const workspaceMode = useWorkbenchStore((s) => s.workspaceMode);
-	const ledgerDrawerOpen = useWorkbenchStore((s) => s.ledgerDrawerOpen);
 	const previewOpen = useWorkbenchStore((s) => s.previewOpen);
 	const jianOpen = useWorkbenchStore((s) => s.jianOpen);
 	const settingsOpen = useWorkbenchStore((s) => s.settingsOpen);
@@ -148,7 +146,6 @@ export function ChatSidebar({
 	const setTheme = useWorkbenchStore((s) => s.setTheme);
 	const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
 	const setWorkspaceMode = useWorkbenchStore((s) => s.setWorkspaceMode);
-	const setLedgerDrawerOpen = useWorkbenchStore((s) => s.setLedgerDrawerOpen);
 
 	const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
 	const [folderMenuWsId, setFolderMenuWsId] = useState<string | null>(null);
@@ -884,13 +881,6 @@ export function ChatSidebar({
 						title="能力中心（能力包 / MCP / Skills）"
 						active={capabilitiesActive}
 						onClick={() => openSettings("assistants")}
-					/>
-					<RailIconButton
-						id="railLedger"
-						icon={IconLedger}
-						title={ledgerDrawerOpen ? "收起能力账本" : "能力账本（凭据与覆盖前沿）"}
-						active={ledgerDrawerOpen}
-						onClick={() => setLedgerDrawerOpen(!ledgerDrawerOpen)}
 					/>
 					<RailIconButton
 						id="railUtilityDrawer"

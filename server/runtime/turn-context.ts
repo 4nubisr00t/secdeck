@@ -5,7 +5,6 @@ import { getAppSetting, getWorkspaceBoardRev } from "../db.js";
 import { buildEnvFingerprintPrompt } from "../env-fingerprint.js";
 import { parseNodeHumanHints } from "../graph-projection.js";
 import type { McpManager } from "../mcp-manager.js";
-import { buildWorkspaceMemoryPrompt } from "../memory-store.js";
 import { type OpsGraphManager } from "../ops-graph.js";
 import { getEffectiveRoleProfile } from "../role-profiles.js";
 import type { SkillRegistry, SkillTier } from "../skill-registry.js";
@@ -109,8 +108,8 @@ export function buildStaticSystemAddendum(opts: {
 				"- **自主打穿到底**：默认一路推进到最终可验证目标，不要在常规微阶段停下来等确认；仅在硬阻塞（缺凭据/环境不可达/所有方向均证伪）时向用户求助。",
 				"- **过程透明、严禁全程哑巴**：每完成一个关键微阶段，顺带用 1 句简短中文同步当前判断与下一步动作，不要连续静默跑十几轮不吐字。",
 				"- **实测优先于脑内空想**：遇到状态机、加壳、偏移、算法或运行时行为，立刻写短脚本或在 `bash`/`pwndbg-mcp` 中实测，严禁长时间脑内空转模拟；大输出会自动落盘 `.scratch/tool_outputs/`，按需 `grep`/`read` 即可。",
-				"- **画布自动同步（零文秘负担）**：作战画布由后台异步观察者自动实时维护，你**无需手动调用 `canvas_*` / `ops_*` 填表**，专注解题与实测验证即可（除非用户明确要求编辑画布）。分支的双重角色：画布分支既可挂载子代理，也是人类随时写下人工 Hint/裁决的入口——一旦下方注入了人工 Hint 或裁决，具最高优先级，必须第一时间响应。",
-				"- **单兵（CTF/单目标深挖）与集群（SRC/多攻击面）调配**：默认单点起步直接执刀（零多余指挥开销），遇到高噪批量静态探索、并行假设分支或独立复核时按需 `spawn_subagent` 扩编；若出现独立跨领域攻击面或 Worker 发现大分支需要专职统筹，可用 `spawn_leader` / `promote_to_leader`（硬上限 depth ≤ 2）；遇到卡壳/连续 3 次报错死循环或方向集体证伪时，调用 `spawn_kb_scout` 派低成本只读侦察检索静态知识库换思路（顺风局零查库）。",
+				"- **画布同步（零文秘负担）**：关键原语与阶段成果通过 `board_commit_fact` / 画布工具落盘到共享画布，无需填表式全量维护，专注解题与实测验证即可（除非用户明确要求编辑画布）。分支的双重角色：画布分支既可挂载子代理，也是人类随时写下人工 Hint/裁决的入口——一旦下方注入了人工 Hint 或裁决，具最高优先级，必须第一时间响应。",
+				"- **单兵（CTF/单目标深挖）与集群（SRC/多攻击面）调配**：默认单点起步直接执刀（零多余指挥开销），遇到高噪批量静态探索、并行假设分支或独立复核时按需 `spawn_subagent` 扩编（支持 `async: true` 并行分叉）；子代理自身也可按需继续递归派发子代理分工深挖。",
 				"</working_rhythm_and_canvas_discipline>",
 			].join("\n"),
 		);
@@ -348,11 +347,6 @@ export function buildEphemeralTurnContext(opts: {
 			mcpLines.push("</connected_mcp_servers>");
 			sections.push(mcpLines.join("\n"));
 		}
-	}
-
-	const memBlock = buildWorkspaceMemoryPrompt(opts.workspaceId);
-	if (memBlock) {
-		sections.push(memBlock);
 	}
 
 	let webSearchEnabled = true;

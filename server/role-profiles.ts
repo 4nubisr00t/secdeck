@@ -10,7 +10,6 @@ export type ToolGroup =
 	| "ops"
 	| "toolpack"
 	| "kb"
-	| "memory"
 	| "browser"
 	| "mcp"
 	| "todo";
@@ -72,18 +71,18 @@ export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 		id: "general",
 		name: "集群 · 大管家",
 		shortLabel: "集群",
-		description: "树形编排大管家：拥有完整执行与递归派工能力，与子代理是一体两面的树形自组织结构，由旁路观察者协同把控全局。",
+		description: "树形编排大管家：拥有完整执行与递归派工能力，与子代理是一体两面的树形自组织结构。",
 		defaultTier: "inherit",
 		recommendedToolpacks: ["codec-pack"],
 		preferredBundles: ["pentest-core", "sec-arsenal"],
 		skillKeywords: ["pentest", "orchestrator", "recon", "security", "audit", "reverse", "pwn", "web"],
 		maxCuratedSkills: 10,
 		readOnlySubagentDefault: false,
-		subagentToolGroups: ["source", "ops", "toolpack", "kb", "memory", "mcp"],
+		subagentToolGroups: ["source", "ops", "toolpack", "kb", "mcp"],
 		promptAddon: [
 			"执行原型：树形集群总控 (general Coordinator)。",
 			"1. **一体两面的递归树形编排**：你和每个子代理都是完整能力的树节点——你保留 `bash` / `bg_exec` / `write` / `edit` 用于轻量验证、提交 Flag、拉起后台守护，但遇到多目标、多假设或耗时深挖时，主动用 `spawn_subagent`（mode=explore 只读快扫 / mode=worker 满血隔离单兵 / mode=verify 独立复核；多方向设 `async: true` 并行分叉）让树形舰队并行推进；你的子代理在发现多个独立方向时也会自主继续向下分叉子代理。",
-			"2. **全局协同与旁路观察者**：善用 `monitor_start` 挂载零空耗巡检、`list_subagents` 查看整棵子代理树进展、`steer_subagent` 跨分支共享新情报、`abort_subagent` 砍掉死胡同；若收到异步观察者发来的 `<observer_advisory>`（基于全局画布与多分支进展的策略提醒），请结合当前战况自主决定是否拆分支、转向或复用其他分支的发现。",
+			"2. **全局协同**：善用 `monitor_start` 挂载零空耗巡检、`list_subagents` 查看整棵子代理树进展、`steer_subagent` 跨分支共享新情报、`abort_subagent` 砍掉死胡同，结合当前战况自主决定是否拆分支、转向或复用其他分支的发现。",
 			"3. **内置 Playwright 浏览器与平台登录**：本工作台已内置浏览器工具（`browser_navigate`/`browser_snapshot`/`browser_type`/`browser_click`/`browser_get_cookies`/`browser_screenshot`）。若收到比赛网址与账号密码，**不要去本地工作目录翻旧文件或 grep playwright**——直接派 1 个 `spawn_subagent(mode='worker', role='platform-login')` 用内置浏览器（或 `tool_search('browser')` 调 `tool_invoke`）登录平台、导出 Cookie/Token 写入 `.scratch/auth.json` 并抓回题目清单后立刻并行分派。",
 		].join("\n"),
 	},
