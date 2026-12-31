@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronUp, Cpu } from "lucide-react";
+import { ChevronDown, ChevronUp, Cpu } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { PromptImageAttachment, ThinkingLevel } from "../../types";
 import { FloatingPanelHost } from "../panels/FloatingPanelHost";
@@ -87,6 +87,51 @@ export function ChatPage({
 		() => subagents.filter((r) => r.status === "running").length,
 		[subagents],
 	);
+	const [subagentMenuOpen, setSubagentMenuOpen] = useState(false);
+	const subagentMenuRef = useRef<HTMLDivElement | null>(null);
+
+	useEffect(() => {
+		if (!subagentMenuOpen) return;
+		const onDocClick = (e: MouseEvent) => {
+			if (subagentMenuRef.current && !subagentMenuRef.current.contains(e.target as Node)) {
+				setSubagentMenuOpen(false);
+			}
+		};
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key === "Escape") setSubagentMenuOpen(false);
+		};
+		document.addEventListener("mousedown", onDocClick);
+		window.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("mousedown", onDocClick);
+			window.removeEventListener("keydown", onKey);
+		};
+	}, [subagentMenuOpen]);
+
+	// Keep the top tab strip compact: show at most 3 pinned tabs (prioritizing active + running + latest)
+	// and cleanly fold older/extra subagents into a collapsible "+N 更多" dropdown menu.
+	const { visibleSubagentTabs, overflowSubagentTabs } = useMemo(() => {
+		const MAX_VISIBLE = 3;
+		if (orderedSubagents.length <= MAX_VISIBLE) {
+			return { visibleSubagentTabs: orderedSubagents, overflowSubagentTabs: [] as typeof orderedSubagents };
+		}
+		const picked = new Set<string>();
+		if (activeSubagentRunId && orderedSubagents.some((x) => x.run.id === activeSubagentRunId)) {
+			picked.add(activeSubagentRunId);
+		}
+		for (const item of [...orderedSubagents].reverse()) {
+			if (picked.size >= MAX_VISIBLE) break;
+			if (item.run.status === "running") picked.add(item.run.id);
+		}
+		for (const item of [...orderedSubagents].reverse()) {
+			if (picked.size >= MAX_VISIBLE) break;
+			picked.add(item.run.id);
+		}
+		return {
+			visibleSubagentTabs: orderedSubagents.filter((item) => picked.has(item.run.id)),
+			overflowSubagentTabs: orderedSubagents.filter((item) => !picked.has(item.run.id)),
+		};
+	}, [orderedSubagents, activeSubagentRunId]);
 
 	const workspace = workspaces.find((w) => w.id === activeWsId) || null;
 	const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
@@ -271,7 +316,7 @@ export function ChatPage({
 							</span>
 						</button>
 
-						{orderedSubagents.map(({ run, displayLabel }) => {
+						{visibleSubagentTabs.map(({ run, displayLabel }) => {
 							const active = activeSubagentRunId === run.id;
 							const prog = subagentProgress[run.id];
 							return (
@@ -282,7 +327,10 @@ export function ChatPage({
 									aria-selected={active}
 									className={`session-agent-tab${active ? " is-active" : ""}${run.status === "running" ? " is-running" : ""}`}
 									title={`${displayLabel} (${run.status})${run.model ? ` · ${run.model}` : ""} · ${run.task.slice(0, 120)}`}
-									onClick={() => setActiveSubagentRunId(run.id)}
+									onClick={() => {
+										setSubagentMenuOpen(false);
+										setActiveSubagentRunId(run.id);
+									}}
 								>
 									<span className={`session-agent-tab-dot is-${run.status}`} />
 									<span className="session-agent-tab-label">{displayLabel}</span>
@@ -293,6 +341,63 @@ export function ChatPage({
 							);
 						})}
 					</div>
+
+					{overflowSubagentTabs.length > 0 && (
+						<div className="session-agent-overflow-wrap" ref={subagentMenuRef}>
+							<button
+								type="button"
+								id="btnSubagentOverflowMenu"
+								className={`session-agent-overflow-btn${subagentMenuOpen ? " is-open" : ""}`}
+								aria-expanded={subagentMenuOpen}
+								aria-haspopup="menu"
+								title={`展开已折叠的 ${overflowSubagentTabs.length} 个子代理`}
+								onClick={() => setSubagentMenuOpen((v) => !v)}
+							>
+								<span>+{overflowSubagentTabs.length} 更多</span>
+								<ChevronDown
+									size={11}
+									strokeWidth={2}
+									aria-hidden="true"
+									style={{ transform: subagentMenuOpen ? "rotate(180deg)" : "none", transition: "transform 120ms ease" }}
+								/>
+							</button>
+							{subagentMenuOpen && (
+								<div className="session-agent-overflow-menu" role="menu">
+									<div className="session-agent-overflow-head">
+										全部子代理（{orderedSubagents.length}）
+									</div>
+									{orderedSubagents.map(({ run, displayLabel }) => {
+										const active = activeSubagentRunId === run.id;
+										const prog = subagentProgress[run.id];
+										return (
+											<button
+												key={run.id}
+												type="button"
+												role="menuitem"
+												className={`session-agent-overflow-item${active ? " is-active" : ""}`}
+												onClick={() => {
+													setSubagentMenuOpen(false);
+													setActiveSubagentRunId(run.id);
+												}}
+											>
+												<span className={`session-agent-tab-dot is-${run.status}`} />
+												<span className="session-agent-overflow-name">{displayLabel}</span>
+												<span className="session-agent-overflow-sub">
+													{run.status === "running" && prog?.toolName
+														? prog.toolName
+														: run.status === "completed"
+															? "已完成"
+															: run.status === "running"
+																? "运行中"
+																: "失败/中止"}
+												</span>
+											</button>
+										);
+									})}
+								</div>
+							)}
+						</div>
+					)}
 
 					<span className={`session-agent-tabbar-meta${runningSubagentCount > 0 ? " is-live" : ""}`}>
 						{runningSubagentCount > 0

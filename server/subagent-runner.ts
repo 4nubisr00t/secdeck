@@ -1456,6 +1456,7 @@ export interface NodeSubSessionMessage {
 	role: string;
 	content: string;
 	timestamp: number | string | null;
+	toolCallId?: string;
 	toolName?: string;
 	isError?: boolean;
 	entryType?: string;
@@ -1508,6 +1509,7 @@ function parseSessionFileMessages(sessionFile: string): NodeSubSessionMessage[] 
 				timestamp,
 			};
 			if (role === "toolResult") {
+				if (typeof rawMessage.toolCallId === "string") item.toolCallId = rawMessage.toolCallId;
 				if (typeof rawMessage.toolName === "string") item.toolName = rawMessage.toolName;
 				if (typeof rawMessage.isError === "boolean") item.isError = rawMessage.isError;
 			}
@@ -1560,6 +1562,7 @@ export interface SubagentTranscriptMessage {
 	thinking?: string;
 	toolCalls?: Array<{ id?: string; name: string; argsText: string }>;
 	timestamp: number | string | null;
+	toolCallId?: string;
 	toolName?: string;
 	isError?: boolean;
 	entryType?: string;
@@ -1645,6 +1648,7 @@ function parseRichSubagentMessages(sessionFile: string): SubagentTranscriptMessa
 			if (thinkingChunks.length > 0) item.thinking = thinkingChunks.join("\n\n");
 			if (toolCalls.length > 0) item.toolCalls = toolCalls;
 			if (role === "toolResult") {
+				if (typeof rawMessage.toolCallId === "string") item.toolCallId = rawMessage.toolCallId;
 				if (typeof rawMessage.toolName === "string") item.toolName = rawMessage.toolName;
 				if (typeof rawMessage.isError === "boolean") item.isError = rawMessage.isError;
 			}

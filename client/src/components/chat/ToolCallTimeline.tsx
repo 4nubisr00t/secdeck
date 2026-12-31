@@ -14,6 +14,8 @@ import { AtomicToolCard } from "./tool-views/AtomicToolCard";
 export interface ToolCallTimelineProps {
 	tools: ToolCallItem[];
 	isTurnStreaming?: boolean;
+	/** Keep even completed error timelines calmly collapsed by default (used in subagent history view). */
+	defaultCollapsed?: boolean;
 	onPreviewFile?: (filePath: string, isSource: boolean) => void;
 	onOpenBrowser?: () => void;
 }
@@ -27,6 +29,7 @@ export function formatDurationMs(ms: number): string {
 export function ToolCallTimeline({
 	tools,
 	isTurnStreaming,
+	defaultCollapsed,
 	onPreviewFile,
 	onOpenBrowser,
 }: ToolCallTimelineProps) {
@@ -43,8 +46,8 @@ export function ToolCallTimeline({
 	const hasError = errCount > 0;
 
 	// Keep completed tool blocks calmly collapsed to a 1-line summary bar; auto-open only while
-	// tools are actively running or if an error occurred so long multi-step sessions stay uncluttered.
-	const autoOpen = runningCount > 0 || hasError;
+	// tools are actively running (or if an error occurred in live main chat).
+	const autoOpen = defaultCollapsed ? runningCount > 0 : runningCount > 0 || hasError;
 	const open = manualOpen ?? autoOpen;
 
 	const totalDuration = tools.reduce(

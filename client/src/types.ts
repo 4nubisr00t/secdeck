@@ -129,6 +129,7 @@ export interface SubagentTranscriptMessage {
 	thinking?: string;
 	toolCalls?: Array<{ id?: string; name: string; argsText: string }>;
 	timestamp: number | string | null;
+	toolCallId?: string;
 	toolName?: string;
 	isError?: boolean;
 	entryType?: string;

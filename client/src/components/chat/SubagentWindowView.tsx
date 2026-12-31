@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	ArrowLeft,
-	Brain,
 	CheckCircle2,
 	Compass,
 	Cpu,
@@ -13,14 +12,19 @@ import {
 	Send,
 	ShieldCheck,
 	Square,
-	Terminal,
-	Wrench,
 	XCircle,
 } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
-import type { SubagentRun, SubagentRunTranscript, SubagentTranscriptMessage } from "../../types";
+import type {
+	ChatTurnItem,
+	SubagentRun,
+	SubagentRunTranscript,
+	SubagentTranscriptMessage,
+	ToolCallItem,
+} from "../../types";
 import { renderMarkdownSafe } from "../../utils/markdownSafe";
+import { TurnCard } from "./TurnCard";
 
 interface SubagentWindowViewProps {
 	runId: string;
@@ -66,95 +70,153 @@ function statusLabel(status: SubagentRun["status"]): string {
 	return "已中断";
 }
 
-function SubagentMessageBlock({ msg, index }: { msg: SubagentTranscriptMessage; index: number }) {
-	const role = (msg.role || "").toLowerCase();
-
-	if (role === "toolresult" || role === "tool" || msg.toolName) {
-		return (
-			<details className={`subagent-msg-tool${msg.isError ? " is-error" : ""}`} open={Boolean(msg.isError)}>
-				<summary className="subagent-msg-tool-head">
-					<span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
-						<Terminal size={12} strokeWidth={1.8} aria-hidden="true" />
-						<span className="mono-sm" style={{ fontWeight: 600 }}>
-							{msg.toolName || "tool_result"}
-						</span>
-						{msg.isError && <span className="badge danger">错误</span>}
-					</span>
-					<span className="mono-sm" style={{ opacity: 0.65 }}>
-						{formatClock(msg.timestamp)} · {msg.content.length} 字符
-					</span>
-				</summary>
-				<pre className="subagent-msg-tool-body">{msg.content.slice(0, 6000)}</pre>
-			</details>
-		);
+function toEpochMs(ts: number | string | null | undefined): number | undefined {
+	if (typeof ts === "number" && Number.isFinite(ts)) return ts;
+	if (typeof ts === "string" && ts.trim()) {
+		const parsed = Date.parse(ts);
+		if (!Number.isNaN(parsed)) return parsed;
 	}
+	return undefined;
+}
 
-	if (role === "user" || role === "human") {
-		if (index === 0) {
-			return (
-				<details className="subagent-msg-prompt">
-					<summary className="subagent-msg-prompt-head">
-						<span>派发任务提示词（点击展开完整指令）</span>
-						<span className="mono-sm" style={{ opacity: 0.65 }}>
-							{formatClock(msg.timestamp)}
-						</span>
-					</summary>
-					<pre className="subagent-msg-prompt-body">{msg.content}</pre>
-				</details>
-			);
+/**
+ * Converts a raw subagent JSONL transcript into compact, TurnCard-compatible turns:
+ * - Message 0 (initial task prompt) is separated into a single collapsed dispatch header;
+ * - Consecutive silent tool-execution steps are merged into ONE collapsible ToolCallTimeline
+ *   ("已执行 N 步工具 · 展开详情") paired cleanly with their tool results by toolCallId;
+ * - Assistant turns with prose conclude cleanly with collapsed thinking + collapsed tools + Markdown.
+ */
+function buildSubagentTurnGroups(
+	runId: string,
+	messages: SubagentTranscriptMessage[],
+	isLive: boolean,
+): { dispatchPrompt: SubagentTranscriptMessage | null; turns: ChatTurnItem[] } {
+	let dispatchPrompt: SubagentTranscriptMessage | null = null;
+	const turns: ChatTurnItem[] = [];
+	const toolById = new Map<string, ToolCallItem>();
+	const pendingQueue: ToolCallItem[] = [];
+
+	let activeAssistant: ChatTurnItem | null = null;
+	let seq = 0;
+
+	const ensureAssistant = (ts?: number): ChatTurnItem => {
+		if (!activeAssistant) {
+			seq += 1;
+			activeAssistant = {
+				id: `${runId}-turn-${seq}`,
+				role: "assistant",
+				text: "",
+				thinking: "",
+				tools: [],
+				timestamp: ts,
+			};
+			turns.push(activeAssistant);
 		}
-		return (
-			<div className="subagent-msg-user">
-				<div className="mono-sm" style={{ color: "var(--accent)", marginBottom: 4 }}>
-					人工纠偏 / Steer · {formatClock(msg.timestamp)}
-				</div>
-				<div style={{ whiteSpace: "pre-wrap" }}>{msg.content}</div>
-			</div>
-		);
+		return activeAssistant;
+	};
+
+	const flushAssistant = () => {
+		activeAssistant = null;
+	};
+
+	for (let i = 0; i < messages.length; i++) {
+		const msg = messages[i];
+		const role = (msg.role || "").toLowerCase();
+		const ts = toEpochMs(msg.timestamp);
+
+		if (i === 0 && (role === "user" || role === "human")) {
+			dispatchPrompt = msg;
+			continue;
+		}
+
+		if (role === "user" || role === "human") {
+			flushAssistant();
+			seq += 1;
+			turns.push({
+				id: `${runId}-steer-${seq}`,
+				role: "user",
+				text: `[人工纠偏 / Steer]\n${msg.content}`,
+				timestamp: ts,
+			});
+			continue;
+		}
+
+		if (role === "toolresult" || role === "tool" || msg.toolName) {
+			let matched: ToolCallItem | undefined;
+			if (msg.toolCallId && toolById.has(msg.toolCallId)) {
+				matched = toolById.get(msg.toolCallId);
+			}
+			if (!matched) {
+				matched = pendingQueue.find((t) => !msg.toolName || t.name === msg.toolName) ?? pendingQueue[0];
+			}
+			if (matched) {
+				const idxInQueue = pendingQueue.indexOf(matched);
+				if (idxInQueue >= 0) pendingQueue.splice(idxInQueue, 1);
+				matched.resultText = msg.content.slice(0, 6000);
+				matched.status = msg.isError ? "error" : "done";
+				if (matched.startedAt && ts && ts >= matched.startedAt) {
+					matched.durationMs = ts - matched.startedAt;
+				}
+			} else {
+				const target = ensureAssistant(ts);
+				target.tools = target.tools || [];
+				target.tools.push({
+					id: msg.toolCallId || `${runId}-res-${i}`,
+					name: msg.toolName || "tool",
+					argsText: "",
+					resultText: msg.content.slice(0, 6000),
+					status: msg.isError ? "error" : "done",
+					startedAt: ts,
+				});
+			}
+			continue;
+		}
+
+		if (role === "system") {
+			if (!msg.content.trim()) continue;
+			flushAssistant();
+			seq += 1;
+			turns.push({
+				id: `${runId}-sys-${seq}`,
+				role: "assistant",
+				text: `> ${msg.content.trim()}`,
+				timestamp: ts,
+			});
+			continue;
+		}
+
+		// Assistant turn: if previous accumulated assistant already has prose, start a fresh card
+		const prevAssistant = activeAssistant as ChatTurnItem | null;
+		if (prevAssistant && prevAssistant.text.trim()) {
+			flushAssistant();
+		}
+		const target = ensureAssistant(ts);
+		if (msg.thinking?.trim()) {
+			target.thinking = target.thinking ? `${target.thinking}\n\n---\n\n${msg.thinking.trim()}` : msg.thinking.trim();
+		}
+		if (msg.toolCalls && msg.toolCalls.length > 0) {
+			target.tools = target.tools || [];
+			for (let j = 0; j < msg.toolCalls.length; j++) {
+				const tc = msg.toolCalls[j];
+				const item: ToolCallItem = {
+					id: tc.id || `${runId}-tc-${i}-${j}`,
+					name: tc.name,
+					argsText: tc.argsText || "",
+					resultText: "",
+					status: isLive ? "running" : "done",
+					startedAt: ts,
+				};
+				target.tools.push(item);
+				if (tc.id) toolById.set(tc.id, item);
+				pendingQueue.push(item);
+			}
+		}
+		if (msg.content?.trim()) {
+			target.text = target.text ? `${target.text}\n\n${msg.content.trim()}` : msg.content.trim();
+		}
 	}
 
-	if (role === "system") {
-		return (
-			<div className="subagent-msg-system mono-sm">
-				{msg.content}
-			</div>
-		);
-	}
-
-	return (
-		<div className="subagent-msg-assistant">
-			{msg.thinking && (
-				<details className="subagent-msg-thinking">
-					<summary>
-						<Brain size={12} strokeWidth={1.8} aria-hidden="true" />
-						<span>思考链（{msg.thinking.length} 字）</span>
-					</summary>
-					<pre>{msg.thinking}</pre>
-				</details>
-			)}
-			{msg.toolCalls && msg.toolCalls.length > 0 && (
-				<div className="subagent-msg-toolcalls">
-					{msg.toolCalls.map((tc, i) => (
-						<details key={tc.id || `${index}-tc-${i}`} className="subagent-toolcall-chip">
-							<summary>
-								<Wrench size={11} strokeWidth={1.8} aria-hidden="true" />
-								<span className="mono-sm" style={{ fontWeight: 600 }}>
-									{tc.name}
-								</span>
-							</summary>
-							<pre>{tc.argsText}</pre>
-						</details>
-					))}
-				</div>
-			)}
-			{msg.content && (
-				<div
-					className="markdown-body"
-					dangerouslySetInnerHTML={{ __html: renderMarkdownSafe(msg.content) }}
-				/>
-			)}
-		</div>
-	);
+	return { dispatchPrompt, turns };
 }
 
 export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
@@ -289,6 +351,10 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 
 	const roleMeta = resolveRoleMeta(run?.role || "subagent");
 	const RoleIcon = roleMeta.Icon;
+	const { dispatchPrompt, turns: subagentTurns } = useMemo(
+		() => buildSubagentTurnGroups(runId, data?.messages ?? [], isLive),
+		[runId, data?.messages, isLive],
+	);
 
 	return (
 		<div className="subagent-window" id="subagentWindowView">
@@ -403,8 +469,20 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 								</div>
 							)}
 
-							{(data?.messages ?? []).map((msg, idx) => (
-								<SubagentMessageBlock key={`${runId}-msg-${idx}`} msg={msg} index={idx} />
+							{dispatchPrompt && (
+								<details className="subagent-msg-prompt">
+									<summary className="subagent-msg-prompt-head">
+										<span>派发任务提示词（点击展开完整指令）</span>
+										<span className="mono-sm" style={{ opacity: 0.65 }}>
+											{formatClock(dispatchPrompt.timestamp)}
+										</span>
+									</summary>
+									<pre className="subagent-msg-prompt-body">{dispatchPrompt.content}</pre>
+								</details>
+							)}
+
+							{subagentTurns.map((turn) => (
+								<TurnCard key={turn.id} turn={turn} defaultCollapsedTools={!isLive} />
 							))}
 
 							{isLive && (

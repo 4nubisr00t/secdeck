@@ -10,6 +10,7 @@ import { ToolCallTimeline, formatDurationMs } from "./ToolCallTimeline";
 export interface TurnCardProps {
 	turn: ChatTurnItem;
 	isFindHit?: boolean;
+	defaultCollapsedTools?: boolean;
 	onResend?: (text: string, images?: PromptImageAttachment[]) => void;
 }
 
@@ -103,7 +104,7 @@ function ThinkingAccordion({ thinking, isLive }: ThinkingAccordionProps) {
 	);
 }
 
-export const TurnCard = memo(function TurnCard({ turn, isFindHit, onResend }: TurnCardProps) {
+export const TurnCard = memo(function TurnCard({ turn, isFindHit, defaultCollapsedTools, onResend }: TurnCardProps) {
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const isStreaming = useWorkbenchStore((s) => s.isStreaming);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
@@ -330,6 +331,7 @@ export const TurnCard = memo(function TurnCard({ turn, isFindHit, onResend }: Tu
 				<ToolCallTimeline
 					tools={tools}
 					isTurnStreaming={isTurnStreaming}
+					defaultCollapsed={defaultCollapsedTools}
 					onPreviewFile={handlePreviewToolFile}
 					onOpenBrowser={() => openPreview("browser")}
 				/>
