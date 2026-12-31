@@ -235,7 +235,7 @@ export function validateTargetSourceDir(raw?: string): string {
 
 export function patchWorkspace(
 	id: string,
-	patch: Partial<Pick<WorkspaceRow, "name" | "description" | "target_source_dir" | "approval_mode" | "exec_backend" | "exec_config_json" | "default_provider" | "default_model" | "default_thinking">>,
+	patch: Partial<Pick<WorkspaceRow, "name" | "description" | "target_source_dir" | "foxprofile_name" | "approval_mode" | "exec_backend" | "exec_config_json" | "default_provider" | "default_model" | "default_thinking">>,
 ): WorkspaceRow | undefined {
 	const nextPatch = { ...patch };
 	if (nextPatch.target_source_dir !== undefined) {

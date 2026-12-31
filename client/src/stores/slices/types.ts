@@ -41,6 +41,7 @@ import type { OpsGraphDeltaPatch } from "../ops-delta";
 export type PreviewTab = "browser" | "terminal" | "editor";
 export type OpsViewMode = "all" | "recon" | "campaign" | "manage" | "reverse" | "hot_only";
 export type RightWorkspaceTab = "files" | "checkpoints";
+export type RightPaneTab = "canvas" | "browser";
 export type FloatingPanelId = "activity" | "workflows" | "skills" | "mcp" | "kb" | "toolpacks" | null;
 export type SettingsTab = "workspace" | "assistants" | "runtime" | "providers" | "security" | "mcp" | "kb" | "browser" | "general";
 
@@ -64,6 +65,7 @@ export interface UiSlice {
 	workspaceMode: WorkspaceMode;
 	pendingComposerDraft: string | null;
 	rightWorkspaceTab: RightWorkspaceTab;
+	rightPaneTab: RightPaneTab;
 	activePanel: FloatingPanelId;
 	settingsOpen: boolean;
 	settingsTab: SettingsTab;
@@ -89,6 +91,7 @@ export interface UiSlice {
 	queueComposerDraft: (text: string) => void;
 	consumeComposerDraft: () => string | null;
 	setRightWorkspaceTab: (tab: RightWorkspaceTab) => void;
+	setRightPaneTab: (tab: RightPaneTab) => void;
 	togglePanel: (panel: Exclude<FloatingPanelId, null>) => void;
 	closePanel: () => void;
 	openSettings: (tab?: SettingsTab) => void;

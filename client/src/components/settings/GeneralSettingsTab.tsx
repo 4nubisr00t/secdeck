@@ -4,6 +4,7 @@ import {
 	Columns2,
 	Command,
 	Cpu,
+	Globe,
 	Keyboard,
 	LayoutGrid,
 	MessageSquare,
@@ -79,20 +80,28 @@ const LAYOUT_OPTIONS: Array<{
 		shortcut: "Ctrl+3",
 		icon: PanelsTopLeft,
 	},
+	{
+		id: "browser",
+		label: "浏览器 Browser",
+		desc: "全屏呈现 FoxProfile 人机共用浏览器视口。",
+		shortcut: "Ctrl+4",
+		icon: Globe,
+	},
 ];
 
 const LAYOUT_LABELS: Record<WorkspaceMode, string> = {
 	chat: "对话 Chat",
 	split: "分屏 Split",
 	canvas: "画布 Canvas",
+	browser: "浏览器 Browser",
 };
 
 const SHORTCUTS: Array<{ keys: string[]; title: string; desc: string; icon: LucideIcon }> = [
 	{ keys: ["Ctrl+K"], title: "打开命令面板", desc: "搜索命令、工作区与快捷操作", icon: Command },
 	{
-		keys: ["Ctrl+1/2/3"],
+		keys: ["Ctrl+1/2/3/4"],
 		title: "切换布局模式",
-		desc: "对话 / 分屏 / 画布三态布局",
+		desc: "对话 / 分屏 / 画布 / 浏览器四态布局",
 		icon: LayoutGrid,
 	},
 	{ keys: ["Ctrl+B"], title: "展开或收起侧栏", desc: "快速释放主工作区空间", icon: PanelLeft },
@@ -554,7 +563,7 @@ export function GeneralSettingsTab() {
 					<span className="badge ok">当前默认：{LAYOUT_LABELS[defaultLayoutMode]}</span>
 				</div>
 				<div className="settings-section-desc">
-					选择下次启动默认进入的布局并保存到本地；当前窗口可随时用 Ctrl+1/2/3 切换。
+					选择下次启动默认进入的布局并保存到本地；当前窗口可随时用 Ctrl+1/2/3/4 切换。
 				</div>
 
 				<div

@@ -54,6 +54,19 @@ export function IconModeCanvas({ size = 15, strokeWidth = 1.6, ...rest }: Tactic
 	);
 }
 
+export function IconModeBrowser({ size = 15, strokeWidth = 1.6, ...rest }: TacticalIconProps) {
+	return (
+		<svg {...baseProps(size, strokeWidth, rest)}>
+			<rect x="3.2" y="4.5" width="17.6" height="15" rx="1.4" />
+			<path d="M3.2 8.5H20.8" />
+			<circle cx="12" cy="13.8" r="3.1" />
+			<path d="M8.9 13.8H15.1M12 10.7C13.4 12.1 13.4 15.5 12 16.9M12 10.7C10.6 12.1 10.6 15.5 12 16.9" strokeOpacity="0.75" />
+			<circle cx="5.9" cy="6.5" r="0.55" fill="currentColor" stroke="none" />
+			<circle cx="7.8" cy="6.5" r="0.55" fill="currentColor" stroke="none" />
+		</svg>
+	);
+}
+
 /* ── Execution Mode Icons (Composer Solo / Swarm) ────────────────────────── */
 
 export function IconSolo({ size = 13, strokeWidth = 1.65, ...rest }: TacticalIconProps) {

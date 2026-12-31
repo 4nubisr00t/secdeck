@@ -11,7 +11,13 @@ import type {
 	ExecBackendType,
 	ExecutionEnvProbe,
 	FrontierState,
+	FoxProfileInfo,
+	FoxProfileListResponse,
+	FoxProfilePublicConfig,
+	FoxProfileState,
+	FoxProfileStatus,
 	HumanVerdict,
+	HumanTakeoverLock,
 	KbPreset,
 	KbSearchHit,
 	KbSource,
@@ -500,6 +506,127 @@ export const api = {
 		}),
 	browserClose: (wsId: string) =>
 		req<{ ok: boolean }>(`/api/workspaces/${encodeURIComponent(wsId)}/browser/close`, { method: "POST" }),
+
+	foxprofileStatus: () => req<FoxProfileStatus>("/api/foxprofile/status"),
+	foxprofileSaveConfig: (payload: {
+		url?: string;
+		token?: string;
+		dir?: string;
+		autoLaunch?: boolean;
+		clearToken?: boolean;
+	}) =>
+		req<{ ok: boolean; config: FoxProfilePublicConfig; status: FoxProfileStatus }>("/api/foxprofile/config", {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	foxprofileStart: (payload?: { autoLaunch?: boolean }) =>
+		req<{ ok: boolean; status: FoxProfileStatus }>("/api/foxprofile/start", {
+			method: "POST",
+			body: JSON.stringify(payload ?? {}),
+		}),
+	foxprofileListProfiles: () => req<FoxProfileListResponse>("/api/foxprofile/profiles"),
+	foxprofileCreateProfile: (payload: {
+		name: string;
+		engine?: string;
+		os_type?: string;
+		proxy?: string;
+		timezone?: string;
+		locale?: string;
+	}) =>
+		req<FoxProfileInfo>("/api/foxprofile/profiles", {
+			method: "POST",
+			body: JSON.stringify(payload),
+		}),
+	foxprofileLaunchProfile: (name: string) =>
+		req<{ success: boolean; message: string }>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/launch`,
+			{ method: "POST" },
+		),
+	foxprofileStopProfile: (name: string) =>
+		req<{ message: string }>(`/api/foxprofile/profiles/${encodeURIComponent(name)}/stop`, {
+			method: "POST",
+		}),
+	foxprofileBindWorkspace: (wsId: string, profileName: string | null) =>
+		req<{ workspace: Workspace; foxprofileName: string | null }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/foxprofile/bind`,
+			{
+				method: "POST",
+				body: JSON.stringify({ profileName }),
+			},
+		),
+	foxprofileTakeover: (name: string, payload: { locked: boolean; reason?: string }) =>
+		req<{ profileName: string; humanTakeoverLock: HumanTakeoverLock }>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/takeover`,
+			{
+				method: "POST",
+				body: JSON.stringify(payload),
+			},
+		),
+	foxprofileState: (name: string, withScreenshot = true) =>
+		req<FoxProfileState>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/state?withScreenshot=${withScreenshot ? "1" : "0"}`,
+		),
+	foxprofileNavigate: (name: string, url: string, waitUntil = "load") =>
+		req<{ url: string; title: string }>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/page/navigate`,
+			{
+				method: "POST",
+				body: JSON.stringify({ url, waitUntil }),
+			},
+		),
+	foxprofileBack: (name: string) =>
+		req<{ url: string; title: string }>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/page/back`,
+			{ method: "POST" },
+		),
+	foxprofileClickAt: (name: string, x: number, y: number) =>
+		req<{ url: string; title: string }>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/page/click-at`,
+			{
+				method: "POST",
+				body: JSON.stringify({ x, y }),
+			},
+		),
+	foxprofileKeyboard: (name: string, text: string) =>
+		req<{ url: string; title: string }>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/page/keyboard`,
+			{
+				method: "POST",
+				body: JSON.stringify({ text }),
+			},
+		),
+	foxprofilePress: (name: string, key: string) =>
+		req<{ url: string; title: string }>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/page/press`,
+			{
+				method: "POST",
+				body: JSON.stringify({ key }),
+			},
+		),
+	foxprofileTabNew: (name: string, url?: string) =>
+		req<{ tabs: FoxProfileState["tabs"] }>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/page/tab-new`,
+			{
+				method: "POST",
+				body: JSON.stringify({ url }),
+			},
+		),
+	foxprofileTabSelect: (name: string, index: number) =>
+		req<{ tabs: FoxProfileState["tabs"] }>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/page/tab-select`,
+			{
+				method: "POST",
+				body: JSON.stringify({ index }),
+			},
+		),
+	foxprofileTabClose: (name: string, index: number) =>
+		req<{ tabs: FoxProfileState["tabs"] }>(
+			`/api/foxprofile/profiles/${encodeURIComponent(name)}/page/tab-close`,
+			{
+				method: "POST",
+				body: JSON.stringify({ index }),
+			},
+		),
 
 	listSessions: (wsId: string) =>
 		req<{ sessions: Session[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/sessions`),

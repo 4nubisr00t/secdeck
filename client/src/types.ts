@@ -1,7 +1,7 @@
 export type ApprovalMode = "supervised" | "auto";
 export type ExecBackendType = "host" | "wsl" | "docker";
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
-export type WorkspaceMode = "chat" | "split" | "canvas";
+export type WorkspaceMode = "chat" | "split" | "canvas" | "browser";
 export type UiTheme = "dark" | "light";
 
 export interface UserPreferences {
@@ -71,6 +71,7 @@ export interface Workspace {
 	description: string;
 	root_dir: string;
 	target_source_dir?: string;
+	foxprofile_name?: string | null;
 	approval_mode: ApprovalMode;
 	exec_backend?: ExecBackendType;
 	exec_config_json?: string;
@@ -321,6 +322,65 @@ export interface BrowserState {
 	network: BrowserNetworkEntry[];
 	consoleLogs: BrowserConsoleEntry[];
 	error: string | null;
+}
+
+export interface FoxProfilePublicConfig {
+	url: string;
+	dir: string;
+	autoLaunch: boolean;
+	hasToken: boolean;
+	tokenMasked: string | null;
+}
+
+export interface FoxProfileStatus extends FoxProfilePublicConfig {
+	reachable: boolean;
+	managedBySecDeck: boolean;
+	runningProfiles: string[];
+	baseUrl: string;
+	foxprofileDir: string;
+	error?: string;
+	authRequired?: boolean;
+	authorized?: boolean;
+}
+
+export interface FoxProfileInfo {
+	name: string;
+	proxy: string | null;
+	os_type: string;
+	timezone?: string | null;
+	locale?: string | null;
+	engine: "camoufox" | "chrome" | string;
+	data_dir: string;
+	is_running: boolean;
+}
+
+export interface FoxProfileListResponse {
+	profiles: FoxProfileInfo[];
+	total: number;
+}
+
+export interface FoxProfileTab {
+	index: number;
+	url: string;
+	title: string;
+	active: boolean;
+}
+
+export interface HumanTakeoverLock {
+	locked: boolean;
+	lockedAt: number | null;
+	reason?: string;
+}
+
+export interface FoxProfileState {
+	running: boolean;
+	tabs: FoxProfileTab[];
+	url: string;
+	title: string;
+	screenshotBase64: string | null;
+	viewport: { width: number; height: number };
+	humanTakeoverLock: HumanTakeoverLock;
+	error?: string;
 }
 
 export interface AuditLog {

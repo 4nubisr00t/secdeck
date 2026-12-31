@@ -265,6 +265,17 @@ export function CommandPalette(props: CommandPaletteProps): React.ReactElement |
 				run: () => setWorkspaceMode("canvas"),
 			},
 			{
+				id: "view:mode-browser",
+				group: "view",
+				title: "切换到人机共用浏览器",
+				icon: Globe,
+				desc: "全屏呈现 FoxProfile 共享视口，支持人工接管与多标签",
+				keywords: "browser mode view foxprofile shared live 浏览器 模式 视图 人机 共用 接管 标签 切换",
+				kbd: ["Ctrl", "4"],
+				meta: workspaceMode === "browser" ? "当前" : undefined,
+				run: () => setWorkspaceMode("browser"),
+			},
+			{
 				id: "view:theme",
 				group: "view",
 				title: theme === "dark" ? "切换为浅色主题" : "切换为暗色主题",

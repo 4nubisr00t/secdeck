@@ -23,6 +23,12 @@ import {
 	updateMcpServerProbe,
 } from "./db.js";
 import { expandPortablePath, resolvePortableCommand } from "./mcp-portable.js";
+import type { FoxProfileManager } from "./foxprofile-manager.js";
+import {
+	callFoxProfileVirtualTool,
+	FOXPROFILE_VIRTUAL_CONNECTION_ID,
+	FOXPROFILE_VIRTUAL_TOOLS,
+} from "./runtime/foxprofile-mcp-adapter.js";
 import { spillLargeToolOutput } from "./runtime/tool-output-spill.js";
 import {
 	type McpErrorCategory,
@@ -962,6 +968,58 @@ export class McpManager {
 	private stdioCallChains = new Map<string, Promise<void>>();
 	private pendingOAuth = new Map<string, PendingMcpOAuthSession>();
 	private refreshInFlight = new Map<string, Promise<string | null>>();
+	private foxProfileManager: FoxProfileManager | null = null;
+
+	setFoxProfileManager(manager: FoxProfileManager | null): void {
+		this.foxProfileManager = manager;
+	}
+
+	private buildFoxProfileVirtualState(workspaceId: string): McpServerRuntimeState {
+		const manager = this.foxProfileManager;
+		if (!manager) throw new Error("FoxProfile manager is not configured.");
+		const pub = manager.getPublicConfig();
+		const now = Date.now();
+		const server: McpServerRow = {
+			id: FOXPROFILE_VIRTUAL_CONNECTION_ID,
+			workspace_id: workspaceId,
+			name: "foxprofile",
+			transport: "http",
+			command: null,
+			args_json: "[]",
+			env_json: "{}",
+			url: pub.url,
+			headers_json: "{}",
+			enabled: 1,
+			is_global: 0,
+			disabled_tools_json: "[]",
+			probe_status: "connected",
+			last_probed_at: new Date(now).toISOString(),
+			latency_ms: null,
+			discovered_tools_json: JSON.stringify(
+				FOXPROFILE_VIRTUAL_TOOLS.map((tool) => ({ name: tool.name, description: tool.description })),
+			),
+			last_error_json: "{}",
+			created_at: now,
+			updated_at: now,
+		};
+		return {
+			server,
+			connected: true,
+			tools: FOXPROFILE_VIRTUAL_TOOLS,
+			disabledTools: [],
+			error: null,
+			probeStatus: "connected",
+			lastProbedAt: new Date(now).toISOString(),
+			latencyMs: null,
+			discoveredTools: FOXPROFILE_VIRTUAL_TOOLS.map((tool) => ({
+				name: tool.name,
+				description: tool.description,
+			})),
+			toolCount: FOXPROFILE_VIRTUAL_TOOLS.length,
+			lastError: null,
+			oauth: { status: "none", authorized: false, hasRefreshToken: false, expiresAt: null },
+		};
+	}
 
 	private async runSerializedForServer<T>(serverId: string, fn: () => Promise<T>): Promise<T> {
 		const prev = this.stdioCallChains.get(serverId) ?? Promise.resolve();
@@ -1518,16 +1576,16 @@ export class McpManager {
 	}
 
 	/** Lazy MCP discovery (Strix-style): list connections without any tool schemas. */
-	listLazyMcpConnections(workspaceId: string): Array<{
+	async listLazyMcpConnections(workspaceId: string): Promise<Array<{
 		id: string;
 		name: string;
 		description: string;
 		tool_count: number | null;
 		state: string;
 		dead: boolean;
-	}> {
+	}>> {
 		const rows = listMcpServersByWorkspace(workspaceId);
-		return rows.map((row) => {
+		const connections = rows.map((row) => {
 			const active = this.active.get(row.id);
 			const state = this.buildState(row);
 			const connected = Boolean(active && !active.error && row.enabled);
@@ -1549,6 +1607,25 @@ export class McpManager {
 				dead,
 			};
 		});
+		if (this.foxProfileManager) {
+			try {
+				const status = await this.foxProfileManager.probeStatus();
+				if (status.reachable) {
+					connections.unshift({
+						id: FOXPROFILE_VIRTUAL_CONNECTION_ID,
+						name: "foxprofile",
+						description:
+							"FoxProfile shared browser (REST adapter; human takeover lock enforced; zero subprocess startup)",
+						tool_count: FOXPROFILE_VIRTUAL_TOOLS.length,
+						state: status.authorized === false ? "auth_required" : "ready",
+						dead: false,
+					});
+				}
+			} catch {
+				/* FoxProfile probe failure simply omits the virtual connection */
+			}
+		}
+		return connections;
 	}
 
 	private findLazyServerRow(workspaceId: string, connection: string): McpServerRow | undefined {
@@ -1566,6 +1643,16 @@ export class McpManager {
 		connection: string,
 		cwd: string,
 	): Promise<McpServerRuntimeState> {
+		if (
+			String(connection || "").trim().toLowerCase() === FOXPROFILE_VIRTUAL_CONNECTION_ID &&
+			this.foxProfileManager
+		) {
+			const status = await this.foxProfileManager.probeStatus();
+			if (!status.reachable) {
+				throw new Error(`FoxProfile is not reachable: ${status.error || status.baseUrl}`);
+			}
+			return this.buildFoxProfileVirtualState(workspaceId);
+		}
 		const row = this.findLazyServerRow(workspaceId, connection);
 		if (!row) throw new Error(`Unknown MCP connection "${connection}". Call list_mcps first.`);
 		if (!row.enabled) throw new Error(`MCP connection "${row.name}" is disabled.`);
@@ -1654,6 +1741,18 @@ export class McpManager {
 			toolNames: string[];
 			toolSignatures: Record<string, string>;
 		}> = [];
+		if (this.foxProfileManager?.getCachedStatus()?.reachable) {
+			const prefix = "mcp__foxprofile__";
+			out.push({
+				id: FOXPROFILE_VIRTUAL_CONNECTION_ID,
+				name: "foxprofile",
+				transport: "http",
+				toolPrefix: prefix,
+				toolCount: FOXPROFILE_VIRTUAL_TOOLS.length,
+				toolNames: FOXPROFILE_VIRTUAL_TOOLS.map((tool) => `${prefix}${safeName(tool.name)}`),
+				toolSignatures: {},
+			});
+		}
 		for (const st of states) {
 			if (!st.connected) continue;
 			const disabledSet = new Set(st.disabledTools);
@@ -1695,6 +1794,9 @@ export class McpManager {
 		params: Record<string, unknown>,
 		cwd: string,
 	): Promise<unknown> {
+		if (serverId === FOXPROFILE_VIRTUAL_CONNECTION_ID && this.foxProfileManager) {
+			return callFoxProfileVirtualTool(this.foxProfileManager, toolName, params);
+		}
 		const row = getMcpServerById(serverId);
 		const transport = row?.transport ?? this.active.get(serverId)?.transport ?? "stdio";
 

@@ -31,7 +31,7 @@ export function createLazyMcpTools(opts: LazyMcpToolOptions): ToolDefinition[] {
 			"List available MCP connections (id, name, description, tool_count, state, dead). Returns no tool schemas; call search_mcp_tools next.",
 		parameters: Type.Object({}),
 		async execute(): Promise<any> {
-			const connections = mcpManager.listLazyMcpConnections(workspaceId);
+			const connections = await mcpManager.listLazyMcpConnections(workspaceId);
 			return {
 				content: [{ type: "text" as const, text: jsonText({ connections }) }],
 				details: { connections },

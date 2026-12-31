@@ -14,6 +14,7 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 	workspaceMode: "chat",
 	pendingComposerDraft: null,
 	rightWorkspaceTab: "files",
+	rightPaneTab: "canvas",
 	activePanel: null,
 	settingsOpen: false,
 	settingsTab: "workspace",
@@ -60,11 +61,14 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 	setJianWidth: (w) => set({ jianWidth: w }),
 	setPreviewWidth: (w) => set({ previewWidth: w }),
 	setWorkspaceMode: (mode) =>
-		set({
+		set((s) => ({
 			workspaceMode: mode,
 			opsOpen: mode !== "chat",
-			opsFullscreen: mode === "canvas",
-		}),
+			opsFullscreen: mode === "canvas" || mode === "browser",
+			...(mode === "browser" ? { rightPaneTab: "browser" as const } : {}),
+			...(mode === "canvas" ? { rightPaneTab: "canvas" as const } : {}),
+			...(mode === "split" && s.rightPaneTab !== "browser" ? { rightPaneTab: "canvas" as const } : {}),
+		})),
 	setTheme: (theme) => {
 		set({ theme });
 		if (typeof document !== "undefined") {
@@ -105,6 +109,7 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 		return txt;
 	},
 	setRightWorkspaceTab: (tab) => set({ rightWorkspaceTab: tab }),
+	setRightPaneTab: (tab) => set({ rightPaneTab: tab }),
 	togglePanel: (panel) => set((s) => ({ activePanel: s.activePanel === panel ? null : panel, guideOpen: false })),
 	closePanel: () => set({ activePanel: null }),
 	openSettings: (tab) =>
@@ -149,6 +154,7 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 			opsOpen: false,
 			opsFullscreen: false,
 			workspaceMode: "chat",
+			rightPaneTab: "canvas",
 			opsWidth: 600,
 		}),
 	setBrowserCardCollapsed: (collapsed) => set({ browserCardCollapsed: collapsed }),

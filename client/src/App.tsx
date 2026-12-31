@@ -67,7 +67,7 @@ export function App() {
 		return () => window.removeEventListener("resize", guardSplitViewport);
 	}, [workspaceMode]);
 
-	// Global shell shortcuts: Ctrl/Cmd+K command palette, Ctrl+1/2/3 layout modes, Ctrl+B sidebar.
+	// Global shell shortcuts: Ctrl/Cmd+K command palette, Ctrl+1/2/3/4 layout modes, Ctrl+B sidebar.
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
@@ -97,6 +97,11 @@ export function App() {
 			if (key === "3") {
 				e.preventDefault();
 				st.setWorkspaceMode("canvas");
+				return;
+			}
+			if (key === "4") {
+				e.preventDefault();
+				st.setWorkspaceMode("browser");
 			}
 		};
 		window.addEventListener("keydown", onKeyDown);

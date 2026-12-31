@@ -29,11 +29,13 @@ import {
 	listDeferredTasksBySession,
 	listSessionsByWorkspace,
 	listSubagentRunsBySession,
+	listWorkspaces,
 	touchSession,
 	updateSession,
 } from "./db.js";
 import { DeferredResultCoordinator } from "./deferred-coordinator.js";
 import { ExecutionBackendManager } from "./execution-backend.js";
+import { FoxProfileManager } from "./foxprofile-manager.js";
 import { KbManager } from "./kb-manager.js";
 import { McpManager } from "./mcp-manager.js";
 import { MonitorManager } from "./monitor-manager.js";
@@ -94,6 +96,7 @@ export class SessionRuntimeManager {
 	readonly approvalGateway = new ApprovalGateway();
 	readonly streamStore = new SessionStreamStore();
 	readonly deferredCoordinator = new DeferredResultCoordinator();
+	readonly foxProfileManager = new FoxProfileManager();
 	readonly mcpManager = new McpManager();
 	readonly browserManager = new BrowserManager();
 	readonly providerManager = new ProviderManager();
@@ -122,6 +125,7 @@ export class SessionRuntimeManager {
 		this.authStorage = AuthStorage.create(path.join(PI_AGENT_DIR, "auth.json"));
 		this.modelRegistry = ModelRegistry.create(this.authStorage, path.join(PI_AGENT_DIR, "models.json"));
 		this.providerManager.applyToRegistry(this.authStorage, this.modelRegistry);
+		this.mcpManager.setFoxProfileManager(this.foxProfileManager);
 
 		// Hydrate persisted concurrency scheduler limits (including per-provider overrides) on boot
 		const savedSched = getAppSetting<Record<string, unknown>>("runtime_scheduler_config");
@@ -147,6 +151,7 @@ export class SessionRuntimeManager {
 			opsGraph: this.opsGraph,
 			kbManager: this.kbManager,
 			browserManager: this.browserManager,
+			foxProfileManager: this.foxProfileManager,
 			mcpManager: this.mcpManager,
 			bgProcessManager: this.bgProcessManager,
 			monitorManager: this.monitorManager,
@@ -530,6 +535,22 @@ export class SessionRuntimeManager {
 					/* ignore listener error */
 				}
 			}
+		}
+	}
+
+	/** Publish a FoxProfile event to every workspace bound to that profile. */
+	broadcastFoxprofileEvent(profileName: string, event: Record<string, unknown>): void {
+		const name = String(profileName || "").trim();
+		if (!name) return;
+		const all = listWorkspaces();
+		const bound = all.filter((ws) => String(ws.foxprofile_name || "").trim() === name);
+		const targets = bound.length > 0 ? bound : all;
+		for (const ws of targets) {
+			this.broadcastWorkspaceEvent(ws.id, {
+				...event,
+				workspaceId: ws.id,
+				profileName: name,
+			});
 		}
 	}
 
@@ -1216,6 +1237,7 @@ export class SessionRuntimeManager {
 		await Promise.allSettled([
 			this.browserManager.closeAll(),
 			this.mcpManager.disconnectAll(),
+			this.foxProfileManager.shutdown(),
 		]);
 	}
 

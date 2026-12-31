@@ -27,6 +27,7 @@ import {
 	IconFolderClosed,
 	IconFolderOpen,
 	IconGuideBook,
+	IconModeBrowser,
 	IconModeCanvas,
 	IconModeChat,
 	IconModeSplit,
@@ -61,6 +62,7 @@ const MODE_RAIL_OPTIONS: Array<{
 	{ mode: "chat", title: "对话模式 · 专注主对话 (Ctrl+1)", Icon: IconModeChat },
 	{ mode: "split", title: "分屏模式 · 对话与画布并排 (Ctrl+2)", Icon: IconModeSplit },
 	{ mode: "canvas", title: "画布模式 · 作战图谱全屏展开 (Ctrl+3)", Icon: IconModeCanvas },
+	{ mode: "browser", title: "浏览器模式 · 人机共用 FoxProfile 视图 (Ctrl+4)", Icon: IconModeBrowser },
 ];
 
 interface RailIconButtonProps {

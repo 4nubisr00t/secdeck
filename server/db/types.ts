@@ -111,6 +111,7 @@ export interface WorkspaceRow {
 	description: string;
 	root_dir: string;
 	target_source_dir: string;
+	foxprofile_name?: string | null;
 	approval_mode: ApprovalMode;
 	exec_backend: ExecBackendType;
 	exec_config_json: string;

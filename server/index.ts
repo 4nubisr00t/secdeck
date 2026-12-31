@@ -19,6 +19,7 @@ import {
 } from "./http-security.js";
 import { registerArsenalRoutes } from "./routes/arsenal-routes.js";
 import type { RouteContext } from "./routes/context.js";
+import { registerFoxProfileRoutes } from "./routes/foxprofile-routes.js";
 import { registerOpsRoutes } from "./routes/ops-routes.js";
 import { registerProviderRoutes } from "./routes/providers-routes.js";
 import { registerRuntimeRoutes } from "./routes/runtime-routes.js";
@@ -72,6 +73,7 @@ registerWorkspaceRoutes(app, routeCtx);
 registerArsenalRoutes(app, routeCtx);
 registerOpsRoutes(app, routeCtx);
 registerRuntimeRoutes(app, routeCtx);
+registerFoxProfileRoutes(app, routeCtx);
 registerWebSocketRoutes(app, routeCtx, upgradeWebSocket);
 
 // ── Static Frontend Serving ──

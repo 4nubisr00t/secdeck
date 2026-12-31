@@ -33,6 +33,8 @@ export interface TurnContextOptions {
 	skillRegistry?: SkillRegistry;
 	mcpManager?: McpManager;
 	getDirectToolNames?: () => Set<string>;
+	/** Optional live one-line shared-browser hint for the bound FoxProfile. */
+	getSharedBrowserHint?: () => string;
 }
 
 /**
@@ -147,6 +149,7 @@ export function buildEphemeralTurnContext(opts: {
 	skillRegistry?: SkillRegistry;
 	mcpManager?: McpManager;
 	directToolNames?: Set<string>;
+	sharedBrowserHint?: string;
 }): string {
 	const sections: string[] = [];
 
@@ -319,6 +322,10 @@ export function buildEphemeralTurnContext(opts: {
 			? '<web_search status="enabled">联网搜索已开启：仅在需要查询公开组件文档、标准协议/算法规范、开源代码、最新 CVE 或报错排查时调用 web_search / web_fetch；严禁对正在打的实时新题反复搜索题名/Writeup/Flag（新题网上不可能有题解，无效搜索会灌入大量垃圾网页加速上下文腐烂）。查看内置浏览器画面可调用 browser_screenshot（需先 browser_navigate）。</web_search>'
 			: '<web_search status="disabled">联网搜索开关当前已由用户关闭（离线模式）：严禁调用 web_search、web_fetch 或通过 bash/curl 联网检索外部资料，仅依靠本地环境、知识库与目标文件开展分析。</web_search>',
 	);
+	const sharedBrowserHint = String(opts.sharedBrowserHint || "").trim();
+	if (sharedBrowserHint) {
+		sections.push(sharedBrowserHint);
+	}
 
 	return sections.join("\n\n");
 }
@@ -400,6 +407,7 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 				skillRegistry: opts.skillRegistry,
 				mcpManager: opts.mcpManager,
 				directToolNames: opts.getDirectToolNames?.(),
+				sharedBrowserHint: opts.getSharedBrowserHint?.(),
 			});
 			if (!dynamicText) return undefined;
 

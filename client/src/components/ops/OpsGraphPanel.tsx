@@ -41,6 +41,7 @@ import type {
 	OpsNodeType,
 } from "../../types";
 import { SelectPopover } from "../common/SelectPopover";
+import { SharedBrowserView } from "../browser/SharedBrowserView";
 import { IconAutoLayout } from "../icons/SecDeckIcons";
 import { CanvasZoomController } from "./CanvasZoomController";
 import { GlowEdge } from "./GlowEdge";
@@ -406,6 +407,7 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const opsOpen = useWorkbenchStore((s) => s.opsOpen);
 	const opsFullscreen = useWorkbenchStore((s) => s.opsFullscreen);
 	const workspaceMode = useWorkbenchStore((s) => s.workspaceMode);
+	const rightPaneTab = useWorkbenchStore((s) => s.rightPaneTab);
 	const opsViewMode = useWorkbenchStore((s) => s.opsViewMode);
 	const selectedOpsNodeId = useWorkbenchStore((s) => s.selectedOpsNodeId);
 	const openNodeWindows = useWorkbenchStore((s) => s.openNodeWindows);
@@ -431,6 +433,7 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 
 	const closeOps = useWorkbenchStore((s) => s.closeOps);
 	const setWorkspaceMode = useWorkbenchStore((s) => s.setWorkspaceMode);
+	const setRightPaneTab = useWorkbenchStore((s) => s.setRightPaneTab);
 	const setOpsViewMode = useWorkbenchStore((s) => s.setOpsViewMode);
 	const setSelectedOpsNodeId = useWorkbenchStore((s) => s.setSelectedOpsNodeId);
 	const setOpsGraph = useWorkbenchStore((s) => s.setOpsGraph);
@@ -934,6 +937,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const showSelectionCapsule = Boolean(
 		selectedNode && opsViewMode !== "manage" && openNodeWindows.length === 0,
 	);
+	const isBrowserPane =
+		workspaceMode === "browser" || (workspaceMode === "split" && rightPaneTab === "browser");
 
 	return (
 		<section
@@ -943,6 +948,31 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		>
 			{!opsFullscreen && <div className="resize-handle resize-handle-left" onMouseDown={onStartResize} />}
 			<div className="ops-panel-inner">
+				{workspaceMode === "split" && (
+					<div className="right-pane-tabs" role="tablist" aria-label="右侧面板切换">
+						<button
+							type="button"
+							id="rightPaneTabCanvas"
+							role="tab"
+							aria-selected={rightPaneTab === "canvas"}
+							className={`right-pane-tab${rightPaneTab === "canvas" ? " active" : ""}`}
+							onClick={() => setRightPaneTab("canvas")}
+						>
+							画布
+						</button>
+						<button
+							type="button"
+							id="rightPaneTabBrowser"
+							role="tab"
+							aria-selected={rightPaneTab === "browser"}
+							className={`right-pane-tab${rightPaneTab === "browser" ? " active" : ""}`}
+							onClick={() => setRightPaneTab("browser")}
+						>
+							浏览器
+						</button>
+					</div>
+				)}
+				<div className="ops-graph-pane" hidden={isBrowserPane}>
 				{opsOpen && opsGraph && activeWsId ? (
 					<>
 						<div className="ops-workspace-split">
@@ -1298,7 +1328,7 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 												<OpsCanvasBackdrop canvasWidth={canvasWidth} />
 												<CanvasZoomController
 													containerRef={canvasWrapRef}
-													workspaceMode={workspaceMode}
+													workspaceMode={isBrowserPane ? "chat" : workspaceMode}
 													graphContextKey={graphContextKey}
 													isGraphSynced={isGraphSynced}
 													flowReady={flowReady}
@@ -1576,6 +1606,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 						</div>
 					</div>
 				)}
+				</div>
+				{isBrowserPane && <SharedBrowserView />}
 			</div>
 		</section>
 	);

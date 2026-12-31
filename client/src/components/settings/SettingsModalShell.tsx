@@ -82,6 +82,7 @@ export function SettingsModalShell() {
 	const closeSettings = useWorkbenchStore((s) => s.closeSettings);
 	const setSettingsTab = useWorkbenchStore((s) => s.setSettingsTab);
 	const openPreview = useWorkbenchStore((s) => s.openPreview);
+	const setWorkspaceMode = useWorkbenchStore((s) => s.setWorkspaceMode);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 
 	const workspaces = useWorkbenchStore((s) => s.workspaces);
@@ -416,7 +417,7 @@ export function SettingsModalShell() {
 										onClick={() => setWorkspaceSubTab("browser")}
 									>
 										<Globe size={12} strokeWidth={1.7} />
-										<span>内置浏览器</span>
+										<span>共享浏览器 / 兜底</span>
 									</button>
 								</div>
 								{workspaceSubTab === "folder" ? (
@@ -428,6 +429,7 @@ export function SettingsModalShell() {
 										browserState={browserState}
 										onCloseSettings={closeSettings}
 										onOpenBrowserPreview={() => openPreview("browser")}
+										onOpenSharedBrowser={() => setWorkspaceMode("browser")}
 										onBrowserStateChange={setBrowserState}
 										onToast={showToast}
 									/>

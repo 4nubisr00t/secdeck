@@ -73,6 +73,7 @@ export function updateWorkspace(
 			| "name"
 			| "description"
 			| "target_source_dir"
+			| "foxprofile_name"
 			| "approval_mode"
 			| "exec_backend"
 			| "exec_config_json"
@@ -87,12 +88,13 @@ export function updateWorkspace(
 	const now = Date.now();
 	db.prepare(`
     UPDATE workspaces
-    SET name = ?, description = ?, target_source_dir = ?, approval_mode = ?, exec_backend = ?, exec_config_json = ?, default_provider = ?, default_model = ?, default_thinking = ?, updated_at = ?
+    SET name = ?, description = ?, target_source_dir = ?, foxprofile_name = ?, approval_mode = ?, exec_backend = ?, exec_config_json = ?, default_provider = ?, default_model = ?, default_thinking = ?, updated_at = ?
     WHERE id = ?
   `).run(
 		patch.name ?? cur.name,
 		patch.description ?? cur.description,
 		patch.target_source_dir !== undefined ? patch.target_source_dir : (cur.target_source_dir ?? ""),
+		patch.foxprofile_name !== undefined ? patch.foxprofile_name : (cur.foxprofile_name ?? null),
 		patch.approval_mode ?? cur.approval_mode,
 		patch.exec_backend ?? cur.exec_backend ?? "host",
 		patch.exec_config_json !== undefined ? patch.exec_config_json : (cur.exec_config_json ?? "{}"),

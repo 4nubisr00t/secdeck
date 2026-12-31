@@ -52,7 +52,9 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 		const prefs = prefRes?.preferences ?? null;
 		const loadedTheme: UiTheme = prefs?.theme === "light" ? "light" : "dark";
 		const loadedMode: WorkspaceMode =
-			prefs?.defaultLayoutMode === "split" || prefs?.defaultLayoutMode === "canvas"
+			prefs?.defaultLayoutMode === "split" ||
+			prefs?.defaultLayoutMode === "canvas" ||
+			prefs?.defaultLayoutMode === "browser"
 				? prefs.defaultLayoutMode
 				: "chat";
 		if (typeof document !== "undefined") {
@@ -74,7 +76,8 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 			webSearchEnabled: typeof prefs?.webSearchEnabled === "boolean" ? prefs.webSearchEnabled : true,
 			workspaceMode: loadedMode,
 			opsOpen: loadedMode !== "chat",
-			opsFullscreen: loadedMode === "canvas",
+			opsFullscreen: loadedMode === "canvas" || loadedMode === "browser",
+			rightPaneTab: loadedMode === "browser" ? "browser" : "canvas",
 		});
 		if (firstWsId) {
 			await get().loadWorkspaceResources(firstWsId);

@@ -9,6 +9,7 @@ import {
 	IconCommand,
 	IconDrawer,
 	IconGuideBook,
+	IconModeBrowser,
 	IconModeCanvas,
 	IconModeChat,
 	IconModeSplit,
@@ -27,6 +28,7 @@ const MODE_OPTIONS: Array<{
 	{ mode: "chat", label: "对话", title: "对话模式 · 专注主对话 (Ctrl+1)", Icon: IconModeChat },
 	{ mode: "split", label: "分屏", title: "分屏模式 · 对话与画布并排 (Ctrl+2)", Icon: IconModeSplit },
 	{ mode: "canvas", label: "画布", title: "画布模式 · 作战图谱全屏展开 (Ctrl+3)", Icon: IconModeCanvas },
+	{ mode: "browser", label: "浏览器", title: "浏览器模式 · 人机共用 FoxProfile 视图 (Ctrl+4)", Icon: IconModeBrowser },
 ];
 
 function detectMacPlatform(): boolean {
@@ -150,7 +152,7 @@ export function AppTitlebar() {
 			</div>
 
 			<div className="tb-center-group">
-				<div className="mode-segmented has-slider" role="tablist" aria-label="工作台三态布局">
+				<div className="mode-segmented has-slider" role="tablist" aria-label="工作台四态布局">
 					<span
 						className="mode-seg-slider"
 						aria-hidden="true"

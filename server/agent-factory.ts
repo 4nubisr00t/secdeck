@@ -21,6 +21,7 @@ import type { BrowserManager } from "./browser-manager.js";
 import { PI_AGENT_DIR } from "./config.js";
 import { type WorkspaceRow, getWorkspaceById } from "./db.js";
 import { type ExecutionBackendManager, parseExecConfig } from "./execution-backend.js";
+import type { FoxProfileManager } from "./foxprofile-manager.js";
 import type { KbManager } from "./kb-manager.js";
 import type { McpManager } from "./mcp-manager.js";
 import type { MonitorManager } from "./monitor-manager.js";
@@ -63,6 +64,7 @@ export interface AgentFactoryDeps {
 	opsGraph: OpsGraphManager;
 	kbManager: KbManager;
 	browserManager: BrowserManager;
+	foxProfileManager?: FoxProfileManager;
 	mcpManager: McpManager;
 	bgProcessManager?: BgProcessManager;
 	monitorManager?: MonitorManager;
@@ -284,6 +286,15 @@ export class AgentSessionFactory {
 
 	async createSession(opts: CreateUnifiedSessionOptions): Promise<CreatedUnifiedSession> {
 		const ws = opts.workspace;
+		let foxProfileOnline = false;
+		if (this.deps.foxProfileManager) {
+			try {
+				const status = await this.deps.foxProfileManager.probeStatus();
+				foxProfileOnline = Boolean(status.reachable && status.authorized !== false);
+			} catch {
+				foxProfileOnline = false;
+			}
+		}
 		const resolvedRoleId = opts.getRoleProfileId
 			? opts.getRoleProfileId()
 			: opts.roleProfileId || "general";
@@ -386,6 +397,11 @@ export class AgentSessionFactory {
 				skillRegistry: this.deps.skillRegistry,
 				mcpManager: this.deps.mcpManager,
 				getDirectToolNames: () => directToolNameSet,
+				...(toolGroups.has("mcp") && this.deps.foxProfileManager
+					? {
+							getSharedBrowserHint: () => this.deps.foxProfileManager!.getSharedBrowserHint(ws.id),
+						}
+					: {}),
 			}),
 			this.deps.executionBackend.createExtensionFactory(ws.id, getWorkspaceById),
 			this.deps.approvalGateway.createExtensionFactory({
@@ -461,7 +477,7 @@ export class AgentSessionFactory {
 		if (toolGroups.has("source")) {
 			customTools.push(...createTargetSourceTools(ws.id));
 		}
-		if (toolGroups.has("browser") && !isReadOnly) {
+		if (toolGroups.has("browser") && !isReadOnly && !foxProfileOnline) {
 			const browserOwnerKey = opts.mode === "main" ? "main" : opts.subagentRunId || opts.sessionId;
 			customTools.push(...this.deps.browserManager.createBrowserTools(ws.id, browserOwnerKey));
 		}
@@ -498,7 +514,7 @@ export class AgentSessionFactory {
 		let lazyMcpTools: ToolDefinition[] = [];
 		if (toolGroups.has("mcp")) {
 			// Strix-style lazy MCP: Turn 0 has 0 concrete MCP schemas; only 4 meta primitives when enabled.
-			if (hasEnabledMcpServers(ws.id)) {
+			if (hasEnabledMcpServers(ws.id) || foxProfileOnline) {
 				lazyMcpTools = createLazyMcpTools({
 					workspaceId: ws.id,
 					cwd: effectiveCwd,

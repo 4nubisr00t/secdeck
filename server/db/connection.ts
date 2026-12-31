@@ -310,6 +310,7 @@ export function applySchemaMigrations(): void {
 	ensureColumn("workspaces", "target_source_dir", "TEXT NOT NULL DEFAULT ''");
 	ensureColumn("workspaces", "exec_backend", "TEXT NOT NULL DEFAULT 'host'");
 	ensureColumn("workspaces", "exec_config_json", "TEXT NOT NULL DEFAULT '{}'");
+	ensureColumn("workspaces", "foxprofile_name", "TEXT");
 	ensureColumn("mcp_servers", "env_json", "TEXT NOT NULL DEFAULT '{}'");
 	ensureColumn("mcp_servers", "is_global", "INTEGER NOT NULL DEFAULT 0");
 	ensureColumn("mcp_servers", "disabled_tools_json", "TEXT NOT NULL DEFAULT '[]'");

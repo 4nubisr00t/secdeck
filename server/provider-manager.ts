@@ -83,7 +83,7 @@ export function getSharedKeyPoolWatchdog(): KeyPoolWatchdog {
 }
 
 export type UserTheme = "dark" | "light";
-export type UserLayoutMode = "chat" | "split" | "canvas";
+export type UserLayoutMode = "chat" | "split" | "canvas" | "browser";
 
 export interface UserPreferences {
 	theme: UserTheme;
@@ -110,7 +110,7 @@ function normalizeUserPreferences(raw: unknown): UserPreferences {
 	const theme: UserTheme = rec.theme === "light" ? "light" : "dark";
 	const layout = rec.defaultLayoutMode;
 	const defaultLayoutMode: UserLayoutMode =
-		layout === "split" || layout === "canvas" || layout === "chat" ? layout : "chat";
+		layout === "split" || layout === "canvas" || layout === "browser" || layout === "chat" ? layout : "chat";
 	const defaultModel = typeof rec.defaultModel === "string" ? rec.defaultModel.trim() : "";
 	const pinnedModels = Array.isArray(rec.pinnedModels)
 		? [...new Set(rec.pinnedModels.map((v) => String(v ?? "").trim()).filter(Boolean))]
