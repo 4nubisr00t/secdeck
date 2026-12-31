@@ -403,6 +403,21 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 			} catch (err) {
 				const activeNow = getActiveNode(runRow.id) ?? activeHandle;
 				const classified = classifyProviderFailure(err, childSession.model?.contextWindow);
+				let rotation: { rotated?: boolean; toProvider?: string; toModel?: string | null; keyIndex?: number } | undefined;
+				if (
+					(classified.category === "auth" || classified.category === "billing_quota") &&
+					deps.onProviderFailure
+				) {
+					try {
+						rotation = (await deps.onProviderFailure({
+							provider: childSession.model?.provider ?? runRow.provider,
+							model: childSession.model?.id ?? runRow.model,
+							error: err,
+						})) as typeof rotation;
+					} catch {
+						/* rotation callback is best-effort */
+					}
+				}
 				const errMsg = sanitizeProviderMessage(err instanceof Error ? err.message : err);
 				const finalStatus = activeNow.interrupted
 					? "interrupted"
@@ -414,9 +429,15 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 				trace.append({ kind: "run_end", isError: true, detail: { category: classified.category, retryable: classified.retryable } });
 				const updated = updateSubagentRun(runRow.id, {
 					status: finalStatus,
-					error: errMsg,
-					provider: childSession.model?.provider ?? runRow.provider,
-					model: childSession.model?.id ?? runRow.model,
+					error: rotation?.rotated
+						? `${errMsg} [provider rotated -> ${rotation.toProvider}/${rotation.toModel ?? "-"}]`
+						: errMsg,
+					provider: rotation?.rotated
+						? (rotation.toProvider ?? runRow.provider)
+						: (childSession.model?.provider ?? runRow.provider),
+					model: rotation?.rotated
+						? (rotation.toModel ?? runRow.model)
+						: (childSession.model?.id ?? runRow.model),
 					session_file: childSession.sessionFile ?? runRow.session_file,
 					ended_at: Date.now(),
 				});

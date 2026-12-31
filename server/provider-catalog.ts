@@ -625,23 +625,44 @@ export function findPreset(id: string): ProviderPreset | undefined {
 
 /** Mask an API key for safe display without leaking secrets. */
 export function maskApiKey(key: string): string {
-	const s = (key || "").trim();
-	if (!s) return "";
-	if (s.length <= 12) return "****";
-	return `${s.slice(0, 6)}...${s.slice(-4)}`;
+	const parts = (key || "")
+		.split(/[\r\n,]+/)
+		.map((s) => s.trim())
+		.filter(Boolean);
+	if (parts.length === 0) return "";
+	const masked = parts.map((s) => {
+		if (s.length <= 12) return "****";
+		return `${s.slice(0, 6)}...${s.slice(-4)}`;
+	});
+	return masked.join(" | ");
 }
 
 /** Detect masked placeholders so partial edits never overwrite a saved secret. */
 export function isMaskedSecretValue(val: string | undefined): boolean {
 	if (!val) return false;
-	const s = val.trim();
-	return s === "****" || s === "********" || /^[^\s]{2,10}\.\.\.[^\s]{2,8}$/.test(s);
+	const parts = val
+		.split(/[\r\n,]+/)
+		.map((s) => s.trim())
+		.filter(Boolean);
+	if (parts.length === 0) return false;
+	return parts.every(
+		(s) => s === "****" || s === "********" || /^[^\s]{2,10}\.\.\.[^\s]{2,8}$/.test(s),
+	);
 }
 
 /** Strip non-ASCII chars introduced by IME when pasting keys. */
 export function sanitizeApiKey(raw: string | undefined): string {
 	if (!raw) return "";
-	return raw.replace(/[^\x20-\x7E]/g, "").trim();
+	const keys: string[] = [];
+	const seen = new Set<string>();
+	for (const part of String(raw).split(/[\r\n,]+/)) {
+		const cleaned = part.replace(/[^\x20-\x7E]/g, "").trim();
+		if (cleaned && !seen.has(cleaned)) {
+			seen.add(cleaned);
+			keys.push(cleaned);
+		}
+	}
+	return keys.join("\n");
 }
 
 export function normalizeCustomHeaders(input?: Record<string, string>): Record<string, string> {

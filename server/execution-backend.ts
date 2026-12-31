@@ -7,7 +7,9 @@ import {
 	type ToolDefinition,
 	createBashToolDefinition,
 	createLocalBashOperations,
+	defineTool,
 } from "@mariozechner/pi-coding-agent";
+import { Type } from "typebox";
 import type { ScopeConfig } from "./approval-gateway.js";
 import { generateDockerScopeFirewallScript } from "./scope-firewall.js";
 import type { ExecBackendType, WorkspaceRow } from "./db.js";
@@ -780,18 +782,34 @@ export class ExecutionBackendManager {
 	): ToolDefinition | null {
 		const cwd = opts?.cwd || ws.root_dir;
 		const tempDir = opts?.tempDir || cwd;
-		return createBashToolDefinition(cwd, {
-			operations: this.createBashOperations(ws),
-			spawnHook: (ctx) => ({
-				...ctx,
-				cwd,
-				env: {
-					...ctx.env,
-					TMPDIR: tempDir,
-					TEMP: tempDir,
-					TMP: tempDir,
-				},
+		const operations = this.createBashOperations(ws);
+		// Keep full output here so SpillPolicy (not Pi's 50KB tool truncation) bounds it and
+		// preserves the complete raw text at the documented spill path.
+		return defineTool({
+			name: "bash",
+			label: "bash",
+			description:
+				"Execute a bash command in the node working directory. Large results are bounded by SpillPolicy and stored in full on disk.",
+			parameters: Type.Object({
+				command: Type.String({ description: "Shell command to execute." }),
+				timeout: Type.Optional(Type.Number({ description: "Optional timeout in seconds." })),
 			}),
+			async execute(_toolCallId, params, signal) {
+				let output = "";
+				const res = await operations.exec(params.command, cwd, {
+					onData: (chunk) => {
+						output += chunk.toString("utf8");
+						if (output.length > 4 * 1024 * 1024) output = output.slice(-4 * 1024 * 1024);
+					},
+					signal,
+					timeout: resolveEffectiveBashTimeoutSec(params.timeout),
+					env: { ...process.env, TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir },
+				});
+				return {
+					content: [{ type: "text" as const, text: output }],
+					details: { exitCode: res.exitCode, cwd, tempDir },
+				};
+			},
 		}) as unknown as ToolDefinition;
 	}
 

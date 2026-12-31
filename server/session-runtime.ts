@@ -152,6 +152,7 @@ export class SessionRuntimeManager {
 			monitorManager: this.monitorManager,
 			ptySessionManager: this.ptySessionManager,
 			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
+			handleProviderFailure: (input) => this.handleProviderFailureForSession(input),
 		});
 		this.warBoard = new WarBoardManager({
 			wakeRoot: (workspaceId, sessionId, reason, board, meta) =>
@@ -321,6 +322,14 @@ export class SessionRuntimeManager {
 					});
 				}
 			}
+			if (rec.type === "loop_stall" && typeof rec.runId === "string" && rec.runId) {
+				this.warBoard.notifyLoopStall(rec.runId, {
+					toolName: typeof rec.toolName === "string" ? rec.toolName : undefined,
+					argsPrefix: typeof rec.argsPrefix === "string" ? rec.argsPrefix : undefined,
+					count: typeof rec.count === "number" ? rec.count : undefined,
+					errorSignature: typeof rec.errorSignature === "string" ? rec.errorSignature : undefined,
+				});
+			}
 		}
 		const envelope = this.eventBus.publish(workspaceId, event);
 		for (const entry of this.active.values()) {
@@ -445,6 +454,43 @@ export class SessionRuntimeManager {
 		return aggregateUsageTree(sessionId, rootStats);
 	}
 
+	getActiveToolNames(sessionId: string): string[] {
+		const entry = this.active.get(sessionId);
+		try {
+			const names = entry?.agentSession.getActiveToolNames?.() ?? [];
+			return Array.isArray(names) ? names.map(String) : [];
+		} catch {
+			return [];
+		}
+	}
+
+	handleProviderFailureForSession(input: {
+		provider?: string | null;
+		model?: string | null;
+		error: unknown;
+		workspaceId?: string;
+		sessionId?: string;
+	}): ReturnType<ProviderManager["handleRuntimeFailure"]> | undefined {
+		if (!input.provider) return undefined;
+		const result = this.providerManager.handleRuntimeFailure(this.authStorage, this.modelRegistry, {
+			provider: input.provider,
+			model: input.model ?? undefined,
+			error: input.error,
+		});
+		if (result.rotated && result.event && !result.deduplicated) {
+			const row = input.sessionId ? getSessionById(input.sessionId) : undefined;
+			const workspaceId = input.workspaceId ?? row?.workspace_id;
+			if (workspaceId) {
+				this.broadcastWorkspaceEvent(workspaceId, {
+					...result.event,
+					workspaceId,
+					sessionId: input.sessionId ?? null,
+				});
+			}
+		}
+		return result;
+	}
+
 	/** Shared deps factory for HTTP routes launching/continuing canvas branch subagents. */
 	createSubagentRunnerDeps(opts: {
 		workspaceId: string;
@@ -468,6 +514,8 @@ export class SessionRuntimeManager {
 			wakeSession: (sessionId, message) => this.wakeSession(sessionId, message),
 			onChildSettled: (run) => this.warBoard.notifyChildSettled(run),
 			onAgentMessage: (fromRunId, message) => this.warBoard.notifyAgentMessage(fromRunId, message),
+			onProviderFailure: (input) =>
+				this.handleProviderFailureForSession({ ...input, workspaceId: opts.workspaceId, sessionId: opts.parentSessionId }),
 		};
 	}
 
@@ -544,6 +592,8 @@ export class SessionRuntimeManager {
 			wakeSession: (sessionId, message) => this.wakeSession(sessionId, message),
 			onChildSettled: (run) => this.warBoard.notifyChildSettled(run),
 			onAgentMessage: (fromRunId, message) => this.warBoard.notifyAgentMessage(fromRunId, message),
+			onProviderFailure: (input) =>
+				this.handleProviderFailureForSession({ ...input, workspaceId: ws.id, sessionId: row.id }),
 		});
 
 		const { session: agentSession } = await this.agentFactory.createSession({
@@ -822,12 +872,34 @@ export class SessionRuntimeManager {
 			if (!reason) return false;
 			return classifyProviderFailure(reason).retryable || isTransientStreamError(reason);
 		};
-		while (
-			failure &&
-			attempt < MAX_RETRIES &&
-			isTransientProviderFailure(failure) &&
-			!this.isRetryCancelled(sessionId)
-		) {
+		let rotatedOnce = false;
+		while (failure && attempt < MAX_RETRIES && !this.isRetryCancelled(sessionId)) {
+			let shouldRetry = isTransientProviderFailure(failure);
+			if (!shouldRetry && !rotatedOnce) {
+				const cls = classifyProviderFailure(failure, entry.agentSession.model?.contextWindow);
+				if (cls.category === "auth" || cls.category === "billing_quota") {
+					rotatedOnce = true;
+					const rotation = await this.handleProviderFailureForSession({
+						provider: entry.agentSession.model?.provider,
+						model: entry.agentSession.model?.id,
+						error: failure,
+						workspaceId: entry.workspaceId,
+						sessionId,
+					});
+					if (rotation?.rotated && rotation.toProvider && rotation.toModel) {
+						const nextModel = this.modelRegistry.find(rotation.toProvider, rotation.toModel);
+						if (nextModel) {
+							try {
+								await entry.agentSession.setModel(nextModel);
+								shouldRetry = true;
+							} catch {
+								/* keep original failure if switching model fails */
+							}
+						}
+					}
+				}
+			}
+			if (!shouldRetry) break;
 			attempt += 1;
 			const delayMs =
 				STREAM_RETRY_DELAYS_MS[Math.min(attempt - 1, STREAM_RETRY_DELAYS_MS.length - 1)] ?? 4000;

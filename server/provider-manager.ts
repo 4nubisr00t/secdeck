@@ -37,9 +37,50 @@ import {
 	sanitizeApiKey,
 } from "./provider-catalog.js";
 import type { ModelSummary } from "./types-runtime.js";
+import {
+	type KeyPoolFailureResult,
+	type KeyPoolProvider,
+	KeyPoolWatchdog,
+	createKeyPoolWatchdog,
+	parseProviderKeys,
+} from "./runtime/key-pool-watchdog.js";
 
 export type { ProviderAuthType, ProviderGroup, ProbeProviderResult };
 export type { ProbeDiagnosisCode } from "./provider-catalog.js";
+
+export function buildKeyPoolProviderEntries(): KeyPoolProvider[] {
+	const configs = listProviderConfigs();
+	const models = listEnabledModelRows(false);
+	return configs.map((cfg) => ({
+		id: cfg.id,
+		displayName: cfg.display_name,
+		baseUrl: cfg.base_url,
+		apiKey: cfg.api_key,
+		enabled: true,
+		models: models
+			.filter((m) => m.provider === cfg.id)
+			.map((m) => ({ id: m.model_id, enabled: Boolean(m.enabled) })),
+	}));
+}
+
+let sharedKeyPoolWatchdog: KeyPoolWatchdog | null = null;
+
+export function getSharedKeyPoolWatchdog(): KeyPoolWatchdog {
+	if (!sharedKeyPoolWatchdog) {
+		sharedKeyPoolWatchdog = createKeyPoolWatchdog({
+			providers: buildKeyPoolProviderEntries,
+			logger: (line) => {
+				// Watchdog logs are already sanitized (provider/model/keyIndex only; never key material).
+				try {
+					console.warn(line);
+				} catch {
+					/* ignore */
+				}
+			},
+		});
+	}
+	return sharedKeyPoolWatchdog;
+}
 
 export type UserTheme = "dark" | "light";
 export type UserLayoutMode = "chat" | "split" | "canvas";
@@ -394,7 +435,10 @@ export class ProviderManager {
 		const rawBaseUrl = dbCfg?.base_url || piCfg?.baseUrl || preset?.baseUrl || regModels[0]?.baseUrl || "";
 		const baseUrl = normalizeProviderBaseUrlForApi({ provider: id, baseUrl: rawBaseUrl, api });
 
-		let apiKey = sanitizeApiKey(dbCfg?.api_key) || sanitizeApiKey(piCfg?.apiKey);
+		let apiKey =
+			getSharedKeyPoolWatchdog().getActiveKey(id) ||
+			parseProviderKeys(dbCfg?.api_key || piCfg?.apiKey)[0] ||
+			"";
 		if (!apiKey) {
 			try {
 				apiKey = sanitizeApiKey((await authStorage.getApiKey(id)) || (await modelRegistry.getApiKeyForProvider(id)));
@@ -431,6 +475,7 @@ export class ProviderManager {
 	applyToRegistry(authStorage: AuthStorage, modelRegistry: ModelRegistry): void {
 		this.ensureSeededFromPiConfig(modelRegistry);
 		modelRegistry.refresh();
+		getSharedKeyPoolWatchdog().syncProviders(buildKeyPoolProviderEntries());
 
 		const piProviders = readPiModelsJson();
 		const configs = listProviderConfigs();
@@ -445,7 +490,10 @@ export class ProviderManager {
 				baseUrl: cfg.base_url || piCfg?.baseUrl || preset?.baseUrl || "",
 				api: effectiveApi,
 			});
+			const activePoolKey = getSharedKeyPoolWatchdog().getActiveKey(cfg.id);
 			const effectiveKey =
+				activePoolKey ||
+				parseProviderKeys(cfg.api_key)[0] ||
 				sanitizeApiKey(cfg.api_key) ||
 				sanitizeApiKey(piCfg?.apiKey) ||
 				(preset?.authType === "none" ? "ollama-local" : "");
@@ -815,6 +863,22 @@ export class ProviderManager {
 		modelRegistry.unregisterProvider(id);
 		this.applyToRegistry(authStorage, modelRegistry);
 		return ok;
+	}
+
+	/**
+	 * Deterministic provider failure recovery entrypoint for runtime/agent-tree callers.
+	 * Only permanent quota/auth failures rotate; transient 429/5xx never burn a key.
+	 */
+	handleRuntimeFailure(
+		authStorage: AuthStorage,
+		modelRegistry: ModelRegistry,
+		input: { provider: string; model?: string | null; error: unknown },
+	): KeyPoolFailureResult {
+		const watchdog = getSharedKeyPoolWatchdog();
+		watchdog.syncProviders(buildKeyPoolProviderEntries());
+		const result = watchdog.handleFailure(input);
+		if (result.rotated) this.applyToRegistry(authStorage, modelRegistry);
+		return result;
 	}
 
 	addModel(

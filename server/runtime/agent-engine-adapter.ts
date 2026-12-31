@@ -34,6 +34,7 @@ export interface EngineCreateSessionParams {
 	settingsManager: SettingsManager;
 	builtinToolsAllowlist?: string[];
 	customTools: ToolDefinition[];
+	onProviderFailure?: (input: { provider?: string | null; model?: string | null; error: unknown }) => Promise<unknown> | unknown;
 }
 
 /**

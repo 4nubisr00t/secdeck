@@ -1,4 +1,5 @@
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
+import * as path from "node:path";
 import {
 	type AgentSession,
 	type AuthStorage,
@@ -38,6 +39,9 @@ import type { AgentEngineAdapter, EngineSessionHandle } from "./runtime/agent-en
 import { PiEngineAdapter } from "./runtime/pi-engine-adapter.js";
 import { sharedRunScheduler } from "./runtime/run-scheduler.js";
 import { createTurnContextExtensionFactory } from "./runtime/turn-context.js";
+import { createLazyMcpTools, hasEnabledMcpServers } from "./runtime/mcp-lazy-tools.js";
+import { createLoopDetector, wrapToolWithLoopDetector } from "./runtime/loop-detector.js";
+import { createSpillPolicy, wrapToolWithSpillPolicy } from "./runtime/spill-policy.js";
 import { type RuntimeGuardsOptions, createRuntimeGuardsExtensionFactory } from "./runtime-guards.js";
 import { createSafeFsTools } from "./safe-fs-tools.js";
 import type { SkillRegistry, SkillTier } from "./skill-registry.js";
@@ -64,6 +68,14 @@ export interface AgentFactoryDeps {
 	monitorManager?: MonitorManager;
 	ptySessionManager?: PtySessionManager;
 	broadcastWorkspaceEvent: (workspaceId: string, event: unknown) => void;
+	/** Optional provider-failure callback for key-pool rotation (called with sanitized classification only). */
+	handleProviderFailure?: (input: {
+		provider?: string | null;
+		model?: string | null;
+		error: unknown;
+		workspaceId?: string;
+		sessionId?: string;
+	}) => Promise<unknown> | unknown;
 	/** Optional pluggable AgentEngineAdapter (defaults to PiEngineAdapter). */
 	engineAdapter?: AgentEngineAdapter;
 }
@@ -100,6 +112,8 @@ export interface CreateUnifiedSessionOptions {
 	extraTools?: ToolDefinition[];
 	/** Override runtime guard limits. */
 	guards?: RuntimeGuardsOptions;
+	/** Optional SpillPolicy inline token cap override (default 12500 or env). */
+	spillMaxInlineTokens?: number;
 }
 
 export interface CreatedUnifiedSession {
@@ -120,6 +134,31 @@ const ALL_MAIN_TOOL_GROUPS: ToolGroup[] = [
 	"todo",
 ];
 
+/**
+ * Core direct tool table: read/write/edit/bash + six tree primitives + board/load_skill/kb primitives
+ * (17 base tools; with 2 search meta tools + up to 4 lazy MCP primitives the active table stays <= 24).
+ * Secondary tools (pty, bg, web, browser, toolpack, ops canvas) remain lazy via tool_search/tool_invoke.
+ */
+const LEAN_RUNTIME_DIRECT_NAMES = new Set<string>([
+	"read",
+	"write",
+	"edit",
+	"bash",
+	"subagent_spawn",
+	"subagent_fork",
+	"send_message",
+	"interrupt_agent",
+	"list_agents",
+	"peek_agent",
+	"board_commit_fact",
+	"board_recall",
+	"board_doc",
+	"load_skill",
+	"kb_search",
+	"kb_show",
+	"kb_add",
+]);
+
 export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 	"read",
 	"write",
@@ -130,6 +169,9 @@ export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 	"find",
 	"structured_output",
 	"board_commit_fact",
+	"kb_search",
+	"kb_show",
+	"kb_add",
 	"bg_exec",
 	"bg_status",
 	"bg_stop",
@@ -145,6 +187,7 @@ export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 	"peek_agent",
 	"board_recall",
 	"board_doc",
+	"load_skill",
 	"web_search",
 	"web_fetch",
 ]);
@@ -163,6 +206,9 @@ export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
 	"grep",
 	"find",
 	"board_commit_fact",
+	"kb_search",
+	"kb_show",
+	"kb_add",
 	"subagent_spawn",
 	"subagent_fork",
 	"send_message",
@@ -171,6 +217,7 @@ export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
 	"peek_agent",
 	"board_recall",
 	"board_doc",
+	"load_skill",
 	"structured_output",
 	"pty_start",
 	"pty_send",
@@ -336,6 +383,7 @@ export class AgentSessionFactory {
 				includeBlackboard: toolGroups.has("ops") || opts.mode === "main",
 				opsGraph: this.deps.opsGraph,
 				toolpackManager: this.deps.toolpackManager,
+				skillRegistry: this.deps.skillRegistry,
 				mcpManager: this.deps.mcpManager,
 				getDirectToolNames: () => directToolNameSet,
 			}),
@@ -349,6 +397,22 @@ export class AgentSessionFactory {
 		];
 
 		const effectiveCwd = opts.workingDir || ws.root_dir;
+		const isChildWorkingDir = path.resolve(effectiveCwd) !== path.resolve(ws.root_dir);
+		const spillPolicy = createSpillPolicy({
+			workspaceRootDir: ws.root_dir,
+			...(isChildWorkingDir ? { workingDir: effectiveCwd } : {}),
+			...(typeof opts.spillMaxInlineTokens === "number" ? { maxInlineTokens: opts.spillMaxInlineTokens } : {}),
+		});
+		const loopDetector = createLoopDetector({
+			onBreak: (signal) => {
+				this.deps.broadcastWorkspaceEvent(ws.id, {
+					...signal,
+					workspaceId: ws.id,
+					sessionId: opts.sessionId,
+					runId: opts.subagentRunId,
+				});
+			},
+		});
 		const loader = new DefaultResourceLoader({
 			// Loader cwd stays workspace root for byte-identical base system prompt across parent/child.
 			cwd: ws.root_dir,
@@ -431,37 +495,44 @@ export class AgentSessionFactory {
 		if (opts.extraTools && opts.extraTools.length > 0) {
 			customTools.push(...opts.extraTools);
 		}
-		let mcpTools: ToolDefinition[] = [];
-		// Strict Coordinator delegates all heavy binary/debugger/browser MCP execution to spawned Workers.
+		let lazyMcpTools: ToolDefinition[] = [];
 		if (toolGroups.has("mcp")) {
-			mcpTools = await this.deps.mcpManager
-				.getWorkspaceMcpTools(ws.id, ws.root_dir)
-				.catch(() => [] as ToolDefinition[]);
+			// Strix-style lazy MCP: Turn 0 has 0 concrete MCP schemas; only 4 meta primitives when enabled.
+			if (hasEnabledMcpServers(ws.id)) {
+				lazyMcpTools = createLazyMcpTools({
+					workspaceId: ws.id,
+					cwd: effectiveCwd,
+					workspaceRootDir: ws.root_dir,
+					mcpManager: this.deps.mcpManager,
+					spillPolicy,
+				});
+			}
 		}
 		const { directCoreTools, deferredDomainTools } = partitionWorkspaceCustomTools(customTools, {
 			hasTargetSource: Boolean(ws.target_source_dir?.trim()),
 			coordinatorMode: true,
 		});
-		// Give each connected MCP server up to 6 direct high-priority slots (up to 12 total),
-		// so ghidra-reva-mcp (get_decompilation, import_file, analyze_program, get_functions,
-		// get_strings, list_project_files) and pwndbg-mcp (load_executable, execute_command,
-		// breakpoint_set, debug_run, inspect_registers) are directly callable on turn 1 without
-		// paying repeated tool_search / tool_invoke double-hop overhead.
-		const distinctMcpServers = new Set(
-			mcpTools.map((t) => /^mcp__([^_]+(?:_[^_]+)*?)__/.exec(t.name)?.[1] ?? "_default"),
-		).size;
-		const dynamicDirectMcpLimit = isCoordinator ? 0 : Math.max(6, Math.min(12, distinctMcpServers * 6));
+		const leanCoreTools = directCoreTools.filter((t) => LEAN_RUNTIME_DIRECT_NAMES.has(t.name));
+		const leanDeferredTools = [
+			...deferredDomainTools,
+			...directCoreTools.filter((t) => !LEAN_RUNTIME_DIRECT_NAMES.has(t.name)),
+		];
 		const partitioned = buildDynamicToolSearch({
-			coreTools: directCoreTools,
-			deferredTools: deferredDomainTools,
-			mcpTools,
-			maxDirectMcp: dynamicDirectMcpLimit,
+			coreTools: [...leanCoreTools, ...lazyMcpTools],
+			deferredTools: leanDeferredTools,
 		});
 		directToolNameSet = new Set(partitioned.directTools.map((t) => t.name));
 		const finalCustomTools: ToolDefinition[] = [
 			...partitioned.directTools,
 			...partitioned.searchTools,
 		];
+		const guardedCustomTools: ToolDefinition[] = finalCustomTools.map((tool) => {
+			const withSpill = wrapToolWithSpillPolicy(tool as any, spillPolicy, {
+				workspaceRootDir: ws.root_dir,
+				...(isChildWorkingDir ? { workingDir: effectiveCwd } : {}),
+			}) as ToolDefinition;
+			return wrapToolWithLoopDetector(withSpill as any, loopDetector) as ToolDefinition;
+		});
 
 		// Never expose Pi's built-in `grep` / `find` (which attempt 120s GitHub downloads of rg/fd on Windows);
 		// our timeout-bounded pure-Node `grep` & `find` in `safe-fs-tools.ts` replace them cleanly.
@@ -483,7 +554,17 @@ export class AgentSessionFactory {
 			resourceLoader: loader,
 			sessionManager: opts.sessionManager,
 			settingsManager,
-			customTools: finalCustomTools,
+			customTools: guardedCustomTools,
+			...(this.deps.handleProviderFailure
+				? {
+						onProviderFailure: (input: { provider?: string | null; model?: string | null; error: unknown }) =>
+							this.deps.handleProviderFailure?.({
+								...input,
+								workspaceId: ws.id,
+								sessionId: opts.sessionId,
+							}),
+					}
+				: {}),
 		});
 
 		return {

@@ -307,13 +307,15 @@ export class SkillRegistry {
 
 	private ensureArsenalSkillSource(): void {
 		const { skillsDir } = getArsenalPaths();
-		if (!fs.existsSync(skillsDir)) return;
+		const coreDir = path.join(skillsDir, "core");
+		const modelSkillsRoot = fs.existsSync(coreDir) ? coreDir : skillsDir;
+		if (!fs.existsSync(modelSkillsRoot)) return;
 		try {
-			if (!fs.statSync(skillsDir).isDirectory()) return;
+			if (!fs.statSync(modelSkillsRoot).isDirectory()) return;
 		} catch {
 			return;
 		}
-		const resolvedSkillsDir = path.resolve(skillsDir);
+		const resolvedSkillsDir = path.resolve(modelSkillsRoot);
 		const existing = listSkillSources();
 		const alreadyRegistered = existing.some((s) => {
 			if (s.bundle_id === "sec-arsenal") return true;
@@ -535,6 +537,25 @@ export class SkillRegistry {
 		};
 	}
 
+	/** Clean first-turn catalog: core skills only (15-25 lines, name + <=80-char description). */
+	buildCoreSkillCatalog(workspaceId: string): string {
+		const { skills } = this.listWorkspaceSkillBundles(workspaceId);
+		const core = skills
+			.filter((s) => s.bundleId === "sec-arsenal" && s.enabled && !s.disableModelInvocation)
+			.sort((a, b) => a.name.localeCompare(b.name));
+		if (core.length === 0) return "";
+		const lines = core.map((s) => {
+			const desc = (s.description || s.name).replace(/\s+/g, " ").trim().slice(0, 80);
+			return `- ${s.name}: ${desc}`;
+		});
+		return [
+			`<skill_catalog count="${core.length}">`,
+			...lines,
+			"按需调用 load_skill(name) 读取单个完整 Skill；禁止一次性预读全部 Skill，Root 默认 0 领域 Skill 预加载。",
+			"</skill_catalog>",
+		].join("\n");
+	}
+
 	/** Exact single-skill lookup for per-node binding (never injects the whole skill index). */
 	getSingleSkill(
 		workspaceId: string,
@@ -735,11 +756,11 @@ export class SkillRegistry {
 			},
 		});
 
-		const readTool = defineTool({
-			name: "skill_read",
-			label: "Read Skill Playbook",
-			description:
-				"Load the full SKILL.md instructions, checklists, and bundled script/reference paths for a specific enabled skill.",
+		const loadDefinition = (name: string, label: string, description: string): ToolDefinition =>
+			defineTool({
+			name,
+			label,
+			description,
 			parameters: Type.Object({
 				name: Type.String({ description: "Exact skill name from skill_search or OpsGraph recommendations." }),
 			}),
@@ -788,9 +809,10 @@ export class SkillRegistry {
 					details: { ok: true, name: target.name },
 				};
 			},
-		});
-
-		return [searchTool, readTool] as unknown as ToolDefinition[];
+		}) as unknown as ToolDefinition;
+		const readTool = loadDefinition("skill_read", "Read Skill Playbook", "Load one enabled SKILL.md playbook by exact name (legacy alias of load_skill).");
+		const loadTool = loadDefinition("load_skill", "Load Skill", "Load one full Skill by exact name on demand; returns <skill_content> with instructions and bundled resource paths.");
+		return [searchTool, loadTool, readTool];
 	}
 
 	toggleSkill(workspaceId: string, skillName: string, enabled: boolean): void {

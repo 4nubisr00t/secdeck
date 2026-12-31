@@ -1,0 +1,17 @@
+{
+  "id": "kb002",
+  "title": "大输出工具结果恢复与上下文防爆",
+  "description": "工具输出超预算时落盘首尾保留，使用 grep/read 按路径找回省略内容",
+  "detail": "当 bash / web_fetch / call_mcp 等工具输出超过 SpillPolicy 预算时，模型只看到首尾保留片段与标准提示：\n(Omitted N bytes. Full formatted result stored at: <path>. Use read with offset/limit, or grep this path to search within it.)\n不要重复执行同一大输出命令；直接用 grep 检索落盘文件，或用 read 的 offset/limit 分段读取中间内容。",
+  "commands": [
+    "grep -n \"TOKEN\" <spill-path>",
+    "read <spill-path> offset=100 limit=80"
+  ],
+  "tags": [
+    "spill",
+    "context",
+    "workflow"
+  ],
+  "source": "secdeck M3",
+  "created_at": "2027-01-01T00:00:00Z"
+}

@@ -268,11 +268,6 @@ test("Configured custom providers sort to the top; Ghidra preset caps JVM cores/
 		mcpTools: candidates,
 		maxDirectMcp: 6,
 	});
-	const selected = part.directTools.map((t) => t.name);
-	assert.ok(selected.includes("mcp__ghidra__get_decompilation"));
-	assert.ok(selected.includes("mcp__ghidra__import_file"));
-	assert.ok(selected.includes("mcp__ghidra__get_strings"));
-	assert.ok(selected.includes("mcp__pwndbg__load_executable"));
-	assert.ok(selected.includes("mcp__pwndbg__execute_command"));
-	assert.ok(selected.includes("mcp__pwndbg__breakpoint_set"));
+	assert.equal(part.directTools.length, 0, "MCP schemas are never pre-injected; use the lazy 4-step tools");
+	assert.equal(part.deferredCount, 0);
 });

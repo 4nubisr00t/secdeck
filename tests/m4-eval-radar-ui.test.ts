@@ -166,15 +166,28 @@ test("PiEngineAdapter real session active tools: NEVER strips customTools when b
 	const coordTools = new Set(coordCreated.session.getActiveToolNames());
 	coordCreated.session.dispose();
 	assert.ok(coordTools.has("read"), "general must have read");
-	assert.ok(coordTools.has("ls"), "general must have ls");
-	assert.ok(coordTools.has("grep"), "general must have safe grep");
+	assert.ok(coordTools.has("write"), "general MUST have direct write");
+	assert.ok(coordTools.has("edit"), "general MUST have direct edit");
+	assert.ok(coordTools.has("load_skill"), "general must have load_skill");
+	assert.ok(coordTools.has("kb_search"), "general MUST have direct kb_search");
+	assert.ok(coordTools.has("kb_show"), "general MUST have direct kb_show");
+	assert.ok(coordTools.has("kb_add"), "general MUST have direct kb_add");
+	assert.ok(coordTools.has("board_recall"), "general MUST have direct board_recall");
+	assert.ok(coordTools.has("board_doc"), "general MUST have direct board_doc");
 	assert.ok(coordTools.has("subagent_spawn"), "general MUST have subagent_spawn");
+	assert.ok(coordTools.has("subagent_fork"), "general MUST have subagent_fork");
+	assert.ok(coordTools.has("send_message"), "general MUST have send_message");
+	assert.ok(coordTools.has("interrupt_agent"), "general MUST have interrupt_agent");
+	assert.ok(coordTools.has("list_agents"), "general MUST have list_agents");
+	assert.ok(coordTools.has("peek_agent"), "general MUST have peek_agent");
 	assert.equal(coordTools.has("spawn_subagent"), false, "legacy alias must not be exposed");
-	assert.ok(coordTools.has("monitor_start"), "general MUST have monitor_start");
 	assert.ok(coordTools.has("bash"), "general retains full bash execution capability");
-	assert.ok(coordTools.has("bg_exec"), "general retains bg_exec for daemons/auto-submitters");
+	assert.ok(coordTools.has("board_commit_fact"), "general MUST have board_commit_fact");
 	assert.ok(coordTools.has("tool_search"), "general MUST have tool_search");
 	assert.ok(coordTools.has("tool_invoke"), "general MUST have tool_invoke");
+	assert.ok(coordTools.size <= 24, `active tool table must stay <=24, got ${coordTools.size}`);
+	assert.equal(coordTools.has("monitor_start"), false, "non-core tools are deferred behind tool_search");
+	assert.equal(coordTools.has("bg_exec"), false, "non-core tools are deferred behind tool_search");
 
 	// Verify recursive subagent_runs tree lineage (parent_run_id + depth) persists cleanly
 	const { insertSubagentRun, getSubagentRunById } = await import("../server/db.js");
@@ -212,13 +225,20 @@ test("PiEngineAdapter real session active tools: NEVER strips customTools when b
 	const workerTools = new Set(workerCreated.session.getActiveToolNames());
 	workerCreated.session.dispose();
 	assert.ok(workerTools.has("bash"), "worker MUST have bash");
-	assert.ok(workerTools.has("pty_start"), "worker MUST have pty_start");
-	assert.ok(workerTools.has("pty_send"), "worker MUST have pty_send");
+	assert.ok(workerTools.has("write"), "worker MUST have direct write");
+	assert.ok(workerTools.has("edit"), "worker MUST have direct edit");
+	assert.ok(workerTools.has("kb_search"), "worker MUST have direct kb_search");
+	assert.ok(workerTools.has("kb_show"), "worker MUST have direct kb_show");
+	assert.ok(workerTools.has("kb_add"), "worker MUST have direct kb_add");
+	assert.ok(workerTools.has("board_recall"), "worker MUST have direct board_recall");
+	assert.ok(workerTools.has("board_doc"), "worker MUST have direct board_doc");
 	assert.ok(workerTools.has("subagent_spawn"), "worker MUST have subagent_spawn");
 	assert.equal(workerTools.has("spawn_subagent"), false, "worker must not see legacy alias");
 	assert.ok(workerTools.has("board_commit_fact"), "worker MUST have board_commit_fact");
 	assert.ok(workerTools.has("tool_search"), "worker MUST have tool_search");
 	assert.ok(workerTools.has("tool_invoke"), "worker MUST have tool_invoke");
+	assert.ok(workerTools.size <= 24, `worker active tool table must stay <=24, got ${workerTools.size}`);
+	assert.deepEqual([...workerTools].sort(), [...coordTools].sort(), "Root/child core tool table is identical");
 });
 
 test("Regression: Windows host Git Bash excludes WSL stub, DeepSeek V4 vision enabled, local-fast isolated, and uncapped turns", async () => {

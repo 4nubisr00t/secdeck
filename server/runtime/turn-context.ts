@@ -96,6 +96,10 @@ export function buildStaticSystemAddendum(opts: {
 	if (localToolsManifest) {
 		blocks.push(localToolsManifest);
 	}
+	if (!legacySkillRequest && opts.skillRegistry && typeof opts.skillRegistry.buildCoreSkillCatalog === "function") {
+		const catalog = opts.skillRegistry.buildCoreSkillCatalog(opts.workspaceId);
+		if (catalog) blocks.push(catalog);
+	}
 	if (roleSkillIndex) {
 		blocks.push(roleSkillIndex);
 	}
@@ -293,61 +297,11 @@ export function buildEphemeralTurnContext(opts: {
 	if (opts.mcpManager) {
 		const connectedServers = opts.mcpManager.getConnectedServerSummaries(opts.workspaceId);
 		if (connectedServers.length > 0) {
-			const mcpLines: string[] = [
-				"<connected_mcp_servers>",
-				"- 已连通 MCP（直连工具直接调；其余按需 `tool_search` + `tool_invoke`）：",
-			];
-			let hasDecompiler = false;
-			let hasGhidra = false;
-			let hasDebugger = false;
-			const directSet = opts.directToolNames;
-			for (const srv of connectedServers) {
-				const fmt = (name: string) => {
-					const sig = srv.toolSignatures?.[name];
-					return sig ? `${name}${sig}` : name;
-				};
-				if (directSet && directSet.size > 0) {
-					const directTools = srv.toolNames.filter((n) => directSet.has(n));
-					const deferredSamples = pickHighlightedMcpToolNames(
-						srv.toolNames.filter((n) => !directSet.has(n)),
-						6,
-					);
-					const parts: string[] = [];
-					if (directTools.length > 0) parts.push(`直连: ${directTools.map(fmt).join(", ")}`);
-					if (deferredSamples.length > 0) parts.push(`延迟: ${deferredSamples.join(", ")}`);
-					mcpLines.push(
-						`  - [${srv.name}] (${srv.toolCount} 工具, 前缀 \`${srv.toolPrefix}*\`) | ${parts.join(" ; ")}`,
-					);
-				} else {
-					const samples = pickHighlightedMcpToolNames(srv.toolNames, 8).map(fmt);
-					mcpLines.push(
-						`  - [${srv.name}] (${srv.toolCount} 工具, 前缀 \`${srv.toolPrefix}*\`): ${samples.join(", ")}`,
-					);
-				}
-				if (/ghidra|reva|ida|re[_-]?mcp/i.test(srv.name)) hasDecompiler = true;
-				if (/ghidra|reva/i.test(srv.name)) hasGhidra = true;
-				if (/pwndbg|gdb|x64dbg/i.test(srv.name)) hasDebugger = true;
-			}
-			if (hasDecompiler) {
-				const hostPathHint = opts.workspaceRootDir
-					? `（宿主路径如 \`${opts.workspaceRootDir}\`，非 \`/mnt/...\`）`
-					: "";
-				mcpLines.push(
-					`- **反编译优先纪律**${hostPathHint}：优先用反编译 MCP 拿伪代码/字符串/交叉引用，勿拿裸 \`objdump\` 硬读大段汇编。`,
-				);
-				if (hasGhidra) {
-					mcpLines.push(
-						"- Ghidra PIE 基址为 `0x00100000`（文件/RVA 偏移需减 `0x100000`）；优先从关键字符串/常量 XREF 反向切片，定位核心点后立刻写短脚本或 GDB 实测。",
-					);
-				}
-			}
-			if (hasDebugger) {
-				mcpLines.push(
-					"- 动态调试优先用持久化 `pwndbg-mcp`（WSL `/mnt/...` 路径，`load_executable` → `breakpoint_set`/`debug_run`/`execute_command`）。",
-				);
-			}
-			mcpLines.push("</connected_mcp_servers>");
-			sections.push(mcpLines.join("\n"));
+			sections.push(
+				`<mcp_lazy status="enabled" connections="${connectedServers.length}">` +
+					"已启用 MCP；首轮不预注入任何 MCP 工具 schema。请用 list_mcps → search_mcp_tools → get_mcp_tool_schema → call_mcp 按需懒加载。" +
+					"</mcp_lazy>",
+			);
 		}
 	}
 

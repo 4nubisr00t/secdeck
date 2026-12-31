@@ -268,6 +268,24 @@ export class WarBoardManager {
 		return true;
 	}
 
+	/** Deterministic loop-stall signal from LoopDetector; Root decides whether to redirect, never hard-kill. */
+	notifyLoopStall(
+		runId: string,
+		signal?: { toolName?: string; argsPrefix?: string; count?: number; errorSignature?: string },
+	): boolean {
+		const run = getSubagentRunById(runId);
+		if (!run) return false;
+		const board = renderWarBoard(run.workspace_id, run.parent_session_id);
+		void this.host.wakeRoot(run.workspace_id, run.parent_session_id, "loop_stall", board, {
+			runId,
+			toolName: signal?.toolName ?? "",
+			argsPrefix: compact(signal?.argsPrefix || "", 160),
+			count: signal?.count ?? 0,
+			...(signal?.errorSignature ? { errorSignature: compact(signal.errorSignature, 160) } : {}),
+		});
+		return true;
+	}
+
 	checkStall(now = Date.now()): number {
 		let wakes = 0;
 		for (const active of listActiveNodes()) {

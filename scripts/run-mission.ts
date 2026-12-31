@@ -115,10 +115,32 @@ const unsubSession = await runtime.subscribe(session.id, (ev: any) => {
 		runtime.approvalGateway.resolveApproval(ev.approval.approvalId, true, { rememberForSession: true });
 		logEvent(`[approval] headless auto-approved ${ev.approval.toolName || "tool"}`);
 	}
-	if (ev?.type === "tool_execution_start" && ["subagent_spawn", "subagent_fork", "send_message", "peek_agent", "board_commit_fact", "list_agents"].includes(ev.toolName)) {
+	if (ev?.type === "tool_execution_start" && ["subagent_spawn", "subagent_fork", "send_message", "peek_agent", "board_commit_fact", "list_agents", "load_skill", "kb_search", "kb_show", "kb_add", "tool_search", "tool_invoke", "list_mcps", "search_mcp_tools", "get_mcp_tool_schema", "call_mcp", "bash"].includes(ev.toolName)) {
 		logEvent(`[root-tool] ${ev.toolName} ${JSON.stringify(ev.args ?? {}).slice(0, 220)}`);
 	}
+	if (ev?.type === "tool_execution_end") {
+		const details = ev.result?.details || {};
+		if (details.spilled || details.spillFilePath || details.spilledFilePath) {
+			logEvent(`[spill] tool=${ev.toolName} file=${details.spilledFilePath || details.spillFilePath || "?"} omittedBytes=${details.omittedBytes ?? "?"} originalTokens=${details.originalTokens ?? "?"}`);
+		}
+		if (["tool_invoke", "kb_add", "kb_search", "kb_show", "load_skill", "call_mcp", "get_mcp_tool_schema", "search_mcp_tools", "list_mcps", "bash"].includes(ev.toolName)) {
+			const text = Array.isArray(ev.result?.content)
+				? ev.result.content.map((c: any) => (typeof c?.text === "string" ? c.text : "")).join("\n")
+				: "";
+			logEvent(`[root-result] tool=${ev.toolName} isError=${Boolean(ev.isError)} text=${text.replace(/\s+/g, " ").slice(0, 260)}`);
+		}
+	}
 });
+try {
+	const activeToolNames = runtime.getActiveToolNames(session.id);
+	const mcpSchemaTools = activeToolNames.filter((n) => n.startsWith("mcp__"));
+	const lazyMcpTools = activeToolNames.filter((n) => ["list_mcps", "search_mcp_tools", "get_mcp_tool_schema", "call_mcp"].includes(n));
+	const skillCatalog = runtime.skillRegistry.buildCoreSkillCatalog(ws.id);
+	const skillCatalogCount = skillCatalog.split("\n").filter((line: string) => line.startsWith("- ")).length;
+	log(`[turn0] activeTools=${activeToolNames.length} tools=${activeToolNames.join(",")} mcpSchemaTools=${mcpSchemaTools.length} lazyMcpTools=${lazyMcpTools.length} skillCatalogCount=${skillCatalogCount}`);
+} catch (err) {
+	log(`[turn0] tool summary failed: ${err instanceof Error ? err.message : String(err)}`);
+}
 
 let exitCode = 0;
 try {

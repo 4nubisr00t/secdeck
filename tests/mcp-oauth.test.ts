@@ -405,12 +405,11 @@ test("MCP env_json persistence + high-priority MCP tool selection + turn-context
 		opsGraph: runtime.opsGraph,
 		mcpManager: runtime.mcpManager,
 	});
-	assert.match(ephemeral, /<connected_mcp_servers>/);
-	assert.match(ephemeral, /ghidra-reva-mcp/);
-	assert.match(ephemeral, /mcp__ghidra_reva_mcp__get_decompilation/);
-	assert.match(ephemeral, /反编译优先纪律/);
+	assert.match(ephemeral, /<mcp_lazy/);
+	assert.match(ephemeral, /list_mcps/);
+	assert.equal(ephemeral.includes("mcp__ghidra_reva_mcp__get_decompilation"), false, "no MCP tool schema/name pre-injection");
 
-	// 3. Verify selectDirectMcpTools promotes decompile/import/gdb tools round-robin across servers
+	// 3. MCP tools are never injected into the direct tool table (lazy 4-step tools handle MCP).
 	const stub = (name: string) =>
 		({ name, label: name, description: name, parameters: {}, execute: async () => ({ content: [] }) }) as any;
 	const part = toolSearchMod.buildDynamicToolSearch({
@@ -427,10 +426,8 @@ test("MCP env_json persistence + high-priority MCP tool selection + turn-context
 		maxDirectMcp: 4,
 	});
 	const directNames = part.directTools.map((t) => t.name);
-	assert.ok(directNames.includes("mcp__ghidra_reva_mcp__get_decompilation"), `missing decompile: ${directNames}`);
-	assert.ok(directNames.includes("mcp__ghidra_reva_mcp__import_file"), `missing import_file: ${directNames}`);
-	assert.ok(directNames.includes("mcp__pwndbg_mcp__start_debug_session"), `missing pwndbg start: ${directNames}`);
-	assert.ok(directNames.includes("mcp__pwndbg_mcp__execute_gdb_command"), `missing pwndbg exec: ${directNames}`);
+	assert.deepEqual(directNames, ["bash"], "MCP tools must contribute zero direct schemas");
+	assert.equal(part.deferredCount, 0);
 
 	dbMod.deleteMcpServerRow(row.id);
 });

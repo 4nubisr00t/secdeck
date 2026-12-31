@@ -389,6 +389,11 @@ test("kb manager: virtual read-only sec-arsenal KB participates in search/read w
 	assert.equal(matching[0].name, "My Arsenal KB");
 
 	const kbTools = kb.createKbTools(ws2.id) as unknown as ToolLike[];
-	const listRes = await runTool(kbTools, "kb_list", {});
-	assert.ok((listRes.content[0]?.text || "").includes("My Arsenal KB"));
+	const searchRes = await runTool(kbTools, "kb_search", { query: "safe-linking" });
+	const searchBody = JSON.parse(searchRes.content[0]?.text || "{}");
+	const mdHit = (searchBody.hits || []).find((h: any) => String(h.id).startsWith("md:"));
+	assert.ok(mdHit, "kb_search should find Markdown KB entries");
+	const showRes = await runTool(kbTools, "kb_show", { id: mdHit.id });
+	const showBody = JSON.parse(showRes.content[0]?.text || "{}");
+	assert.equal(showBody.source, "My Arsenal KB");
 });

@@ -23,6 +23,11 @@ export interface SubagentRunnerDeps {
 	wakeSession?: (sessionId: string, message: string) => Promise<void> | void;
 	onChildSettled?: (run: SubagentRunRow) => void;
 	onAgentMessage?: (fromRunId: string, message: string) => void;
+	onProviderFailure?: (input: {
+		provider?: string | null;
+		model?: string | null;
+		error: unknown;
+	}) => Promise<unknown> | unknown;
 }
 
 export interface LaunchNodeBranchParams {

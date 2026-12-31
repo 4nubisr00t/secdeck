@@ -489,7 +489,7 @@ function safeName(raw: string): string {
 	return raw.replace(/[^a-zA-Z0-9_]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || "tool";
 }
 
-function formatMcpResultText(result: unknown): string {
+export function formatMcpResultText(result: unknown): string {
 	if (!result || typeof result !== "object") return String(result ?? "");
 	const r = result as { content?: Array<{ type?: string; text?: string }> };
 	if (Array.isArray(r.content)) {
@@ -1515,6 +1515,124 @@ export class McpManager {
 	listWorkspaceServerStates(workspaceId: string): McpServerRuntimeState[] {
 		const rows = listMcpServersByWorkspace(workspaceId);
 		return rows.map((server) => this.buildState(server));
+	}
+
+	/** Lazy MCP discovery (Strix-style): list connections without any tool schemas. */
+	listLazyMcpConnections(workspaceId: string): Array<{
+		id: string;
+		name: string;
+		description: string;
+		tool_count: number | null;
+		state: string;
+		dead: boolean;
+	}> {
+		const rows = listMcpServersByWorkspace(workspaceId);
+		return rows.map((row) => {
+			const active = this.active.get(row.id);
+			const state = this.buildState(row);
+			const connected = Boolean(active && !active.error && row.enabled);
+			const disabled = new Set(state.disabledTools);
+			const liveCount = connected ? state.tools.filter((t) => !disabled.has(t.name)).length : null;
+			const persistedCount = state.discoveredTools.length;
+			const dead = !row.enabled || Boolean(active?.error);
+			const label = connected ? "ready" : dead ? "dead" : "idle";
+			const desc =
+				row.transport === "http"
+					? `HTTP MCP ${row.url || row.name}`
+					: `stdio MCP ${row.command || row.name}`;
+			return {
+				id: row.id,
+				name: row.name,
+				description: desc,
+				tool_count: liveCount ?? (persistedCount > 0 ? persistedCount : null),
+				state: label,
+				dead,
+			};
+		});
+	}
+
+	private findLazyServerRow(workspaceId: string, connection: string): McpServerRow | undefined {
+		const clean = String(connection || "").trim().toLowerCase();
+		return listMcpServersByWorkspace(workspaceId).find(
+			(row) =>
+				row.id.toLowerCase() === clean ||
+				row.name.toLowerCase() === clean ||
+				safeName(row.name).toLowerCase() === clean,
+		);
+	}
+
+	async ensureLazyServer(
+		workspaceId: string,
+		connection: string,
+		cwd: string,
+	): Promise<McpServerRuntimeState> {
+		const row = this.findLazyServerRow(workspaceId, connection);
+		if (!row) throw new Error(`Unknown MCP connection "${connection}". Call list_mcps first.`);
+		if (!row.enabled) throw new Error(`MCP connection "${row.name}" is disabled.`);
+		const existing = this.active.get(row.id);
+		if (existing && !existing.error) return this.buildState(row);
+		return this.connectServer(row, cwd);
+	}
+
+	async searchLazyMcpTools(
+		workspaceId: string,
+		connection: string,
+		query: string,
+		limit: number,
+		cwd: string,
+	): Promise<Array<{ name: string; description: string; active: boolean }>> {
+		const state = await this.ensureLazyServer(workspaceId, connection, cwd);
+		const disabled = new Set(state.disabledTools);
+		const tools = state.tools.filter((t) => !disabled.has(t.name));
+		const terms = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+		const scored = tools.map((tool) => {
+			const name = tool.name.toLowerCase();
+			const desc = String(tool.description || "").toLowerCase();
+			let score = 0;
+			if (terms.length === 0) score = 1;
+			for (const term of terms) {
+				if (name === term) score += 60;
+				else if (name.startsWith(term)) score += 35;
+				else if (name.includes(term)) score += 25;
+				else if (desc.includes(term)) score += 10;
+			}
+			return { tool, score };
+		});
+		let picked = scored.filter((s) => s.score > 0);
+		if (picked.length === 0) picked = scored;
+		picked.sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name));
+		return picked.slice(0, Math.max(1, Math.min(20, Math.floor(limit)))).map(({ tool }) => ({
+			name: tool.name,
+			description: String(tool.description || "").replace(/\s+/g, " ").trim().slice(0, 240),
+			active: true,
+		}));
+	}
+
+	async getLazyMcpToolSchema(
+		workspaceId: string,
+		connection: string,
+		toolName: string,
+		cwd: string,
+	): Promise<{ connection: string; name: string; description: string; input_schema: Record<string, unknown> }> {
+		const state = await this.ensureLazyServer(workspaceId, connection, cwd);
+		const disabled = new Set(state.disabledTools);
+		const wanted = String(toolName || "").trim();
+		const match = state.tools.find(
+			(t) =>
+				!disabled.has(t.name) &&
+				(t.name === wanted || t.name.toLowerCase() === wanted.toLowerCase() || wanted.endsWith(`__${t.name}`)),
+		);
+		if (!match) {
+			throw new Error(`Unknown tool "${toolName}" on MCP connection "${connection}". Call search_mcp_tools first.`);
+		}
+		return {
+			connection: state.server.id,
+			name: match.name,
+			description: String(match.description || "").trim(),
+			input_schema: (match.inputSchema && typeof match.inputSchema === "object"
+				? match.inputSchema
+				: { type: "object", properties: {} }) as Record<string, unknown>,
+		};
 	}
 
 	getConnectedServerSummaries(workspaceId: string): Array<{

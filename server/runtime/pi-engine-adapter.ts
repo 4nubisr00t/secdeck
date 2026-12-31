@@ -156,6 +156,22 @@ export class PiEngineAdapter implements AgentEngineAdapter {
 				try {
 					return await baseStreamWithHeaders(model, context, options);
 				} catch (err) {
+					const modelInfo = model as { provider?: string; id?: string; contextWindow?: number } | undefined;
+					const classification = classifyProviderFailure(err, modelInfo?.contextWindow);
+					if (
+						params.onProviderFailure &&
+						(classification.category === "auth" || classification.category === "billing_quota")
+					) {
+						try {
+							await params.onProviderFailure({
+								provider: modelInfo?.provider,
+								model: modelInfo?.id,
+								error: err,
+							});
+						} catch {
+							/* rotation callback must never mask the original provider failure */
+						}
+					}
 					throw asProviderError(err, (model as { contextWindow?: number } | undefined)?.contextWindow);
 				}
 			};

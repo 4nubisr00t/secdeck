@@ -1,7 +1,7 @@
 // Package 1 (Architecture Slimming & Prompt Cache Preservation) tests:
 // - 4 orthogonal execution archetypes (general / explore / worker / verify) + legacy alias -> (archetype + focusPacks)
 // - 3-tier heterogeneous model routing (reasoning / fast / critic)
-// - Lean direct tool table (<= 16 custom tools) with full lazy discovery + invocation via tool_search / tool_invoke
+// - Core direct tool table (<= 24 active tools incl. meta/lazy MCP) with lazy discovery + invocation via tool_search / tool_invoke
 // - Prompt Cache preservation: static systemPrompt stays byte-identical across live blackboard mutations
 //   while dynamic blackboard state appears in ephemeral tail turn context.
 import assert from "node:assert/strict";
@@ -70,7 +70,7 @@ test("Execution archetypes & 3-tier routing: critic tier persists and legacy ali
 	assert.equal(roleMod.getModelTierRouting().criticModel, "anthropic::claude-sonnet-4");
 });
 
-test("Lean direct tools: partitions 44+ workspace tools into <= 16 direct core tools + lazy tool_search/tool_invoke", async () => {
+test("Core direct tools: keeps core primitives direct and defers secondary tools behind <= 24 active tool budget", async () => {
 	const makeStub = (name: string, desc: string): ToolDefinition =>
 		defineTool({
 			name,
@@ -86,7 +86,12 @@ test("Lean direct tools: partitions 44+ workspace tools into <= 16 direct core t
 		}) as unknown as ToolDefinition;
 
 	const allCustom = [
-		// Core blackboard + orchestration + knowledge (12)
+		// Core runtime + blackboard + orchestration + knowledge
+		makeStub("read", "read workspace file"),
+		makeStub("write", "write workspace file"),
+		makeStub("edit", "edit workspace file"),
+		makeStub("bash", "execute shell command"),
+		makeStub("board_commit_fact", "commit board fact"),
 		makeStub("canvas_upsert_node", "upsert canvas node"),
 		makeStub("canvas_group_nodes", "group nodes"),
 		makeStub("canvas_record_capability", "record capability"),
@@ -100,7 +105,12 @@ test("Lean direct tools: partitions 44+ workspace tools into <= 16 direct core t
 		makeStub("skill_search", "search skills"),
 		makeStub("skill_read", "read skill"),
 		makeStub("kb_search", "search kb"),
+		makeStub("kb_show", "read kb entry"),
+		makeStub("kb_add", "add kb entry"),
 		makeStub("kb_read", "read kb"),
+		makeStub("board_recall", "recall board facts"),
+		makeStub("board_doc", "read board document"),
+		makeStub("load_skill", "load one skill"),
 		// Non-core deferred tools (browser, legacy ops, codec, todo)
 		makeStub("browser_navigate", "open url in browser"),
 		makeStub("browser_snapshot", "capture dom snapshot"),
@@ -119,30 +129,52 @@ test("Lean direct tools: partitions 44+ workspace tools into <= 16 direct core t
 		makeStub(`mcp__ida__fn_${i}`, `IDA Pro reverse helper ${i}`),
 	);
 
-	// Without mounted target source, only ultra-lean combat/orchestration core tools are direct;
-	// canvas/kb/skill/browser/codec/ops/source are deferred behind tool_search + tool_invoke.
+	// Core file/board/KB/orchestration primitives stay direct; canvas/skill search/browser/codec/ops/source
+	// remain deferred behind tool_search + tool_invoke.
 	const split = agentFactoryMod.partitionWorkspaceCustomTools(allCustom, { hasTargetSource: false });
-	assert.equal(split.directCoreTools.length, 6);
+	assert.equal(split.directCoreTools.length, 17);
 	assert.deepEqual(
 		split.directCoreTools.map((t) => t.name).sort(),
-		["interrupt_agent", "list_agents", "peek_agent", "send_message", "subagent_fork", "subagent_spawn"],
+		[
+			"bash",
+			"board_commit_fact",
+			"board_doc",
+			"board_recall",
+			"edit",
+			"interrupt_agent",
+			"kb_add",
+			"kb_search",
+			"kb_show",
+			"list_agents",
+			"load_skill",
+			"peek_agent",
+			"read",
+			"send_message",
+			"subagent_fork",
+			"subagent_spawn",
+			"write",
+		],
 	);
-	assert.equal(split.deferredDomainTools.length, 19);
+	assert.equal(split.deferredDomainTools.length, 18);
 
 	const part = toolSearchMod.buildDynamicToolSearch({
 		coreTools: split.directCoreTools,
 		deferredTools: split.deferredDomainTools,
 		mcpTools,
 	});
-	// 6 canonical core + 4 direct MCP = 10 direct tools (+ 2 search/invoke meta-tools), 25 deferred tools!
+	// 17 core direct tools (+ 2 search/invoke meta-tools); MCP is never injected here.
 	assert.ok(part.directTools.length <= toolSearchMod.MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS);
-	assert.equal(part.deferredCount, 25);
+	assert.equal(toolSearchMod.MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS, 24);
+	assert.equal(part.deferredCount, 18);
+	for (const directName of ["write", "edit", "kb_search", "kb_show", "kb_add", "board_recall", "board_doc", "load_skill"]) {
+		assert.equal(part.deferredNames.includes(directName), false, `${directName} must stay direct`);
+	}
 	assert.ok(part.deferredNames.includes("canvas_upsert_node"));
 	assert.ok(part.deferredNames.includes("skill_search"));
 	assert.ok(part.deferredNames.includes("browser_navigate"));
 	assert.ok(part.deferredNames.includes("codec_jwt_decode"));
 	assert.ok(part.deferredNames.includes("ops_asset_upsert"));
-	assert.ok(part.deferredNames.includes("mcp__ida__fn_9"));
+	assert.equal(part.deferredNames.some((n) => n.startsWith("mcp__")), false, "MCP uses lazy 4-step tools");
 
 	// Verify deferred domain tools can be discovered via tool_search AND executed via tool_invoke
 	const searchTool = part.searchTools.find((t) => t.name === "tool_search")!;
