@@ -71,7 +71,6 @@ export function FolderPickerModal() {
 
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeWs = workspaces.find((w) => w.id === activeWsId) ?? null;
-	const defaultBackend = activeWs?.exec_backend ?? "host";
 
 	const [currentPath, setCurrentPath] = useState("");
 	const [pathInput, setPathInput] = useState("");
@@ -88,10 +87,10 @@ export function FolderPickerModal() {
 	const [mkdirName, setMkdirName] = useState("");
 	const [mkdirBusy, setMkdirBusy] = useState(false);
 	const [customName, setCustomName] = useState("");
-	const [execBackend, setExecBackend] = useState<ExecBackendType>(defaultBackend);
+	const [execBackend, setExecBackend] = useState<ExecBackendType>("wsl");
 	const [busy, setBusy] = useState(false);
 
-	async function loadDir(targetPath?: string) {
+	async function loadDir(targetPath?: string, syncDefaultBackend = false) {
 		setLoading(true);
 		setDirError(null);
 		try {
@@ -104,6 +103,9 @@ export function FolderPickerModal() {
 			setQuickPaths(Array.isArray(res.quickPaths) ? res.quickPaths : []);
 			setEntries(Array.isArray(res.entries) ? res.entries : []);
 			setFilterText("");
+			if (syncDefaultBackend && res.defaultExecBackend) {
+				setExecBackend(res.defaultExecBackend);
+			}
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
 			setDirError(msg);
@@ -119,14 +121,13 @@ export function FolderPickerModal() {
 		setDirError(null);
 		setMkdirOpen(false);
 		setMkdirName("");
-		setExecBackend(defaultBackend);
 		// Open at the active workspace's parent directory (much handier than always landing in C:\Users\...)
 		const initialDir = activeWs?.root_dir
 			? activeWs.root_dir.replace(/[\\/]+[^\\/]+[\\/]*$/, "") || activeWs.root_dir
 			: undefined;
-		loadDir(initialDir).catch(() => loadDir().catch(() => {}));
+		loadDir(initialDir, true).catch(() => loadDir(undefined, true).catch(() => {}));
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [open, defaultBackend]);
+	}, [open]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -480,8 +481,8 @@ export function FolderPickerModal() {
 								<div className="folder-backend-pills" role="radiogroup" aria-label="默认执行后端">
 									{(
 										[
-											["host", "Host"],
 											["wsl", "WSL2"],
+											["host", "Host"],
 											["docker", "Docker"],
 										] as const
 									).map(([id, label]) => (

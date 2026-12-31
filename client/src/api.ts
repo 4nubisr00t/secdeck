@@ -249,6 +249,7 @@ export const api = {
 			drives?: string[];
 			quickPaths?: Array<{ label: string; path: string }>;
 			warning?: string | null;
+			defaultExecBackend?: ExecBackendType;
 			entries: Array<{ name: string; path: string; hasSecdeck: boolean; hasGit: boolean }>;
 		}>(`/api/fs/browse${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ""}`),
 	createDirectory: (parentPath: string, name: string) =>

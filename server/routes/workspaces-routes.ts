@@ -43,7 +43,7 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 		return c.json({ sessionsByWorkspace });
 	});
 
-	app.get("/api/fs/browse", (c) => {
+	app.get("/api/fs/browse", async (c) => {
 		const homePath = os.homedir();
 		const requested = (c.req.query("path") || "").trim();
 		let targetDir = requested ? path.resolve(requested) : homePath;
@@ -139,6 +139,10 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 			return c.json({ error: err instanceof Error ? err.message : "Failed to read directory" }, 403);
 		}
 
+		const preferredExec = await runtime.executionBackend
+			.resolvePreferredDefaultExecBackend()
+			.catch(() => ({ backend: "host" as ExecBackendType }));
+
 		return c.json({
 			currentPath: targetDir,
 			parentPath,
@@ -146,6 +150,7 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 			drives,
 			quickPaths,
 			warning,
+			defaultExecBackend: preferredExec.backend,
 			entries,
 		});
 	});
@@ -252,6 +257,17 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 			return c.json({ error: "Workspace name is required" }, 400);
 		}
 		try {
+			let resolvedBackend = body.exec_backend;
+			let resolvedConfigJson: string | undefined;
+			if (!resolvedBackend) {
+				const preferred = await runtime.executionBackend
+					.resolvePreferredDefaultExecBackend()
+					.catch(() => ({ backend: "host" as ExecBackendType, wslDistro: undefined }));
+				resolvedBackend = preferred.backend;
+				if (preferred.backend === "wsl" && preferred.wslDistro) {
+					resolvedConfigJson = JSON.stringify({ wslDistro: preferred.wslDistro });
+				}
+			}
 			const ws = createWorkspace({
 				name: body.name,
 				slug: body.slug,
@@ -259,7 +275,8 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 				root_dir: body.root_dir,
 				target_source_dir: body.target_source_dir,
 				approval_mode: body.approval_mode,
-				exec_backend: body.exec_backend,
+				exec_backend: resolvedBackend,
+				exec_config_json: resolvedConfigJson,
 				default_provider: body.default_provider,
 				default_model: body.default_model,
 				default_thinking: body.default_thinking,

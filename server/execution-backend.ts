@@ -471,6 +471,36 @@ function spawnStreamingCommand(
 export { generateDockerScopeFirewallScript } from "./scope-firewall.js";
 
 export class ExecutionBackendManager {
+	private cachedPreferredDefault: { backend: ExecBackendType; wslDistro?: string; checkedAt: number } | null = null;
+
+	/**
+	 * Auto-select WSL2 as the default execution backend on Windows whenever a real Linux
+	 * WSL2 distro (e.g. kali-linux / Ubuntu) is installed, safely falling back to `host`
+	 * on macOS/Linux or Windows machines without WSL2.
+	 */
+	async resolvePreferredDefaultExecBackend(): Promise<{ backend: ExecBackendType; wslDistro?: string }> {
+		if (process.platform !== "win32") {
+			return { backend: "host" };
+		}
+		const now = Date.now();
+		if (this.cachedPreferredDefault && now - this.cachedPreferredDefault.checkedAt < 60_000) {
+			return {
+				backend: this.cachedPreferredDefault.backend,
+				wslDistro: this.cachedPreferredDefault.wslDistro,
+			};
+		}
+		const probe = await probeWslDistrosOnWin32();
+		const realDistros = probe.ok
+			? probe.distros.filter((d) => d !== "docker-desktop" && d !== "docker-desktop-data")
+			: [];
+		const result: { backend: ExecBackendType; wslDistro?: string } =
+			realDistros.length > 0
+				? { backend: "wsl", wslDistro: realDistros[0] }
+				: { backend: "host" };
+		this.cachedPreferredDefault = { ...result, checkedAt: now };
+		return result;
+	}
+
 	async probeEnvironment(): Promise<ExecutionEnvProbe> {
 		const [wslProbe, dockerVerRes, dockerPsRes] = await Promise.all([
 			process.platform === "win32"
