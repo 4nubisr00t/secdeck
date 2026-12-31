@@ -298,10 +298,33 @@ test("PiEngineAdapter real session active tools: NEVER strips customTools when b
 	assert.ok(coordTools.has("spawn_subagent"), "general MUST have spawn_subagent");
 	assert.ok(coordTools.has("spawn_leader"), "general MUST have spawn_leader");
 	assert.ok(coordTools.has("monitor_start"), "general MUST have monitor_start");
+	assert.ok(coordTools.has("bash"), "general retains bash (soft-constrained by coordinatorHandsOnNudgeThreshold)");
+	assert.ok(coordTools.has("bg_exec"), "general retains bg_exec for daemons/auto-submitters");
 	assert.ok(coordTools.has("tool_search"), "general MUST have tool_search");
 	assert.ok(coordTools.has("tool_invoke"), "general MUST have tool_invoke");
-	assert.equal(coordTools.has("bash"), false, "general Coordinator must NOT expose foreground bash");
-	assert.equal(coordTools.has("bg_exec"), false, "general Coordinator must NOT expose bg_exec loophole");
+
+	// Verify soft Coordinator delegation brake: 3 free calls -> 4th nudges once -> retry allowed, and spawn_subagent resets streak
+	const { createRuntimeGuardsExtensionFactory } = await import("../server/runtime-guards.js");
+	const handlers: Record<string, (ev: unknown, ctx?: unknown) => unknown> = {};
+	createRuntimeGuardsExtensionFactory({ coordinatorHandsOnNudgeThreshold: 3 })({
+		on: (name: string, fn: (ev: unknown, ctx?: unknown) => unknown) => {
+			handlers[name] = fn;
+		},
+	} as unknown as Parameters<ReturnType<typeof createRuntimeGuardsExtensionFactory>>[0]);
+	handlers.before_agent_start?.({});
+	assert.equal(handlers.tool_call?.({ toolName: "bash", input: { command: "echo 1" } }), undefined);
+	assert.equal(handlers.tool_call?.({ toolName: "bg_exec", input: { command: "echo 2" } }), undefined);
+	assert.equal(handlers.tool_call?.({ toolName: "write", input: { path: "a.txt" } }), undefined);
+	const nudge = handlers.tool_call?.({ toolName: "bash", input: { command: "echo 4" } }) as { block?: boolean; reason?: string } | undefined;
+	assert.equal(nudge?.block, true, "4th consecutive hands-on call should trigger one-time soft delegation brake");
+	assert.match(nudge?.reason || "", /coordinator_guard/);
+	// Counter resets immediately after the one-time brake so urgent wrap-up is never permanently blocked
+	assert.equal(handlers.tool_call?.({ toolName: "bash", input: { command: "echo 4-retry" } }), undefined);
+	// Spawning a subagent resets the streak cleanly
+	assert.equal(handlers.tool_call?.({ toolName: "spawn_subagent", input: { role: "w1" } }), undefined);
+	assert.equal(handlers.tool_call?.({ toolName: "bash", input: { command: "echo 5" } }), undefined);
+	assert.equal(handlers.tool_call?.({ toolName: "bash", input: { command: "echo 6" } }), undefined);
+	assert.equal(handlers.tool_call?.({ toolName: "bash", input: { command: "echo 7" } }), undefined);
 
 	// 2. Hands-on Worker ("worker"): MUST expose bash/pty_start/pty_send/spawn_subagent/board_commit_fact/tool_search
 	const workerCreated = await runtime.agentFactory.createSession({

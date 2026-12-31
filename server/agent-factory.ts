@@ -143,12 +143,13 @@ export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 ]);
 
 /**
- * Strict Coordinator ("大管家") direct toolset for multi-target Swarm mode (`general`).
- * Intentionally excludes foreground `bash`, `bg_exec`, file writes, and heavy MCPs so the
- * coordinator cannot bypass delegation by running ad-hoc shell scripts itself and keeps its
- * context ultra-clean while orchestrating parallel async workers.
+ * Coordinator ("大管家") direct toolset for multi-target Swarm mode (`general`).
+ * Retains full execution capability (`bash`, `bg_exec`, `write`, `edit`) for fast triage,
+ * flag submission, and persistent daemons, while keeping heavy MCPs deferred and constraining
+ * sustained solo execution via RuntimeGuards soft delegation brake (`coordinatorHandsOnNudgeThreshold`).
  */
 export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
+	"bash",
 	"grep",
 	"find",
 	"board_commit_fact",
@@ -159,6 +160,9 @@ export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
 	"list_subagents",
 	"steer_subagent",
 	"abort_subagent",
+	"bg_exec",
+	"bg_status",
+	"bg_stop",
 	"monitor_start",
 	"monitor_list",
 	"monitor_stop",
@@ -283,6 +287,11 @@ export class AgentSessionFactory {
 			maxConsecutiveToolErrors: 3,
 			maxDuplicateToolCalls: 3,
 			maxRepeatedErrorHash: 3,
+			getCoordinatorHandsOnNudgeThreshold: () => {
+				if (opts.mode !== "main") return 0;
+				const activeRole = opts.getRoleProfileId ? opts.getRoleProfileId() : profile.id;
+				return activeRole === "general" ? 3 : 0;
+			},
 		};
 
 		let directToolNameSet = new Set<string>();
@@ -343,11 +352,11 @@ export class AgentSessionFactory {
 			...this.deps.skillRegistry.createSkillTools(ws.id),
 		];
 
-		if (!isReadOnly && !isCoordinator) {
+		if (!isReadOnly) {
 			const customBashTool = this.deps.executionBackend.createBashToolForWorkspace(ws);
 			if (customBashTool) customTools.push(customBashTool);
 		}
-		if (!isReadOnly && !isCoordinator && this.deps.bgProcessManager) {
+		if (!isReadOnly && this.deps.bgProcessManager) {
 			customTools.push(...this.deps.bgProcessManager.createTools(ws, opts.sessionId, opts.emit));
 		}
 		if (!isReadOnly && !isCoordinator && this.deps.ptySessionManager) {
@@ -435,9 +444,8 @@ export class AgentSessionFactory {
 
 		// Never expose Pi's built-in `grep` / `find` (which attempt 120s GitHub downloads of rg/fd on Windows);
 		// our timeout-bounded pure-Node `grep` & `find` in `safe-fs-tools.ts` replace them cleanly.
-		const builtinToolsAllowlist = isCoordinator
-			? ["read", "ls"]
-			: opts.mode === "main"
+		const builtinToolsAllowlist =
+			opts.mode === "main"
 				? ["read", "bash", "edit", "write", "ls"]
 				: isReadOnly
 					? ["read", "ls"]
