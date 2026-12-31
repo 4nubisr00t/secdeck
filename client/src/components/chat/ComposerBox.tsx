@@ -12,7 +12,6 @@ import {
 import {
 	AtSign,
 	ChevronDown,
-	ChevronRight,
 	Command,
 	Compass,
 	Cpu,
@@ -112,13 +111,10 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 	const sessionStats = useWorkbenchStore((s) => s.sessionStats);
 	const pendingComposerDraft = useWorkbenchStore((s) => s.pendingComposerDraft);
 	const streamRetryNotice = useWorkbenchStore((s) => s.streamRetryNotice);
-	const subagents = useWorkbenchStore((s) => s.subagents);
-	const subagentProgress = useWorkbenchStore((s) => s.subagentProgress);
 	const todos = useWorkbenchStore((s) => s.todos);
 	const workspaceExecStatus = useWorkbenchStore((s) => s.workspaceExecStatus);
 	const webSearchEnabled = useWorkbenchStore((s) => s.webSearchEnabled);
 	const toggleWebSearch = useWorkbenchStore((s) => s.toggleWebSearch);
-	const setActiveSubagentRunId = useWorkbenchStore((s) => s.setActiveSubagentRunId);
 	const consumeComposerDraft = useWorkbenchStore((s) => s.consumeComposerDraft);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
@@ -522,7 +518,6 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 
 	const completedTodoCount = todos.filter((t) => t.status === "completed").length;
 	const currentTodo = todos.find((t) => t.status === "in_progress") || todos.find((t) => t.status === "pending");
-	const runningSubagents = subagents.filter((r) => r.status === "running");
 
 	const roleOptions = roleProfiles.length > 0 ? roleProfiles : [FALLBACK_ROLE_PROFILE];
 	const isSoloMode = currentRoleProfile === "worker";
@@ -547,68 +542,6 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 
 	return (
 		<div className="composer-dock">
-			{subagents.length > 0 && (
-				<div
-					className="todo-status-bar"
-					id="liveSubagentStrip"
-					style={{ padding: "6px 10px", display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
-				>
-					<span
-						className={`badge ${runningSubagents.length > 0 ? "warn" : "ok"}`}
-						style={{ flexShrink: 0 }}
-					>
-						{runningSubagents.length > 0
-							? `子代理运行中 ${runningSubagents.length}/${subagents.length}`
-							: `子代理窗口 (${subagents.length})`}
-					</span>
-					<div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap", flex: 1, minWidth: 0 }}>
-						{subagents.slice(0, 6).map((run) => {
-							const prog = subagentProgress[run.id];
-							const dotColor =
-								run.status === "running"
-									? "#f59e0b"
-									: run.status === "completed"
-										? "#10b981"
-										: "#ef4444";
-							return (
-								<button
-									key={run.id}
-									type="button"
-									className="btn-xs"
-									title={`打开子代理窗口 · ${run.role} (${run.status})${run.error ? ` · ${run.error}` : ""}`}
-									style={{
-										height: 22,
-										padding: "0 8px",
-										gap: 5,
-										fontSize: 11,
-										maxWidth: 210,
-										overflow: "hidden",
-										textOverflow: "ellipsis",
-										whiteSpace: "nowrap",
-									}}
-									onClick={() => setActiveSubagentRunId(run.id)}
-								>
-									<span
-										style={{
-											width: 6,
-											height: 6,
-											borderRadius: "50%",
-											background: dotColor,
-											flexShrink: 0,
-										}}
-									/>
-									<span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>
-										{run.role}
-										{run.status === "running" && prog?.toolName ? ` · ${prog.toolName}` : ""}
-									</span>
-									<ChevronRight size={10} strokeWidth={2} style={{ opacity: 0.7, flexShrink: 0 }} />
-								</button>
-							);
-						})}
-					</div>
-				</div>
-			)}
-
 			{todos.length > 0 && (
 				<div className="todo-status-bar" id="todoStatusBar">
 					<button

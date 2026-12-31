@@ -298,10 +298,10 @@ test("PiEngineAdapter real session active tools: NEVER strips customTools when b
 	assert.ok(coordTools.has("spawn_subagent"), "general MUST have spawn_subagent");
 	assert.ok(coordTools.has("spawn_leader"), "general MUST have spawn_leader");
 	assert.ok(coordTools.has("monitor_start"), "general MUST have monitor_start");
-	assert.ok(coordTools.has("bg_exec"), "general MUST have bg_exec");
 	assert.ok(coordTools.has("tool_search"), "general MUST have tool_search");
 	assert.ok(coordTools.has("tool_invoke"), "general MUST have tool_invoke");
 	assert.equal(coordTools.has("bash"), false, "general Coordinator must NOT expose foreground bash");
+	assert.equal(coordTools.has("bg_exec"), false, "general Coordinator must NOT expose bg_exec loophole");
 
 	// 2. Hands-on Worker ("worker"): MUST expose bash/pty_start/pty_send/spawn_subagent/board_commit_fact/tool_search
 	const workerCreated = await runtime.agentFactory.createSession({

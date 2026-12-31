@@ -215,18 +215,18 @@ test("Strict Coordinator (general) vs Solo (worker) dual topology separates tool
 		"skill_search",
 	].map(makeStub);
 
-	// Swarm Coordinator ("general"): gets full worker fleet + bg + monitor direct; NO foreground bash
+	// Swarm Coordinator ("general"): gets full worker fleet + monitor direct; NO foreground bash and NO bg_exec loophole
 	const coordSplit = agentFactoryMod.partitionWorkspaceCustomTools(pool, {
 		hasTargetSource: false,
 		coordinatorMode: true,
 	});
 	const coordDirect = new Set(coordSplit.directCoreTools.map((t) => t.name));
 	assert.equal(coordDirect.has("bash"), false, "Coordinator must NOT have direct foreground bash");
+	assert.equal(coordDirect.has("bg_exec"), false, "Coordinator must NOT have bg_exec loophole");
 	assert.equal(coordDirect.has("spawn_subagent"), true);
 	assert.equal(coordDirect.has("steer_subagent"), true);
 	assert.equal(coordDirect.has("abort_subagent"), true);
 	assert.equal(coordDirect.has("monitor_start"), true);
-	assert.equal(coordDirect.has("bg_exec"), true);
 	assert.equal(coordDirect.has("canvas_upsert_node"), false);
 
 	// Solo ("worker"): gets foreground bash + bg_exec + lightweight spawn_subagent directly

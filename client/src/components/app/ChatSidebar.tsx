@@ -124,9 +124,6 @@ export function ChatSidebar({
 	const sessions = useWorkbenchStore((s) => s.sessions);
 	const sessionsByWorkspace = useWorkbenchStore((s) => s.sessionsByWorkspace);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
-	const subagents = useWorkbenchStore((s) => s.subagents);
-	const activeSubagentRunId = useWorkbenchStore((s) => s.activeSubagentRunId);
-	const subagentProgress = useWorkbenchStore((s) => s.subagentProgress);
 	const isStreaming = useWorkbenchStore((s) => s.isStreaming);
 	const wsConnected = useWorkbenchStore((s) => s.wsConnected);
 	const currentRoleProfile = useWorkbenchStore((s) => s.currentRoleProfile);
@@ -619,22 +616,21 @@ export function ChatSidebar({
 																: isActive && wsConnected
 																	? " is-done"
 																	: "";
-														const sessionSubagents = isActive ? subagents : [];
 														return (
-															<div key={row.id} className="ws-session-branch-wrap">
-																<div
-																	className={`session-item ws-nested-session${isActive && !activeSubagentRunId ? " active" : ""}`}
-																	onClick={() => {
-																		setActiveSubagentRunId(null);
-																		handleSelectRow(row);
-																	}}
-																	onDoubleClick={(e) => {
-																		if (isRenaming) return;
-																		if (e.target instanceof HTMLElement && e.target.closest("button, input")) return;
-																		e.stopPropagation();
-																		beginRename(row);
-																	}}
-																>
+															<div
+																key={row.id}
+																className={`session-item ws-nested-session${isActive ? " active" : ""}`}
+																onClick={() => {
+																	setActiveSubagentRunId(null);
+																	handleSelectRow(row);
+																}}
+																onDoubleClick={(e) => {
+																	if (isRenaming) return;
+																	if (e.target instanceof HTMLElement && e.target.closest("button, input")) return;
+																	e.stopPropagation();
+																	beginRename(row);
+																}}
+															>
 																<span
 																	className={`session-status-dot${dotClass}`}
 																	title={
@@ -779,36 +775,6 @@ export function ChatSidebar({
 																		)}
 																	</div>
 																)}
-															</div>
-
-															{sessionSubagents.length > 0 && (
-																<div className="ws-subagent-tree" role="group" aria-label="子代理会话列表">
-																	{sessionSubagents.map((run) => {
-																		const subActive = activeSubagentRunId === run.id;
-																		const prog = subagentProgress[run.id];
-																		return (
-																			<button
-																				key={run.id}
-																				type="button"
-																				className={`ws-subagent-item${subActive ? " active" : ""}`}
-																				title={`${run.role} (${run.status}) · ${run.task.slice(0, 140)}`}
-																				onClick={(e) => {
-																					e.stopPropagation();
-																					setActiveSubagentRunId(run.id);
-																				}}
-																			>
-																				<span className={`subagent-sib-dot is-${run.status}`} />
-																				<span className="ws-subagent-role">{run.role}</span>
-																				<span className="ws-subagent-task">
-																					{run.status === "running" && prog?.toolName
-																						? prog.toolName
-																						: run.task.slice(0, 34)}
-																				</span>
-																			</button>
-																		);
-																	})}
-																</div>
-															)}
 															</div>
 														);
 													})

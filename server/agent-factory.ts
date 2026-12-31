@@ -144,8 +144,9 @@ export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 
 /**
  * Strict Coordinator ("大管家") direct toolset for multi-target Swarm mode (`general`).
- * Intentionally excludes foreground `bash`, file writes, and heavy MCPs so the coordinator
- * keeps its context ultra-clean and structurally delegates execution to parallel async workers.
+ * Intentionally excludes foreground `bash`, `bg_exec`, file writes, and heavy MCPs so the
+ * coordinator cannot bypass delegation by running ad-hoc shell scripts itself and keeps its
+ * context ultra-clean while orchestrating parallel async workers.
  */
 export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
 	"grep",
@@ -158,9 +159,6 @@ export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
 	"list_subagents",
 	"steer_subagent",
 	"abort_subagent",
-	"bg_exec",
-	"bg_status",
-	"bg_stop",
 	"monitor_start",
 	"monitor_list",
 	"monitor_stop",
@@ -349,7 +347,7 @@ export class AgentSessionFactory {
 			const customBashTool = this.deps.executionBackend.createBashToolForWorkspace(ws);
 			if (customBashTool) customTools.push(customBashTool);
 		}
-		if (!isReadOnly && this.deps.bgProcessManager) {
+		if (!isReadOnly && !isCoordinator && this.deps.bgProcessManager) {
 			customTools.push(...this.deps.bgProcessManager.createTools(ws, opts.sessionId, opts.emit));
 		}
 		if (!isReadOnly && !isCoordinator && this.deps.ptySessionManager) {

@@ -223,12 +223,6 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 	const run = liveStoreRun ?? data?.run ?? null;
 	const isLive = Boolean(data?.isLive) || run?.status === "running";
 	const liveProg = subagentProgress[runId];
-	const siblings = useMemo(() => {
-		const map = new Map<string, SubagentRun>();
-		for (const s of data?.siblings ?? []) map.set(s.id, s);
-		for (const s of subagents) map.set(s.id, s);
-		return Array.from(map.values()).sort((a, b) => a.started_at - b.started_at);
-	}, [data?.siblings, subagents]);
 
 	// Poll transcript & live timer while subagent is running
 	useEffect(() => {
@@ -298,107 +292,7 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 
 	return (
 		<div className="subagent-window" id="subagentWindowView">
-			{/* dsh-style Top Parent + Sibling Breadcrumb Bar */}
-			<div className="subagent-breadcrumb-bar">
-				<button
-					type="button"
-					id="btnBackToMainSession"
-					className="subagent-back-btn"
-					title="返回主会话 (Esc)"
-					onClick={() => setActiveSubagentRunId(null)}
-				>
-					<ArrowLeft size={13} strokeWidth={1.9} aria-hidden="true" />
-					<span>返回主会话</span>
-				</button>
-
-				<span className="subagent-crumb-sep" aria-hidden="true">/</span>
-
-				<div className="subagent-siblings-strip" role="tablist" aria-label="并行子代理切换">
-					{siblings.map((sib, idx) => {
-						const meta = resolveRoleMeta(sib.role);
-						const active = sib.id === runId;
-						const sibProg = subagentProgress[sib.id];
-						return (
-							<button
-								key={sib.id}
-								type="button"
-								role="tab"
-								aria-selected={active}
-								className={`subagent-sibling-pill${active ? " is-active" : ""}${sib.status === "running" ? " is-running" : ""}`}
-								title={`${sib.role} · ${statusLabel(sib.status)} · ${sib.task.slice(0, 120)}`}
-								onClick={() => setActiveSubagentRunId(sib.id)}
-							>
-								<span
-									className={`subagent-sib-dot is-${sib.status}`}
-									style={sib.status === "running" ? { background: meta.color } : undefined}
-								/>
-								<span>
-									{meta.label} #{idx + 1}
-								</span>
-								{sib.status === "running" && sibProg?.toolName && (
-									<span className="subagent-sib-tool">{sibProg.toolName}</span>
-								)}
-							</button>
-						);
-					})}
-				</div>
-
-				<div className="subagent-crumb-actions">
-					{run?.branch_node_id && (
-						<button
-							type="button"
-							className="btn-xs"
-							title="定位到画布对应节点"
-							onClick={() => {
-								if (workspaceMode === "chat") setWorkspaceMode("split");
-								openNodeWindow(run.branch_node_id!);
-							}}
-						>
-							<GitBranch size={12} strokeWidth={1.8} aria-hidden="true" />
-							<span>画布节点</span>
-						</button>
-					)}
-					<button
-						type="button"
-						id="btnExportSubagentLog"
-						className="btn-xs"
-						title="导出此子代理对话日志（Markdown / HTML-PDF / JSON / JSONL）"
-						onClick={() =>
-							openExportModal({
-								kind: "subagent",
-								runId,
-								role: run?.role,
-								parentSessionId: run?.parent_session_id ?? activeSessionId,
-							})
-						}
-					>
-						<Download size={12} strokeWidth={1.8} aria-hidden="true" />
-						<span>导出</span>
-					</button>
-					<button
-						type="button"
-						className="btn-xs"
-						title="刷新子代理日志"
-						onClick={() => void loadTranscript(false)}
-					>
-						<RefreshCw size={12} strokeWidth={1.8} aria-hidden="true" />
-					</button>
-					{isLive && (
-						<button
-							type="button"
-							className="btn-danger"
-							style={{ height: 24, padding: "0 8px", fontSize: 11 }}
-							disabled={abortBusy}
-							onClick={() => void handleAbort()}
-						>
-							<Square size={10} strokeWidth={2} aria-hidden="true" />
-							<span>中止</span>
-						</button>
-					)}
-				</div>
-			</div>
-
-			{/* Subagent Metadata Header */}
+			{/* Compact Subagent Metadata + Actions Bar (browser-style tab strip lives stationary in ChatPage) */}
 			{run && (
 				<div className="subagent-meta-banner">
 					<div className="subagent-meta-top">
@@ -422,9 +316,63 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 						<span className="mono-sm" style={{ opacity: 0.72 }}>
 							{run.provider && run.model ? `${run.provider}/${run.model}` : "继承主会话模型"}
 						</span>
-						<span className="mono-sm" style={{ marginLeft: "auto", opacity: 0.72 }}>
-							耗时 {formatDurationMs(run.started_at, run.ended_at)} · ID {run.id}
+						<span className="mono-sm" style={{ opacity: 0.68 }}>
+							· {formatDurationMs(run.started_at, run.ended_at)}
 						</span>
+
+						<div className="subagent-crumb-actions" style={{ marginLeft: "auto" }}>
+							{run.branch_node_id && (
+								<button
+									type="button"
+									className="btn-xs"
+									title="定位到画布对应节点"
+									onClick={() => {
+										if (workspaceMode === "chat") setWorkspaceMode("split");
+										openNodeWindow(run.branch_node_id!);
+									}}
+								>
+									<GitBranch size={12} strokeWidth={1.8} aria-hidden="true" />
+									<span>画布节点</span>
+								</button>
+							)}
+							<button
+								type="button"
+								id="btnExportSubagentLog"
+								className="btn-xs"
+								title="导出此子代理对话日志（Markdown / HTML-PDF / JSON / JSONL）"
+								onClick={() =>
+									openExportModal({
+										kind: "subagent",
+										runId,
+										role: run.role,
+										parentSessionId: run.parent_session_id ?? activeSessionId,
+									})
+								}
+							>
+								<Download size={12} strokeWidth={1.8} aria-hidden="true" />
+								<span>导出</span>
+							</button>
+							<button
+								type="button"
+								className="btn-xs"
+								title="刷新子代理日志"
+								onClick={() => void loadTranscript(false)}
+							>
+								<RefreshCw size={12} strokeWidth={1.8} aria-hidden="true" />
+							</button>
+							{isLive && (
+								<button
+									type="button"
+									className="btn-danger"
+									style={{ height: 24, padding: "0 8px", fontSize: 11 }}
+									disabled={abortBusy}
+									onClick={() => void handleAbort()}
+								>
+									<Square size={10} strokeWidth={2} aria-hidden="true" />
+									<span>中止</span>
+								</button>
+							)}
+						</div>
 					</div>
 					<div className="subagent-meta-task" title={run.task}>
 						{run.task}

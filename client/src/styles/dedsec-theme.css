@@ -1550,6 +1550,129 @@
   background: var(--signal-crimson, #ff2e4c);
 }
 
+.session-agent-tabbar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  height: 36px;
+  padding: 5px 12px 0;
+  background: color-mix(in srgb, var(--bg-surface) 92%, var(--bg));
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.session-agent-tabs-scroll {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.session-agent-tabs-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.session-agent-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  max-width: 210px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-top-left-radius: 7px;
+  border-top-right-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.session-agent-tab:hover {
+  background: color-mix(in srgb, var(--bg-elevated) 60%, transparent);
+  color: var(--text-secondary);
+}
+
+.session-agent-tab.is-active {
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 600;
+  border-color: var(--border);
+  box-shadow: inset 0 2px 0 var(--accent);
+  margin-bottom: -1px;
+  height: 31px;
+}
+
+.session-agent-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-agent-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.session-agent-tab-dot.is-running {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22);
+  animation: subagent-pulse 1.4s ease-in-out infinite;
+}
+
+.session-agent-tab-dot.is-completed,
+.session-agent-tab-dot.is-done {
+  background: #10b981;
+}
+
+.session-agent-tab-dot.is-failed,
+.session-agent-tab-dot.is-aborted,
+.session-agent-tab-dot.is-interrupted {
+  background: var(--signal-crimson, #ff2e4c);
+}
+
+.session-agent-tab-tool {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #2dd4bf;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.9;
+}
+
+.session-agent-tabbar-meta {
+  align-self: center;
+  margin-bottom: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--overlay-1);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.session-agent-tabbar-meta.is-live {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.35);
+  background: rgba(245, 158, 11, 0.1);
+}
+
 .subagent-window {
   display: flex;
   flex-direction: column;

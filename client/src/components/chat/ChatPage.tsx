@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ChevronUp } from "lucide-react";
+import { ChevronUp, Cpu } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { PromptImageAttachment, ThinkingLevel } from "../../types";
 import { FloatingPanelHost } from "../panels/FloatingPanelHost";
@@ -64,8 +64,29 @@ export function ChatPage({
 	const sessionLoading = useWorkbenchStore((s) => s.sessionLoading);
 	const pendingApprovals = useWorkbenchStore((s) => s.pendingApprovals);
 	const isStreaming = useWorkbenchStore((s) => s.isStreaming);
+	const currentRoleProfile = useWorkbenchStore((s) => s.currentRoleProfile);
+	const subagents = useWorkbenchStore((s) => s.subagents);
+	const subagentProgress = useWorkbenchStore((s) => s.subagentProgress);
 	const activeSubagentRunId = useWorkbenchStore((s) => s.activeSubagentRunId);
+	const setActiveSubagentRunId = useWorkbenchStore((s) => s.setActiveSubagentRunId);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
+
+	const orderedSubagents = useMemo(() => {
+		const sorted = [...subagents].sort((a, b) => a.started_at - b.started_at);
+		const roleTotals = new Map<string, number>();
+		for (const r of sorted) roleTotals.set(r.role, (roleTotals.get(r.role) || 0) + 1);
+		const roleSeen = new Map<string, number>();
+		return sorted.map((run) => {
+			const idx = (roleSeen.get(run.role) || 0) + 1;
+			roleSeen.set(run.role, idx);
+			const dup = (roleTotals.get(run.role) || 0) > 1;
+			return { run, displayLabel: dup ? `${run.role} #${idx}` : run.role };
+		});
+	}, [subagents]);
+	const runningSubagentCount = useMemo(
+		() => subagents.filter((r) => r.status === "running").length,
+		[subagents],
+	);
 
 	const workspace = workspaces.find((w) => w.id === activeWsId) || null;
 	const activeSession = sessions.find((s) => s.id === activeSessionId) || null;
@@ -230,6 +251,56 @@ export function ChatPage({
 		<main className="chat-stage">
 			<FloatingPanelHost />
 			<BrowserCard />
+
+			{orderedSubagents.length > 0 && (
+				<div className="session-agent-tabbar" id="sessionAgentTabBar" role="tablist" aria-label="主会话与子代理页签">
+					<div className="session-agent-tabs-scroll">
+						<button
+							type="button"
+							role="tab"
+							id="btnMainSessionTab"
+							aria-selected={!activeSubagentRunId}
+							className={`session-agent-tab is-main${!activeSubagentRunId ? " is-active" : ""}`}
+							title="切换到主会话对话"
+							onClick={() => setActiveSubagentRunId(null)}
+						>
+							<span className={`session-agent-tab-dot${isStreaming ? " is-running" : " is-done"}`} />
+							<Cpu size={12} strokeWidth={1.8} aria-hidden="true" style={{ opacity: 0.85, flexShrink: 0 }} />
+							<span className="session-agent-tab-label">
+								主会话{currentRoleProfile === "general" ? " · 总控" : ""}
+							</span>
+						</button>
+
+						{orderedSubagents.map(({ run, displayLabel }) => {
+							const active = activeSubagentRunId === run.id;
+							const prog = subagentProgress[run.id];
+							return (
+								<button
+									key={run.id}
+									type="button"
+									role="tab"
+									aria-selected={active}
+									className={`session-agent-tab${active ? " is-active" : ""}${run.status === "running" ? " is-running" : ""}`}
+									title={`${displayLabel} (${run.status})${run.model ? ` · ${run.model}` : ""} · ${run.task.slice(0, 120)}`}
+									onClick={() => setActiveSubagentRunId(run.id)}
+								>
+									<span className={`session-agent-tab-dot is-${run.status}`} />
+									<span className="session-agent-tab-label">{displayLabel}</span>
+									{run.status === "running" && prog?.toolName && (
+										<span className="session-agent-tab-tool">{prog.toolName}</span>
+									)}
+								</button>
+							);
+						})}
+					</div>
+
+					<span className={`session-agent-tabbar-meta${runningSubagentCount > 0 ? " is-live" : ""}`}>
+						{runningSubagentCount > 0
+							? `运行 ${runningSubagentCount}/${orderedSubagents.length}`
+							: `${orderedSubagents.length} 子代理`}
+					</span>
+				</div>
+			)}
 
 			{activeSubagentRunId ? (
 				<SubagentWindowView runId={activeSubagentRunId} />
