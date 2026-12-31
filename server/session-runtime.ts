@@ -53,7 +53,7 @@ import {
 import { acquireSessionLock } from "./session-lock.js";
 import { SkillRegistry } from "./skill-registry.js";
 import { SessionStreamStore } from "./stream-store.js";
-import { abortAllActiveSubagents, createSubagentTools } from "./subagent-runner.js";
+import { abortAllActiveSubagents, createSubagentTools, isSubagentActive, steerNodeSubagent } from "./subagent-runner.js";
 import { disposeAllWorkspaceTerminals } from "./terminal-manager.js";
 import { extractLatestTodosFromMessages } from "./todo-tool.js";
 import { ToolpackManager } from "./toolpack-manager.js";
@@ -153,6 +153,18 @@ export class SessionRuntimeManager {
 			modelRegistry: this.modelRegistry,
 			opsGraph: this.opsGraph,
 			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
+			onAdvisory: async (ev) => {
+				const note = `<observer_advisory source="canvas_observer" target="${ev.roleLabel}">\n${ev.advisory}\n（这是旁路异步观察者基于全局画布与多分支态势发来的非阻塞策略建议，请结合当前实况自主判断采纳或忽略。）\n</observer_advisory>`;
+				if (ev.runId) {
+					if (!isSubagentActive(ev.runId)) return;
+					await steerNodeSubagent(ev.runId, note, { recordHint: false }).catch(() => {});
+					return;
+				}
+				const entry = this.active.get(ev.sessionId);
+				if (entry && entry.agentSession.isStreaming) {
+					await entry.agentSession.prompt(note, { streamingBehavior: "steer" }).catch(() => {});
+				}
+			},
 		});
 
 		this.deferredCoordinator.setDeliverHandler(async (parentSessionId, message) => {

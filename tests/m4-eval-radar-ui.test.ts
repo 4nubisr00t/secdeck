@@ -298,33 +298,80 @@ test("PiEngineAdapter real session active tools: NEVER strips customTools when b
 	assert.ok(coordTools.has("spawn_subagent"), "general MUST have spawn_subagent");
 	assert.ok(coordTools.has("spawn_leader"), "general MUST have spawn_leader");
 	assert.ok(coordTools.has("monitor_start"), "general MUST have monitor_start");
-	assert.ok(coordTools.has("bash"), "general retains bash (soft-constrained by coordinatorHandsOnNudgeThreshold)");
+	assert.ok(coordTools.has("bash"), "general retains full bash execution capability");
 	assert.ok(coordTools.has("bg_exec"), "general retains bg_exec for daemons/auto-submitters");
 	assert.ok(coordTools.has("tool_search"), "general MUST have tool_search");
 	assert.ok(coordTools.has("tool_invoke"), "general MUST have tool_invoke");
 
-	// Verify soft Coordinator delegation brake: 3 free calls -> 4th nudges once -> retry allowed, and spawn_subagent resets streak
-	const { createRuntimeGuardsExtensionFactory } = await import("../server/runtime-guards.js");
-	const handlers: Record<string, (ev: unknown, ctx?: unknown) => unknown> = {};
-	createRuntimeGuardsExtensionFactory({ coordinatorHandsOnNudgeThreshold: 3 })({
-		on: (name: string, fn: (ev: unknown, ctx?: unknown) => unknown) => {
-			handlers[name] = fn;
+	// Verify sighted async CanvasObserver emits rate-limited non-blocking orchestration advisories (zero mechanical blocks)
+	const { CanvasObserver } = await import("../server/canvas-observer.js");
+	const { OpsGraphManager } = await import("../server/ops-graph.js");
+	const advisories: string[] = [];
+	const obsGraph = new OpsGraphManager();
+	const sightedObs = new CanvasObserver({
+		modelRegistry: { getAvailable: () => [], hasConfiguredAuth: () => false, find: () => undefined } as unknown as import("@mariozechner/pi-coding-agent").ModelRegistry,
+		opsGraph: obsGraph,
+		broadcastWorkspaceEvent: () => {},
+		advisoryCooldownMs: 60_000,
+		onAdvisory: (ev) => {
+			advisories.push(ev.advisory);
 		},
-	} as unknown as Parameters<ReturnType<typeof createRuntimeGuardsExtensionFactory>>[0]);
-	handlers.before_agent_start?.({});
-	assert.equal(handlers.tool_call?.({ toolName: "bash", input: { command: "echo 1" } }), undefined);
-	assert.equal(handlers.tool_call?.({ toolName: "bg_exec", input: { command: "echo 2" } }), undefined);
-	assert.equal(handlers.tool_call?.({ toolName: "write", input: { path: "a.txt" } }), undefined);
-	const nudge = handlers.tool_call?.({ toolName: "bash", input: { command: "echo 4" } }) as { block?: boolean; reason?: string } | undefined;
-	assert.equal(nudge?.block, true, "4th consecutive hands-on call should trigger one-time soft delegation brake");
-	assert.match(nudge?.reason || "", /coordinator_guard/);
-	// Counter resets immediately after the one-time brake so urgent wrap-up is never permanently blocked
-	assert.equal(handlers.tool_call?.({ toolName: "bash", input: { command: "echo 4-retry" } }), undefined);
-	// Spawning a subagent resets the streak cleanly
-	assert.equal(handlers.tool_call?.({ toolName: "spawn_subagent", input: { role: "w1" } }), undefined);
-	assert.equal(handlers.tool_call?.({ toolName: "bash", input: { command: "echo 5" } }), undefined);
-	assert.equal(handlers.tool_call?.({ toolName: "bash", input: { command: "echo 6" } }), undefined);
-	assert.equal(handlers.tool_call?.({ toolName: "bash", input: { command: "echo 7" } }), undefined);
+		completeFn: async () =>
+			JSON.stringify({
+				ops: [],
+				advisory: "检测到音频隐写存在频谱/第三声道/语音三条独立假设，建议用 spawn_subagent(async: true) 并行分叉探索。",
+			}),
+	});
+	const sampleMsgs = [
+		{ role: "user", content: "分析音频" },
+		{
+			role: "assistant",
+			content: [
+				{ type: "toolCall", name: "bash", arguments: { command: "python3 analyze.py" } },
+				{ type: "text", text: "准备串行尝试频谱、第三声道与语音识别。" },
+			],
+		},
+		{ role: "toolResult", toolName: "bash", content: "done", isError: false },
+	];
+	const firstSync = await sightedObs.syncSessionNow(ws.id, "ses_coord_tools_check", sampleMsgs, undefined, {
+		streamKey: "sub_audio_tree_1",
+		roleLabel: "misc-crack",
+	});
+	assert.match(firstSync.advisory || "", /spawn_subagent/);
+	assert.equal(advisories.length, 1);
+	// Second immediate call within cooldown must NOT spam duplicate advisory
+	const secondSync = await sightedObs.syncSessionNow(
+		ws.id,
+		"ses_coord_tools_check",
+		[...sampleMsgs, { role: "assistant", content: [{ type: "toolCall", name: "bash", arguments: { command: "python3 step2.py" } }] }],
+		undefined,
+		{ streamKey: "sub_audio_tree_1", roleLabel: "misc-crack" },
+	);
+	assert.equal(secondSync.advisory, undefined, "advisory cooldown must suppress immediate duplicate nagging");
+	assert.equal(advisories.length, 1);
+	sightedObs.shutdown();
+
+	// Verify recursive subagent_runs tree lineage (parent_run_id + depth) persists cleanly
+	const { insertSubagentRun, getSubagentRunById } = await import("../server/db.js");
+	const treeSess = runtime.createSessionRecord(ws, "Recursive Tree Lineage Session", "general");
+	const parentRun = insertSubagentRun({
+		workspace_id: ws.id,
+		parent_session_id: treeSess.id,
+		role: "misc-root",
+		task: "Crack audio stego",
+		depth: 1,
+	});
+	const childRun = insertSubagentRun({
+		workspace_id: ws.id,
+		parent_session_id: treeSess.id,
+		parent_run_id: parentRun.id,
+		depth: 2,
+		role: "misc-spectrogram",
+		task: "Analyze spectrogram hypothesis",
+	});
+	const loadedChild = getSubagentRunById(childRun.id);
+	assert.equal(loadedChild?.parent_run_id, parentRun.id);
+	assert.equal(loadedChild?.depth, 2);
 
 	// 2. Hands-on Worker ("worker"): MUST expose bash/pty_start/pty_send/spawn_subagent/board_commit_fact/tool_search
 	const workerCreated = await runtime.agentFactory.createSession({

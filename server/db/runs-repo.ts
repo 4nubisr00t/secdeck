@@ -14,6 +14,8 @@ export function insertSubagentRun(input: {
 	id?: string;
 	workspace_id: string;
 	parent_session_id: string;
+	parent_run_id?: string | null;
+	depth?: number;
 	role: string;
 	task: string;
 	provider?: string | null;
@@ -25,16 +27,19 @@ export function insertSubagentRun(input: {
 }): SubagentRunRow {
 	const id = input.id || `sub_${crypto.randomUUID().slice(0, 10)}`;
 	const now = Date.now();
+	const depth = typeof input.depth === "number" && Number.isFinite(input.depth) && input.depth >= 1 ? Math.floor(input.depth) : 1;
 	db.prepare(`
     INSERT INTO subagent_runs (
-      id, workspace_id, parent_session_id, role, task, provider, model, status, session_file,
+      id, workspace_id, parent_session_id, parent_run_id, depth, role, task, provider, model, status, session_file,
       anchor_node_id, branch_node_id, spawn_mode, started_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)
   `).run(
 		id,
 		input.workspace_id,
 		input.parent_session_id,
+		input.parent_run_id ?? null,
+		depth,
 		input.role,
 		input.task,
 		input.provider ?? null,

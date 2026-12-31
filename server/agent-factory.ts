@@ -144,9 +144,9 @@ export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 
 /**
  * Coordinator ("大管家") direct toolset for multi-target Swarm mode (`general`).
- * Retains full execution capability (`bash`, `bg_exec`, `write`, `edit`) for fast triage,
- * flag submission, and persistent daemons, while keeping heavy MCPs deferred and constraining
- * sustained solo execution via RuntimeGuards soft delegation brake (`coordinatorHandsOnNudgeThreshold`).
+ * Retains full execution capability (`bash`, `bg_exec`, `write`, `edit`) alongside recursive
+ * tree delegation (`spawn_subagent`, `spawn_leader`, `steer_subagent`) and sighted asynchronous
+ * observer guidance — zero mechanical hands-on handcuffs.
  */
 export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
 	"bash",
@@ -287,11 +287,6 @@ export class AgentSessionFactory {
 			maxConsecutiveToolErrors: 3,
 			maxDuplicateToolCalls: 3,
 			maxRepeatedErrorHash: 3,
-			getCoordinatorHandsOnNudgeThreshold: () => {
-				if (opts.mode !== "main") return 0;
-				const activeRole = opts.getRoleProfileId ? opts.getRoleProfileId() : profile.id;
-				return activeRole === "general" ? 3 : 0;
-			},
 		};
 
 		let directToolNameSet = new Set<string>();

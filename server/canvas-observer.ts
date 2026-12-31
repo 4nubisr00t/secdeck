@@ -4,6 +4,7 @@ import type { ModelRegistry } from "@mariozechner/pi-coding-agent";
 import {
 	type CapabilityKind,
 	getOpsNodeById,
+	listSubagentRunsBySession,
 	upsertCapabilityItem,
 	upsertOpsEdge,
 	upsertOpsNode,
@@ -46,6 +47,23 @@ export type ObserverOp = ObserverNodeOp | ObserverCapabilityOp;
 
 export interface ObserverPayload {
 	ops: ObserverOp[];
+	/**
+	 * Optional non-blocking strategic/orchestration reminder emitted ONLY when the observer
+	 * genuinely spots an imbalance (e.g., leader bogged down solo while targets sit idle,
+	 * worker serially grinding divergent hypotheses instead of branching, or cross-branch
+	 * canvas intel relevant to this stream). Never blocks tools.
+	 */
+	advisory?: string;
+}
+
+export interface ObserverAdvisoryEvent {
+	workspaceId: string;
+	sessionId: string;
+	streamKey: string;
+	runId: string | null;
+	roleLabel: string;
+	advisory: string;
+	timestamp: number;
 }
 
 export type ObserverCompleteFn = (
@@ -64,10 +82,14 @@ export interface CanvasObserverDeps {
 	modelRegistry: ModelRegistry;
 	opsGraph: OpsGraphManager;
 	broadcastWorkspaceEvent: (workspaceId: string, event: unknown) => void;
+	/** Optional non-blocking advisory delivery hook (steers/whispers strategic hints to live root or subagent). */
+	onAdvisory?: (event: ObserverAdvisoryEvent) => void | Promise<void>;
 	/** Optional injectable completion function (primarily for deterministic unit tests). */
 	completeFn?: ObserverCompleteFn;
 	/** Override debounce delay in ms (default: 700ms). */
 	debounceMs?: number;
+	/** Minimum cooldown between advisories per streamKey in ms (default: 90s). */
+	advisoryCooldownMs?: number;
 }
 
 export interface CanvasObserverTargetOptions {
@@ -86,6 +108,8 @@ interface SessionObserverState {
 	roleLabel: string;
 	lastSyncedMsgCount: number;
 	toolsSinceSync: number;
+	lastAdvisoryAt: number;
+	lastAdvisoryText: string;
 	inFlight: boolean;
 	dirty: boolean;
 	timer: ReturnType<typeof setTimeout> | null;
@@ -107,20 +131,20 @@ const VALID_CAPABILITY_KINDS = new Set<CapabilityKind>([
 ]);
 
 const OBSERVER_SYSTEM_PROMPT = [
-	"你是 SecDeck 的后台异步画布观察者（Canvas Observer）。",
-	"职责：根据主作战 Agent 刚刚产生的增量对话与工具执行摘要，输出极精简的 JSON 增量操作来实时更新作战图谱（OpsGraph）。",
-	"严格规则：",
-	"1. 只输出一个合法 JSON 对象：{\"ops\": [...]}，不要输出任何额外解释文字或 Markdown 包裹。",
-	"2. 仅提炼真正有实质进展的内容（识别到目标资产、解开关键函数/模块/协议、验证或证伪一条假设、拿到关键凭据/密钥/偏移/漏洞/Flag）；如果增量里只有寒暄、重试或无实质进展，直接返回 {\"ops\": []}。",
-	"3. 优先更新已有节点（填写对应的现有 `id`），避免创建重复节点；新子节点必须填合理的 `parent_id`（优先挂在当前会话的 `asset` 或父 `analysis` 节点下）。",
-	"4. 每个 `upsert_node` 必须包含：",
-	"   - `label`（8~24字清晰中文/技术标题，禁止“步骤1/分析2”）",
-	"   - `summary`（30~80字人话结论，供画布外层卡片一眼看清）",
-	"   - `body_md`（规范 Markdown，简要包含 `### 目标与动作`、`### 关键发现`、`### 关键证据`、`### 结论与下一步`）",
-	"   - `node_type`: `asset` | `analysis` | `intent` | `finding` | `report`",
-	"   - `status`: `active` | `in_progress` | `confirmed` | `dead_end` | `completed` | `hypothesis`",
-	"5. 逆向/Pwn 函数节点可选填 `address`、`original_name`、`semantic_name`；证实的漏洞/结论可选填 `repro_cmd`；拿到的可复用凭据/密钥/偏移/原语可额外输出 `record_capability`。",
-	"6. 单次最多输出 4 个高信噪比 ops，宁缺毋滥。",
+	"你是 SecDeck 的后台异步画布与编排观察者（Sighted Async Canvas & Orchestration Observer）。",
+	"你拥有全局视野：同时看到整个作战图谱（OpsGraph）、当前运行中的整棵子代理树，以及单个主控或子代理刚刚产生的增量对话与工具摘要。",
+	"职责一（画布同步）：输出极精简的 `ops` 实时更新作战图谱。",
+	"职责二（有眼睛的编排提醒）：仅当你清晰观察到明显编排/策略失衡时，附带 1 条极精简的 `advisory`（1~2 句人话建议，绝不废话、正常高效推进时务必省略或设为空字符串 \"\"）：",
+	"  - 情形 A：主控/总控正在亲自连跑多步底层脚本深挖某一题，而其他并行目标或方向无人跟进 → 提醒其把耗时/多分支分析派给 `spawn_subagent(async: true)` 并行推进；",
+	"  - 情形 B：某个子代理面对多个互不依赖的假设/方向（如多隐写通道、多协议面、多文件）仍在单线程串行试错 → 提醒它 Leader/Worker 一体两面，可直接用 `spawn_subagent(async: true)` 在当前节点下并行分叉子代理分头探索；",
+	"  - 情形 C：画布上其他分支刚刚产出了对当前分支有直接帮助的新事实/死胡同 → 简短同步跨分支情报，避免重复踩坑。",
+	"严格输出规则：",
+	"1. 只输出一个合法 JSON 对象：{\"ops\": [...], \"advisory\": \"\"}，不要输出任何额外解释文字或 Markdown 包裹。",
+	"2. 仅提炼真正有实质进展的内容（识别到目标资产、解开关键函数/模块/协议、验证或证伪一条假设、拿到关键凭据/密钥/偏移/漏洞/Flag）；无实质进展时 ops 返回 []。",
+	"3. 优先更新已有节点（填写现有 `id`），避免创建重复节点；新子节点必须填合理的 `parent_id`（子代理的节点优先挂在它的分支节点下）。",
+	"4. 每个 `upsert_node` 必须包含：`label`（8~24字清晰标题）、`summary`（30~80字结论）、`body_md`、`node_type`（`asset`|`analysis`|`intent`|`finding`|`report`）、`status`（`active`|`in_progress`|`confirmed`|`dead_end`|`completed`|`hypothesis`）。",
+	"5. 逆向/Pwn 函数节点可选填 `address`、`original_name`、`semantic_name`；证实结论可选填 `repro_cmd`；可复用凭据/密钥/偏移/原语可输出 `record_capability`。",
+	"6. 单次最多输出 4 个高信噪比 ops，宁缺毋滥；`advisory` 宁缺毋滥，只在确实有价值时才发声。",
 ].join("\n");
 
 function truncateMiddle(text: string, maxLen: number): string {
@@ -295,7 +319,11 @@ export function parseObserverJsonPayload(rawText: string): ObserverPayload | nul
 					});
 				}
 			}
-			return { ops: validOps };
+			const rawAdvisory =
+				typeof (parsed as { advisory?: unknown }).advisory === "string"
+					? String((parsed as { advisory?: string }).advisory).trim().slice(0, 360)
+					: "";
+			return rawAdvisory ? { ops: validOps, advisory: rawAdvisory } : { ops: validOps };
 		} catch {
 			/* try next candidate */
 		}
@@ -465,10 +493,12 @@ export function applyObserverOperations(
 export class CanvasObserver {
 	private readonly sessions = new Map<string, SessionObserverState>();
 	private readonly debounceMs: number;
+	private readonly advisoryCooldownMs: number;
 	private disposed = false;
 
 	constructor(private readonly deps: CanvasObserverDeps) {
 		this.debounceMs = deps.debounceMs ?? 700;
+		this.advisoryCooldownMs = deps.advisoryCooldownMs ?? 90_000;
 	}
 
 	private getOrCreateState(
@@ -496,6 +526,8 @@ export class CanvasObserver {
 				roleLabel: opts?.roleLabel?.trim() || "",
 				lastSyncedMsgCount: initialCursor,
 				toolsSinceSync: 0,
+				lastAdvisoryAt: 0,
+				lastAdvisoryText: "",
 				inFlight: false,
 				dirty: false,
 				timer: null,
@@ -604,7 +636,7 @@ export class CanvasObserver {
 		messages: readonly unknown[],
 		sessionModel?: Model<Api>,
 		opts?: CanvasObserverTargetOptions,
-	): Promise<{ appliedNodes: number; appliedCapabilities: number; changed: boolean }> {
+	): Promise<{ appliedNodes: number; appliedCapabilities: number; changed: boolean; advisory?: string }> {
 		if (this.disposed) return { appliedNodes: 0, appliedCapabilities: 0, changed: false };
 		const { key: streamKey, state } = this.getOrCreateState(workspaceId, sessionId, messages.length, opts);
 		if (state.inFlight) {
@@ -641,19 +673,32 @@ export class CanvasObserver {
 				.map((n) => `- [${n.id}] (${n.node_type}/${n.status}) ${n.label}${n.summary ? ` — ${n.summary.slice(0, 70)}` : ""}`)
 				.join("\n");
 
+			const allSubRuns = listSubagentRunsBySession(sessionId);
+			const runningSubRuns = allSubRuns.filter((r) => r.status === "running");
+			const subTreeSummary =
+				allSubRuns.length > 0
+					? `运行中子代理 ${runningSubRuns.length}/${allSubRuns.length}：` +
+						allSubRuns
+							.slice(0, 8)
+							.map((r) => `${r.role}[${r.status},d${r.depth || 1}]`)
+							.join(", ")
+					: "当前尚未派发任何子代理";
+
+			const isSubagentStream = streamKey !== sessionId;
 			const parentAnchorNote = state.preferredParentNodeId
 				? `【当前观察目标】子代理分支 ${state.roleLabel || streamKey}（请优先将新发现/分析/证据节点的 parent_id 挂在 \`${state.preferredParentNodeId}\` 下）`
-				: "";
+				: `【当前观察目标】主会话 (${state.roleLabel || "root"})`;
 
 			const userPrompt = [
 				parentAnchorNote,
+				`【当前树形编排态势】${subTreeSummary}`,
 				"【当前会话已有画布节点】",
 				existingSummary || "（当前为空，请优先为目标建立 1 个 asset 节点及初始 analysis/intent 节点）",
 				"",
 				"【最新增量进展摘要】",
 				digest,
 				"",
-				'请仅输出严格 JSON（形如 {"ops": [...]}）：',
+				'请仅输出严格 JSON（形如 {"ops": [...], "advisory": ""}）：',
 			]
 				.filter(Boolean)
 				.join("\n");
@@ -693,13 +738,16 @@ export class CanvasObserver {
 
 			state.lastSyncedMsgCount = Math.max(state.lastSyncedMsgCount, targetMsgCount);
 			const payload = parseObserverJsonPayload(rawText);
-			if (!payload || payload.ops.length === 0) {
+			if (!payload) {
 				return { appliedNodes: 0, appliedCapabilities: 0, changed: false };
 			}
 
-			const applied = applyObserverOperations(workspaceId, sessionId, this.deps.opsGraph, payload.ops, {
-				preferredParentNodeId: state.preferredParentNodeId,
-			});
+			const applied =
+				payload.ops.length > 0
+					? applyObserverOperations(workspaceId, sessionId, this.deps.opsGraph, payload.ops, {
+							preferredParentNodeId: state.preferredParentNodeId,
+						})
+					: { appliedNodes: 0, appliedCapabilities: 0, changed: false };
 			if (applied.changed) {
 				const updatedGraph = this.deps.opsGraph.getWorkspaceGraph(workspaceId);
 				this.deps.broadcastWorkspaceEvent(workspaceId, {
@@ -710,7 +758,42 @@ export class CanvasObserver {
 					source: "canvas_observer",
 				});
 			}
-			return applied;
+
+			let emittedAdvisory: string | undefined;
+			const candidateAdvisory = payload.advisory?.trim() || "";
+			const now = Date.now();
+			if (
+				candidateAdvisory &&
+				candidateAdvisory !== state.lastAdvisoryText &&
+				now - state.lastAdvisoryAt >= this.advisoryCooldownMs
+			) {
+				state.lastAdvisoryAt = now;
+				state.lastAdvisoryText = candidateAdvisory;
+				emittedAdvisory = candidateAdvisory;
+				const advisoryEvent: ObserverAdvisoryEvent = {
+					workspaceId,
+					sessionId,
+					streamKey,
+					runId: isSubagentStream ? streamKey : null,
+					roleLabel: state.roleLabel || (isSubagentStream ? streamKey : "主会话"),
+					advisory: candidateAdvisory,
+					timestamp: now,
+				};
+				this.deps.broadcastWorkspaceEvent(workspaceId, {
+					type: "observer_advisory",
+					...advisoryEvent,
+				});
+				if (this.deps.onAdvisory) {
+					Promise.resolve(this.deps.onAdvisory(advisoryEvent)).catch((err) => {
+						console.warn(
+							`[canvas-observer] advisory delivery error (${streamKey}):`,
+							err instanceof Error ? err.message : String(err),
+						);
+					});
+				}
+			}
+
+			return emittedAdvisory ? { ...applied, advisory: emittedAdvisory } : applied;
 		} catch (err) {
 			console.warn(
 				`[canvas-observer] sync failed (${streamKey}, model=${model.provider}/${model.id}):`,

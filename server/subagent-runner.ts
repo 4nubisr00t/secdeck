@@ -50,8 +50,8 @@ import type { SkillTier } from "./skill-registry.js";
 import type { SubagentSpawnMode } from "./types-canvas.js";
 import { getWorkspaceRunScratchDir, getWorkspaceSubagentsDir } from "./workspace-manager.js";
 
-/** Hard orchestration depth ceiling: 0 (Root/Planner) -> 1 (Domain Leader) -> 2 (Worker). */
-export const MAX_ORCHESTRATION_DEPTH = 2;
+/** Runaway fork-bomb safety ceiling for recursive tree orchestration (Leader & Worker are dual faces of every tree node). */
+export const MAX_ORCHESTRATION_DEPTH = 5;
 /** Token threshold separating clean in-place promotion vs lossless distilled Evidence Pack promotion. */
 export const PROMOTION_CLEAN_TOKEN_THRESHOLD = 40_000;
 
@@ -125,9 +125,11 @@ export function buildDistilledEvidencePack(opts: {
 export interface SubagentRunnerDeps {
 	workspaceId: string;
 	parentSessionId: string;
-	/** Current orchestration depth (0 = Root/Planner, 1 = Domain Leader, 2 = Worker). */
+	/** Direct parent subagent run ID when spawned recursively by another subagent (null for root session). */
+	parentRunId?: string | null;
+	/** Current recursion depth in the agent tree (0 = Root session, 1 = direct child, 2+ = nested descendant). */
 	depth?: number;
-	/** Owning Domain Leader node/run ID for Command-Chain attribution on child Board nodes. */
+	/** Owning branch/leader node ID for attribution on child Board nodes. */
 	ownerLeaderId?: string | null;
 	agentFactory: AgentSessionFactory;
 	deferredCoordinator: DeferredResultCoordinator;
@@ -360,6 +362,10 @@ function buildBranchStreamEvent(
 		if (typeof message?.role === "string") event.message = `消息开始 (${message.role})`;
 	}
 	return event;
+}
+
+export function isSubagentActive(runId: string): boolean {
+	return activeSubagents.has(runId);
 }
 
 export async function abortSubagentRun(runId: string): Promise<boolean> {
@@ -776,7 +782,16 @@ async function runSubagentSession(options: RunChildSessionOptions): Promise<RunC
 				}
 				emitGraphUpdated(deps, ws.id);
 
-				if (options.deferredTaskId) {
+				const directParentLive = deps.parentRunId ? activeSubagents.get(deps.parentRunId) : undefined;
+				if (directParentLive) {
+					const clipped = summary.length > 3200 ? `${summary.slice(0, 3197)}...` : summary;
+					const settlementNote = `Background child subagent ${runRow.id} (role=${role}, status=${finalStatus}) settled.\nIts closing summary:\n${clipped}`;
+					await directParentLive.steer(settlementNote).catch(() => {});
+					if (options.deferredTaskId) {
+						const doneTask = await deps.deferredCoordinator.completeTask(options.deferredTaskId, summary);
+						deps.emitToParent({ type: "deferred_task_event", task: doneTask });
+					}
+				} else if (options.deferredTaskId) {
 					const doneTask = await deps.deferredCoordinator.completeTask(options.deferredTaskId, summary);
 					deps.emitToParent({ type: "deferred_task_event", task: doneTask });
 				}
@@ -948,6 +963,15 @@ export async function launchNodeBranchSubagent(
 	const rawAnchorNodeId = params.anchorNodeId?.trim() || null;
 	let anchorNode: OpsNodeRow | undefined = rawAnchorNodeId ? getOpsNodeById(rawAnchorNodeId) : undefined;
 	if (anchorNode && anchorNode.workspace_id !== ws.id) anchorNode = undefined;
+	if (!anchorNode && deps.parentRunId) {
+		const parentRun = getSubagentRunById(deps.parentRunId);
+		if (parentRun?.branch_node_id) {
+			const parentBranchNode = getOpsNodeById(parentRun.branch_node_id);
+			if (parentBranchNode && parentBranchNode.workspace_id === ws.id) {
+				anchorNode = parentBranchNode;
+			}
+		}
+	}
 	const effectiveAnchorNodeId = anchorNode ? anchorNode.id : rawAnchorNodeId;
 
 	const reuseNodeId = params.reuseNodeId?.trim() || null;
@@ -980,9 +1004,12 @@ export async function launchNodeBranchSubagent(
 	const sessionManager = SessionManager.create(ws.root_dir, subagentsDir);
 	const sessionFile = sessionManager.getSessionFile() ?? null;
 
+	const childDepth = (deps.depth ?? 0) + 1;
 	const runRow = insertSubagentRun({
 		workspace_id: ws.id,
 		parent_session_id: deps.parentSessionId,
+		parent_run_id: deps.parentRunId ?? null,
+		depth: childDepth,
 		role,
 		task,
 		provider: params.provider ?? ws.default_provider ?? null,
@@ -1088,17 +1115,35 @@ export async function launchNodeBranchSubagent(
 
 	const isAsync = Boolean(params.async);
 	let deferredTaskId: string | null = null;
+	const notifyRootViaDeferred = !deps.parentRunId;
 	if (isAsync && params.deferNotifyParent !== false) {
 		const deferredTask = deps.deferredCoordinator.createTask({
 			workspaceId: ws.id,
 			parentSessionId: deps.parentSessionId,
 			kind: "subagent",
 			label: `${role} (${runRow.id})`,
-			triggerParentTurn: true,
+			triggerParentTurn: notifyRootViaDeferred,
 		});
 		deferredTaskId = deferredTask.id;
 		deps.emitToParent({ type: "deferred_task_event", task: deferredTask });
 	}
+
+	// Recursive tree ("Leader & Worker 一体两面"): every non-read-only agent below the runaway
+	// recursion ceiling natively receives subagent orchestration tools so it can branch out
+	// parallel sub-directions (e.g., multiple stego/exploit hypotheses) without waiting on root.
+	const recursiveChildTools =
+		!readOnly && childDepth < MAX_ORCHESTRATION_DEPTH
+			? createSubagentTools({
+					...deps,
+					parentRunId: runRow.id,
+					depth: childDepth,
+					ownerLeaderId: branchNodeId,
+				})
+			: [];
+	const mergedExtraToolsMap = new Map<string, ToolDefinition>();
+	for (const t of recursiveChildTools) mergedExtraToolsMap.set(t.name, t);
+	for (const t of params.extraTools ?? []) mergedExtraToolsMap.set(t.name, t);
+	const effectiveExtraTools = Array.from(mergedExtraToolsMap.values());
 
 	// Default 0 = uncapped long-horizon execution (no arbitrary turn-count kill);
 	// explicit positive params.maxTurns is still honored if a caller/test opts in.
@@ -1116,13 +1161,19 @@ export async function launchNodeBranchSubagent(
 		excludeRunId: runRow.id,
 	});
 
-	const budgetNote = effectiveMaxTurns > 0 ? ` (explicit turn limit: ${effectiveMaxTurns})` : " (no hard turn cap; Leader/Operator decides continuation)";
+	const budgetNote = effectiveMaxTurns > 0 ? ` (explicit turn limit: ${effectiveMaxTurns})` : " (no hard turn cap)";
+	const canBranchChildren = effectiveExtraTools.some((t) => t.name === "spawn_subagent");
 	const systemHint = [
-		`You are a focused Worker (${role}, mode=${profile.id}) inside workspace "${ws.name}", bound to Board Intent node \`${branchNodeId}\`${budgetNote}.`,
-		`当前工作目录直接为工作区根目录（与 read/write/ls 路径一致）；临时产物写入提示里的 Isolated Run Scratch Directory。若需查看 PNG/JPG/WEBP 图片（截图、频谱图、视频帧），可直接用 \`read\` 工具读取识图，勿盲目安装本地 OCR/重模型。`,
-		`中途拿到关键精确突破（密钥/偏移/凭据/入口/核心函数或明确死胡同）时，直接调 1 次 \`board_commit_fact\` 立刻同步给 Leader 和兄弟分支（不要手动填大画布表）。`,
-		`任务结束时，除精炼人话结论外，务必在回复末尾附一个 \`\`\`secdeck-report\`\`\` JSON 块（包含 \`outcome\`, \`facts\`[含精确 value 与 evidence_ref], \`artifacts\`[磁盘产物路径], \`dead_ends\`, \`next_proposals\`[建议 Leader 拆分支/升格/开新领域 Leader]），确保精确坐标零丢失。`,
-	].join("\n");
+		`You are a tree-node Agent (${role}, mode=${profile.id}, depth=${childDepth}) inside workspace "${ws.name}", bound to Board node \`${branchNodeId}\`${budgetNote}.`,
+		canBranchChildren
+			? `**一体两面（递归树能力）**：你既是执行者也是子分支统筹者。单线清晰时直接推进；一旦出现多个互不依赖的假设/方向（如多种隐写通道、多个服务入口/二进制），无需干等汇报，可直接调用 \`spawn_subagent(async: true)\` 在你当前节点下并行分叉子代理分头探索并汇总结果。`
+			: "",
+		`当前工作目录直接为工作区根目录（与 read/write/ls 路径一致）；临时产物写入 Isolated Run Scratch Directory。若需查看 PNG/JPG/WEBP 图片（截图、频谱图、视频帧），直接用 \`read\` 肉眼查看。`,
+		`中途拿到关键精确突破（密钥/偏移/凭据/入口/核心函数或明确死胡同）时，直接调 1 次 \`board_commit_fact\` 立刻同步共享画布。若收到旁路观察者发来的 \`<observer_advisory>\`，结合战况自主决策。`,
+		`任务结束时，除精炼人话结论外，务必在回复末尾附一个 \`\`\`secdeck-report\`\`\` JSON 块（包含 \`outcome\`, \`facts\`[含精确 value 与 evidence_ref], \`artifacts\`[磁盘产物路径], \`dead_ends\`, \`next_proposals\`），确保精确坐标零丢失。`,
+	]
+		.filter(Boolean)
+		.join("\n");
 	const initialPrompt = [systemHint, boardSnap.text, projectionPrompt, `Task:\n${task}`]
 		.filter(Boolean)
 		.join("\n\n");
@@ -1142,7 +1193,7 @@ export async function launchNodeBranchSubagent(
 			domain: params.domain,
 			taskQuery: task.slice(0, 240),
 			focusPacks,
-			extraTools: params.extraTools,
+			extraTools: effectiveExtraTools.length > 0 ? effectiveExtraTools : undefined,
 			toolGroups: params.toolGroups,
 			provider: params.provider,
 			model: params.model,
@@ -2069,8 +2120,9 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				const liveInfo = live
 					? ` | turns=${live.turns} tools=${live.toolCalls}${live.lastTool ? ` last=${live.lastTool}` : ""}`
 					: "";
+				const treeInfo = `${r.parent_run_id ? ` parent=${r.parent_run_id}` : ""} depth=${r.depth || 1}`;
 				const branch = r.branch_node_id ? ` branch=${r.branch_node_id}` : "";
-				return `${r.id} | role=${r.role} | status=${r.status} | model=${r.provider ?? "-"}/${r.model ?? "-"} | ${dur}${liveInfo}${branch}`;
+				return `${r.id} | role=${r.role} | status=${r.status} | model=${r.provider ?? "-"}/${r.model ?? "-"} | ${dur}${liveInfo}${treeInfo}${branch}`;
 			});
 			return {
 				content: [{ type: "text", text: lines.join("\n") }],

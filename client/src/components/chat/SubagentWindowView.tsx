@@ -552,17 +552,17 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 						</button>
 					</div>
 				) : (
-					<div className="subagent-readonly-bar">
-						<span className="mono-sm" style={{ opacity: 0.72 }}>
-							该子代理已结束（只读回放视图） · 结果已汇总回主会话
-						</span>
+					<div className="dsh-sub-readonly-frame" role="status">
+						<strong>只读执行记录</strong>
+						<span>该子代理已结束，结果已汇总回父级节点</span>
 						<button
 							type="button"
 							className="btn-xs"
+							style={{ marginLeft: "auto" }}
 							onClick={() => setActiveSubagentRunId(null)}
 						>
 							<ArrowLeft size={11} strokeWidth={1.8} aria-hidden="true" />
-							<span>返回主会话继续编排</span>
+							<span>返回主会话</span>
 						</button>
 					</div>
 				)}

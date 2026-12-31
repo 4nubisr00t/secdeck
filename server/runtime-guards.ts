@@ -20,14 +20,6 @@ export interface RuntimeGuardsOptions {
 	maxRepeatedErrorHash?: number;
 	/** Maximum byte size for a single text tool result block before head/tail truncation. */
 	maxToolResultBytes?: number;
-	/**
-	 * Soft delegation nudge for Coordinator (`general`) mode: allow up to N consecutive hands-on calls
-	 * (`bash`, `bg_exec`, `write`, `edit`) for quick triage/flag submission/daemons, then emit a single
-	 * non-locking brake nudging delegation via `spawn_subagent` and reset the streak. 0 disables.
-	 */
-	coordinatorHandsOnNudgeThreshold?: number;
-	/** Dynamic getter for coordinator soft-nudge threshold (tracks live `执刀` <-> `总控` switches). */
-	getCoordinatorHandsOnNudgeThreshold?: () => number;
 }
 
 function lower(value: unknown): string {
@@ -132,14 +124,6 @@ function stripDisabledReasoningEffort(payload: Record<string, unknown>): {
 }
 
 const POLLING_EXEMPT_TOOLS = /(?:status|list_subagents|check_background|analysis_status)/i;
-const COORDINATOR_HANDS_ON_TOOLS = new Set(["bash", "bg_exec", "write", "edit"]);
-const COORDINATOR_DELEGATION_TOOLS = new Set([
-	"spawn_subagent",
-	"spawn_leader",
-	"promote_to_leader",
-	"spawn_kb_scout",
-	"steer_subagent",
-]);
 
 function canonicalToolSignature(toolName: string, input: unknown): string {
 	try {
@@ -192,10 +176,6 @@ export function createRuntimeGuardsExtensionFactory(options: RuntimeGuardsOption
 	const maxDuplicateToolCalls = options.maxDuplicateToolCalls ?? 3;
 	const maxRepeatedErrorHash = options.maxRepeatedErrorHash ?? 3;
 	const maxToolResultBytes = options.maxToolResultBytes ?? DEFAULT_MAX_TOOL_RESULT_BYTES;
-	const resolveHandsOnThreshold = () =>
-		options.getCoordinatorHandsOnNudgeThreshold
-			? Math.max(0, Math.floor(options.getCoordinatorHandsOnNudgeThreshold()))
-			: Math.max(0, Math.floor(options.coordinatorHandsOnNudgeThreshold ?? 0));
 
 	return (pi) => {
 		let toolCallsInRun = 0;
@@ -205,7 +185,6 @@ export function createRuntimeGuardsExtensionFactory(options: RuntimeGuardsOption
 		let recentSignatures: string[] = [];
 		let recentErrorHashes: string[] = [];
 		let repeatedErrorLockTool = "";
-		let consecutiveHandsOnCalls = 0;
 
 		pi.on("before_agent_start", () => {
 			toolCallsInRun = 0;
@@ -215,7 +194,6 @@ export function createRuntimeGuardsExtensionFactory(options: RuntimeGuardsOption
 			recentSignatures = [];
 			recentErrorHashes = [];
 			repeatedErrorLockTool = "";
-			consecutiveHandsOnCalls = 0;
 		});
 
 		pi.on("turn_start", () => {
@@ -223,22 +201,6 @@ export function createRuntimeGuardsExtensionFactory(options: RuntimeGuardsOption
 		});
 
 		pi.on("tool_call", (event, ctx) => {
-			if (COORDINATOR_DELEGATION_TOOLS.has(event.toolName)) {
-				consecutiveHandsOnCalls = 0;
-			}
-			const handsOnLimit = resolveHandsOnThreshold();
-			if (handsOnLimit > 0 && COORDINATOR_HANDS_ON_TOOLS.has(event.toolName)) {
-				if (consecutiveHandsOnCalls >= handsOnLimit) {
-					// One-time soft brake: remind Coordinator to delegate sustained work, then reset
-					// so legitimate urgent wrap-up / flag submission is NEVER permanently locked out.
-					consecutiveHandsOnCalls = 0;
-					return {
-						block: true,
-						reason: `[coordinator_guard] 你当前处于「总控 (general)」模式，已连续亲自执行 ${handsOnLimit} 次动手工具（bash/bg_exec/write/edit）且未调度子代理。轻量验证、提交 Flag 或挂起后台守护可亲自做，但持续分析/脚本解题请立刻用 spawn_subagent(mode="worker", async=true) 或 spawn_leader 并行委派给子代理，保持主控上下文清爽（若确属收尾必要动作，重新调用即可继续）。`,
-					};
-				}
-				consecutiveHandsOnCalls += 1;
-			}
 			if (maxTurns > 0 && turnsInRun > maxTurns) {
 				return {
 					block: true,

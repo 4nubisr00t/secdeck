@@ -94,8 +94,8 @@ after(async () => {
 	}
 });
 
-test("Hard depth <= 2 ceiling: gates spawn_leader / promote_to_leader / spawn_kb_scout strictly by depth", async () => {
-	assert.equal(subMod.MAX_ORCHESTRATION_DEPTH, 2);
+test("Recursive agent tree + runaway depth ceiling: workers branch recursively while spawn_leader stays depth-0 only", async () => {
+	assert.equal(subMod.MAX_ORCHESTRATION_DEPTH, 5);
 	assert.equal(subMod.canSpawnLeaderAtDepth(0), true);
 	assert.equal(subMod.canSpawnLeaderAtDepth(1), false);
 	assert.equal(subMod.canSpawnLeaderAtDepth(2), false);
@@ -125,8 +125,14 @@ test("Hard depth <= 2 ceiling: gates spawn_leader / promote_to_leader / spawn_kb
 	assert.equal(depth1Names.includes("spawn_leader"), false, "Depth-1 Leader must NEVER spawn another Leader");
 	assert.equal(depth1Names.includes("promote_to_leader"), false, "Depth-1 Leader must NEVER promote another Leader");
 
-	const depth2Tools = subMod.createSubagentTools(makeDeps(2));
-	assert.equal(depth2Tools.length, 0, "Depth-2 Worker must receive 0 spawning tools");
+	// Recursive tree ("一体两面"): depth-2 worker STILL receives spawn_subagent to branch divergent hypotheses,
+	// while the runaway safety ceiling (MAX_ORCHESTRATION_DEPTH = 5) stops infinite recursion cleanly.
+	const depth2Names = subMod.createSubagentTools(makeDeps(2)).map((t) => t.name);
+	assert.ok(depth2Names.includes("spawn_subagent"), "Depth-2 Worker can recursively spawn child branches");
+	assert.equal(depth2Names.includes("spawn_leader"), false);
+
+	const depthCeilingTools = subMod.createSubagentTools(makeDeps(subMod.MAX_ORCHESTRATION_DEPTH));
+	assert.equal(depthCeilingTools.length, 0, "Agents at runaway recursion ceiling must receive 0 spawning tools");
 
 	// Runtime enforcement: calling launchDomainLeader at depth 1 fails immediately without spawning
 	const blocked = await subMod.launchDomainLeader(makeDeps(1), {

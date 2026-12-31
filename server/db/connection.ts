@@ -337,6 +337,8 @@ export function applySchemaMigrations(): void {
 	ensureColumn("subagent_runs", "anchor_node_id", "TEXT");
 	ensureColumn("subagent_runs", "branch_node_id", "TEXT");
 	ensureColumn("subagent_runs", "spawn_mode", "TEXT NOT NULL DEFAULT 'deep_dive'");
+	ensureColumn("subagent_runs", "parent_run_id", "TEXT");
+	ensureColumn("subagent_runs", "depth", "INTEGER NOT NULL DEFAULT 1");
 
 	// Durable Workflow Resume: persist full step specs + original input
 	ensureColumn("workflow_runs", "spec_json", "TEXT");

@@ -148,6 +148,8 @@ export interface SubagentRunRow {
 	id: string;
 	workspace_id: string;
 	parent_session_id: string;
+	parent_run_id: string | null;
+	depth: number;
 	role: string;
 	task: string;
 	provider: string | null;

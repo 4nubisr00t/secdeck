@@ -110,6 +110,8 @@ export interface SubagentRun {
 	id: string;
 	workspace_id: string;
 	parent_session_id: string;
+	parent_run_id?: string | null;
+	depth?: number;
 	branch_node_id?: string | null;
 	role: string;
 	task: string;
