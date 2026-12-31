@@ -5,12 +5,21 @@ import {
 	createAgentSession,
 } from "@mariozechner/pi-coding-agent";
 import { installAssistantStreamGuard } from "../../hanako/lib/pi-sdk/stream-guard.js";
+import {
+	asProviderError,
+	classifyProviderFailure,
+	sanitizeProviderMessage,
+	type ProviderFailureCategory,
+} from "./provider-errors.js";
 import type {
 	AgentEngineAdapter,
 	EngineCreateSessionParams,
 	EnginePromptOptions,
 	EngineSessionHandle,
 } from "./agent-engine-adapter.js";
+
+export { classifyProviderFailure, sanitizeProviderMessage };
+export type { ProviderFailureCategory };
 
 class PiEngineSessionHandle implements EngineSessionHandle {
 	readonly engineId = "pi-sdk";
@@ -139,6 +148,18 @@ export class PiEngineAdapter implements AgentEngineAdapter {
 		}
 
 		installAssistantStreamGuard(session);
+		// Preserve x-opencode-session behavior above and wrap the final stream boundary with
+		// sanitized provider classification (429/transient vs 401/billing/context overflow).
+		if (session?.agent && typeof session.agent.streamFn === "function") {
+			const baseStreamWithHeaders = session.agent.streamFn;
+			session.agent.streamFn = async (model, context, options) => {
+				try {
+					return await baseStreamWithHeaders(model, context, options);
+				} catch (err) {
+					throw asProviderError(err, (model as { contextWindow?: number } | undefined)?.contextWindow);
+				}
+			};
+		}
 		return new PiEngineSessionHandle(session);
 	}
 }

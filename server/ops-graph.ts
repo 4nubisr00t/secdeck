@@ -11,6 +11,7 @@ import {
 	getPrimaryActivitySessionId,
 	getWorkspaceById,
 	listCapabilitiesByWorkspace,
+	listOpsBoardFacts,
 	listFrontierByWorkspace,
 	listOpsEdgesByWorkspace,
 	listOpsNodesByWorkspace,
@@ -133,6 +134,11 @@ function escapeHtml(src: string): string {
 }
 
 export class OpsGraphManager {
+	/** Newest-first three-layer Fact nodes for the live war board/canvas. */
+	getBoardFacts(workspaceId: string): OpsNodeRow[] {
+		return listOpsBoardFacts(workspaceId);
+	}
+
 	getScopeRootId(workspaceId: string): string {
 		return `scope_root_${workspaceId.slice(0, 8)}`;
 	}

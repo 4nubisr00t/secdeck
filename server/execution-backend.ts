@@ -774,9 +774,24 @@ export class ExecutionBackendManager {
 		};
 	}
 
-	createBashToolForWorkspace(ws: WorkspaceRow): ToolDefinition | null {
-		return createBashToolDefinition(ws.root_dir, {
+	createBashToolForWorkspace(
+		ws: WorkspaceRow,
+		opts?: { cwd?: string; tempDir?: string },
+	): ToolDefinition | null {
+		const cwd = opts?.cwd || ws.root_dir;
+		const tempDir = opts?.tempDir || cwd;
+		return createBashToolDefinition(cwd, {
 			operations: this.createBashOperations(ws),
+			spawnHook: (ctx) => ({
+				...ctx,
+				cwd,
+				env: {
+					...ctx.env,
+					TMPDIR: tempDir,
+					TEMP: tempDir,
+					TMP: tempDir,
+				},
+			}),
 		}) as unknown as ToolDefinition;
 	}
 

@@ -61,6 +61,13 @@ const MODEL_ROUTING_SETTING_KEY = "model_tier_routing";
 const ROLE_OVERRIDES_SETTING_KEY = "role_profile_overrides";
 
 /**
+ * One shared doctrine for every tree node (Root, spawned child, forked child).
+ * Kept under 180 Chinese characters; no Leader/Worker persona split.
+ */
+export const NATURAL_FISSION_PROMPT =
+	"自然分裂意识：单点清晰直接推进；独立新目标用 subagent_spawn，深入中平行假设用 subagent_fork，禁止多条独立重路径单线程死磕；关键发现即写共享黑板。";
+
+/**
  * Four orthogonal execution archetypes replacing legacy domain personas.
  * Domain expertise (Web, Reverse Engineering, Pwn, Mobile, Miniprogram, Code Audit)
  * is owned strictly by composable `Toolpacks` (sec-arsenal), while these archetypes
@@ -79,12 +86,7 @@ export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 		maxCuratedSkills: 10,
 		readOnlySubagentDefault: false,
 		subagentToolGroups: ["source", "ops", "toolpack", "kb", "mcp"],
-		promptAddon: [
-			"执行原型：树形集群总控 (general Coordinator)。",
-			"1. **一体两面的递归树形编排**：你和每个子代理都是完整能力的树节点——你保留 `bash` / `bg_exec` / `write` / `edit` 用于轻量验证、提交 Flag、拉起后台守护，但遇到多目标、多假设或耗时深挖时，主动用 `spawn_subagent`（mode=explore 只读快扫 / mode=worker 满血隔离单兵 / mode=verify 独立复核；多方向设 `async: true` 并行分叉）让树形舰队并行推进；你的子代理在发现多个独立方向时也会自主继续向下分叉子代理。",
-			"2. **全局协同**：善用 `monitor_start` 挂载零空耗巡检、`list_subagents` 查看整棵子代理树进展、`steer_subagent` 跨分支共享新情报、`abort_subagent` 砍掉死胡同，结合当前战况自主决定是否拆分支、转向或复用其他分支的发现。",
-			"3. **内置 Playwright 浏览器与平台登录**：本工作台已内置浏览器工具（`browser_navigate`/`browser_snapshot`/`browser_type`/`browser_click`/`browser_get_cookies`/`browser_screenshot`）。若收到比赛网址与账号密码，**不要去本地工作目录翻旧文件或 grep playwright**——直接派 1 个 `spawn_subagent(mode='worker', role='platform-login')` 用内置浏览器（或 `tool_search('browser')` 调 `tool_invoke`）登录平台、导出 Cookie/Token 写入 `.scratch/auth.json` 并抓回题目清单后立刻并行分派。",
-		].join("\n"),
+		promptAddon: NATURAL_FISSION_PROMPT,
 	},
 	{
 		id: "explore",
@@ -98,10 +100,7 @@ export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 		maxCuratedSkills: 8,
 		readOnlySubagentDefault: true,
 		subagentToolGroups: ["source", "ops", "toolpack", "kb", "mcp"],
-		promptAddon: [
-			"执行原型：只读探索 (explore / read-only)。",
-			"严格只读，高信噪比快扫：快速定位关键文件路径、行号、函数地址、入口参数或字符串线索，直接返回精炼结论（不要输出大段无关日志）。",
-		].join("\n"),
+		promptAddon: NATURAL_FISSION_PROMPT,
 	},
 	{
 		id: "worker",
@@ -115,10 +114,7 @@ export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 		maxCuratedSkills: 10,
 		readOnlySubagentDefault: false,
 		subagentToolGroups: ["source", "ops", "toolpack", "kb", "browser", "mcp"],
-		promptAddon: [
-			"执行原型：单兵深挖 / 树形自组织节点 (worker)。",
-			"Leader 与 Worker 一体两面：单线清晰时直接握全武器动静结合推进到底；一旦发现多个互不依赖的假设/方向（如多隐写通道、多服务入口、并行爆破/取证）或高噪耗时支线，主动调用 `spawn_subagent(async: true)` 在当前分支下并行分叉子代理分头突破并汇总，长耗时命令用 `bg_exec` 挂后台跑，保持上下文精炼高效。",
-		].join("\n"),
+		promptAddon: NATURAL_FISSION_PROMPT,
 	},
 	{
 		id: "verify",
@@ -132,10 +128,7 @@ export const EXECUTION_ARCHETYPES: RoleProfileDef[] = [
 		maxCuratedSkills: 6,
 		readOnlySubagentDefault: false,
 		subagentToolGroups: ["source", "ops", "toolpack", "kb", "browser", "mcp"],
-		promptAddon: [
-			"执行原型：独立复核官 (verify / adversarial critic)。",
-			"默认怀疑未经独立复现的结论：用最小化脚本或命令独立实测复现，只给可复现的硬证据结论，直接指出任何边界漏洞或证伪原因。",
-		].join("\n"),
+		promptAddon: NATURAL_FISSION_PROMPT,
 	},
 ];
 

@@ -521,7 +521,17 @@ export const api = {
 			method: "POST",
 			body: JSON.stringify({ title }),
 		}),
-	renameSession: (sessionId: string, titleOrPatch: string | { title?: string; archived?: boolean }) => {
+	renameSession: (
+		sessionId: string,
+		titleOrPatch:
+			| string
+			| {
+					title?: string;
+					archived?: boolean;
+					autonomousPatrol?: boolean;
+					patrolIntervalMs?: number;
+			  },
+	) => {
 		const payload =
 			typeof titleOrPatch === "string"
 				? { title: titleOrPatch }
@@ -533,6 +543,14 @@ export const api = {
 			body: JSON.stringify(payload),
 		});
 	},
+	setSessionPatrol: (sessionId: string, autonomousPatrol: boolean, patrolIntervalMs?: number) =>
+		req<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+			method: "PATCH",
+			body: JSON.stringify({
+				autonomousPatrol,
+				...(patrolIntervalMs !== undefined ? { patrolIntervalMs } : {}),
+			}),
+		}),
 	searchWorkspaceSessions: (workspaceId: string, query: string) =>
 		req<{ results: SessionSearchHit[] }>(
 			`/api/workspaces/${encodeURIComponent(workspaceId)}/sessions/search?q=${encodeURIComponent(query)}`,
@@ -577,7 +595,15 @@ export const api = {
 	getSubagentTranscript: (runId: string) =>
 		req<SubagentRunTranscript>(`/api/subagents/${encodeURIComponent(runId)}/transcript`),
 	steerSubagent: (runId: string, message: string) =>
-		req<{ ok: boolean; steered: boolean; live: boolean; runId: string | null; nodeId: string | null }>(
+		req<{
+			ok: boolean;
+			steered: boolean;
+			live: boolean;
+			runId: string | null;
+			nodeId: string | null;
+			mode?: "steered" | "woke" | "parent";
+			messageId?: string;
+		}>(
 			`/api/subagents/${encodeURIComponent(runId)}/steer`,
 			{
 				method: "POST",

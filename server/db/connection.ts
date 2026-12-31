@@ -34,6 +34,8 @@ db.exec(`
     provider TEXT,
     model TEXT,
     thinking_level TEXT DEFAULT 'medium',
+    autonomous_patrol INTEGER NOT NULL DEFAULT 0,
+    patrol_interval_ms INTEGER NOT NULL DEFAULT 180000,
     archived INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -55,7 +57,10 @@ db.exec(`
     ended_at INTEGER,
     anchor_node_id TEXT,
     branch_node_id TEXT,
-    spawn_mode TEXT NOT NULL DEFAULT 'deep_dive'
+    spawn_mode TEXT NOT NULL DEFAULT 'spawn',
+    forked_from_run_id TEXT,
+    working_dir TEXT,
+    skill_name TEXT
   );
 
   CREATE TABLE IF NOT EXISTS audit_logs (
@@ -315,6 +320,8 @@ export function applySchemaMigrations(): void {
 	ensureColumn("mcp_servers", "last_error_json", "TEXT NOT NULL DEFAULT '{}'");
 	ensureColumn("mcp_servers", "oauth_json", "TEXT NOT NULL DEFAULT '{}'");
 	ensureColumn("sessions", "role_profile", "TEXT NOT NULL DEFAULT 'general'");
+	ensureColumn("sessions", "autonomous_patrol", "INTEGER NOT NULL DEFAULT 0");
+	ensureColumn("sessions", "patrol_interval_ms", "INTEGER NOT NULL DEFAULT 180000");
 	ensureColumn("provider_configs", "headers_json", "TEXT NOT NULL DEFAULT '{}'");
 	ensureColumn("enabled_models", "max_tokens", "INTEGER NOT NULL DEFAULT 8192");
 	ensureColumn("enabled_models", "vision", "INTEGER NOT NULL DEFAULT 0");
@@ -336,7 +343,10 @@ export function applySchemaMigrations(): void {
 
 	ensureColumn("subagent_runs", "anchor_node_id", "TEXT");
 	ensureColumn("subagent_runs", "branch_node_id", "TEXT");
-	ensureColumn("subagent_runs", "spawn_mode", "TEXT NOT NULL DEFAULT 'deep_dive'");
+	ensureColumn("subagent_runs", "spawn_mode", "TEXT NOT NULL DEFAULT 'spawn'");
+	ensureColumn("subagent_runs", "forked_from_run_id", "TEXT");
+	ensureColumn("subagent_runs", "working_dir", "TEXT");
+	ensureColumn("subagent_runs", "skill_name", "TEXT");
 	ensureColumn("subagent_runs", "parent_run_id", "TEXT");
 	ensureColumn("subagent_runs", "depth", "INTEGER NOT NULL DEFAULT 1");
 

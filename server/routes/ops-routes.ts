@@ -64,7 +64,13 @@ const VALID_FRONTIER_STATES = new Set<FrontierState>([
 	"out_of_scope",
 	"waived",
 ]);
-const VALID_SPAWN_MODES = new Set<SubagentSpawnMode>(["deep_dive", "verify", "parallel_explore"]);
+const VALID_SPAWN_MODES = new Set<SubagentSpawnMode>([
+	"spawn",
+	"fork",
+	"deep_dive",
+	"verify",
+	"parallel_explore",
+]);
 
 export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 	const { runtime } = ctx;
@@ -92,14 +98,8 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		return created.id;
 	};
 
-	const makeNodeRunnerDeps = (ws: WorkspaceRow, parentSessionId: string): SubagentRunnerDeps => ({
-		workspaceId: ws.id,
-		parentSessionId,
-		agentFactory: runtime.agentFactory,
-		deferredCoordinator: runtime.deferredCoordinator,
-		emitToParent: (event) => runtime.broadcastWorkspaceEvent(ws.id, event),
-		broadcastWorkspaceEvent: (workspaceId, event) => runtime.broadcastWorkspaceEvent(workspaceId, event),
-	});
+	const makeNodeRunnerDeps = (ws: WorkspaceRow, parentSessionId: string): SubagentRunnerDeps =>
+		runtime.createSubagentRunnerDeps({ workspaceId: ws.id, parentSessionId });
 
 	const createOrUpdateOpsGroup = (
 		workspaceId: string,
@@ -356,11 +356,16 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 			readOnly?: boolean;
 			timeoutSeconds?: number;
 			async?: boolean;
+			fork?: boolean;
+			skill?: string;
+			model_tier?: string;
 			parentSessionId?: string;
 			anchorNodeId?: string;
 			branchTitle?: string;
 		};
-		const spawnMode: SubagentSpawnMode = VALID_SPAWN_MODES.has(body.spawnMode as SubagentSpawnMode)
+		const spawnMode: SubagentSpawnMode = body.fork
+			? "fork"
+			: VALID_SPAWN_MODES.has(body.spawnMode as SubagentSpawnMode)
 			? (body.spawnMode as SubagentSpawnMode)
 			: "deep_dive";
 		const role = body.role?.trim() || (spawnMode === "verify" ? "verifier" : "branch-explorer");
@@ -386,6 +391,10 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 			readOnly: body.readOnly,
 			timeoutSeconds: body.timeoutSeconds,
 			async: body.async !== false,
+			run_in_background: body.async !== false,
+			fork: body.fork || spawnMode === "fork",
+			skill: body.skill,
+			model_tier: body.model_tier,
 			anchorNodeId,
 			branchTitle: body.branchTitle,
 		});

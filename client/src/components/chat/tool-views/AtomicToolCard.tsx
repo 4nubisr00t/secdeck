@@ -106,10 +106,12 @@ const CANVAS_TOOL_LABELS: Record<string, string> = {
 };
 
 const SUBAGENT_TOOL_LABELS: Record<string, string> = {
-	spawn_subagent: "委派子代理",
-	steer_subagent: "纠偏子代理",
-	abort_subagent: "中止子代理",
-	list_subagents: "子代理列表",
+	subagent_spawn: "派生子代理",
+	subagent_fork: "分叉子代理",
+	send_message: "发消息给子代理",
+	interrupt_agent: "中止子代理当前轮次",
+	list_agents: "子代理树",
+	peek_agent: "查看子代理轨迹",
 };
 
 const FILE_ACTION_LABELS: Record<string, string> = {
@@ -1185,7 +1187,7 @@ export function SubagentToolView({ tool, open, onToggle }: ToolViewProps) {
 				</div>
 			) : null}
 
-			{output && tool.name !== "spawn_subagent" ? (
+			{output && tool.name !== "subagent_spawn" && tool.name !== "subagent_fork" ? (
 				<pre className="tool-mcp-json" style={{ whiteSpace: "pre-wrap" }}>
 					{clipForDisplay(output, 3000)}
 				</pre>
@@ -1417,10 +1419,12 @@ export function classifyToolView(name: string): ToolViewKind {
 		return "mcp";
 	}
 	if (
-		lower === "spawn_subagent" ||
-		lower === "steer_subagent" ||
-		lower === "abort_subagent" ||
-		lower === "list_subagents" ||
+		lower === "subagent_spawn" ||
+		lower === "subagent_fork" ||
+		lower === "send_message" ||
+		lower === "interrupt_agent" ||
+		lower === "list_agents" ||
+		lower === "peek_agent" ||
 		hasToken(["subagent"])
 	) {
 		return "subagent";

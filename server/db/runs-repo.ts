@@ -24,6 +24,9 @@ export function insertSubagentRun(input: {
 	anchor_node_id?: string | null;
 	branch_node_id?: string | null;
 	spawn_mode?: SubagentSpawnMode;
+	forked_from_run_id?: string | null;
+	working_dir?: string | null;
+	skill_name?: string | null;
 }): SubagentRunRow {
 	const id = input.id || `sub_${crypto.randomUUID().slice(0, 10)}`;
 	const now = Date.now();
@@ -31,9 +34,9 @@ export function insertSubagentRun(input: {
 	db.prepare(`
     INSERT INTO subagent_runs (
       id, workspace_id, parent_session_id, parent_run_id, depth, role, task, provider, model, status, session_file,
-      anchor_node_id, branch_node_id, spawn_mode, started_at
+      anchor_node_id, branch_node_id, spawn_mode, forked_from_run_id, working_dir, skill_name, started_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
 		id,
 		input.workspace_id,
@@ -47,7 +50,10 @@ export function insertSubagentRun(input: {
 		input.session_file ?? null,
 		input.anchor_node_id ?? null,
 		input.branch_node_id ?? null,
-		input.spawn_mode ?? "deep_dive",
+		input.spawn_mode ?? "spawn",
+		input.forked_from_run_id ?? null,
+		input.working_dir ?? null,
+		input.skill_name ?? null,
 		now,
 	);
 	return getSubagentRunById(id)!;
@@ -63,6 +69,7 @@ export function updateSubagentRun(
 		Pick<
 			SubagentRunRow,
 			| "status"
+			| "task"
 			| "session_file"
 			| "summary"
 			| "error"
@@ -72,6 +79,9 @@ export function updateSubagentRun(
 			| "anchor_node_id"
 			| "branch_node_id"
 			| "spawn_mode"
+			| "forked_from_run_id"
+			| "working_dir"
+			| "skill_name"
 		>
 	>,
 ): SubagentRunRow | undefined {
@@ -79,11 +89,13 @@ export function updateSubagentRun(
 	if (!cur) return undefined;
 	db.prepare(`
     UPDATE subagent_runs
-    SET status = ?, session_file = ?, summary = ?, error = ?, ended_at = ?, provider = ?, model = ?,
-        anchor_node_id = ?, branch_node_id = ?, spawn_mode = ?
+    SET status = ?, task = ?, session_file = ?, summary = ?, error = ?, ended_at = ?, provider = ?, model = ?,
+        anchor_node_id = ?, branch_node_id = ?, spawn_mode = ?, forked_from_run_id = ?,
+        working_dir = ?, skill_name = ?
     WHERE id = ?
   `).run(
 		patch.status ?? cur.status,
+		patch.task !== undefined ? patch.task : cur.task,
 		patch.session_file !== undefined ? patch.session_file : cur.session_file,
 		patch.summary !== undefined ? patch.summary : cur.summary,
 		patch.error !== undefined ? patch.error : cur.error,
@@ -92,7 +104,10 @@ export function updateSubagentRun(
 		patch.model !== undefined ? patch.model : cur.model,
 		patch.anchor_node_id !== undefined ? patch.anchor_node_id : cur.anchor_node_id,
 		patch.branch_node_id !== undefined ? patch.branch_node_id : cur.branch_node_id,
-		patch.spawn_mode ?? cur.spawn_mode ?? "deep_dive",
+		patch.spawn_mode ?? cur.spawn_mode ?? "spawn",
+		patch.forked_from_run_id !== undefined ? patch.forked_from_run_id : cur.forked_from_run_id,
+		patch.working_dir !== undefined ? patch.working_dir : cur.working_dir,
+		patch.skill_name !== undefined ? patch.skill_name : cur.skill_name,
 		id,
 	);
 	return getSubagentRunById(id);

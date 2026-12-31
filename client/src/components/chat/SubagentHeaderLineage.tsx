@@ -122,6 +122,8 @@ function CatalogRows({
 				const durationLabel = formatCompactDuration(run.started_at, run.ended_at, now);
 				const secondaryParts = [
 					statusText(run.status),
+					run.spawn_mode === "fork" ? "FORK" : null,
+					(run.depth ?? 1) >= 2 ? `L${run.depth}+` : null,
 					run.status === "running" && prog?.toolName ? prog.toolName : null,
 					run.model ? run.model : null,
 					hasChildren ? `${childEntries.length} 子分支` : null,
@@ -190,8 +192,10 @@ function CatalogRows({
 								</span>
 								<span className="dsh-sub-metrics">
 									<span className="dsh-sub-metric-top">
-										{(run.depth ?? 1) > 1
-											? `L${run.depth}`
+										{(run.depth ?? 1) >= 2
+											? "L2+"
+											: run.spawn_mode === "fork"
+												? "FORK"
 											: run.status === "running"
 												? "LIVE"
 												: run.status === "completed"

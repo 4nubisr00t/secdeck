@@ -1,6 +1,7 @@
 import type { Hono } from "hono";
 import {
 	getSessionById,
+	getSubagentRunById,
 	getWorkspaceById,
 	listDeferredTasksBySession,
 	listSessionsByWorkspace,
@@ -15,7 +16,7 @@ import {
 	exportSubagentBundle,
 	parseExportQueryOptions,
 } from "../session-exporter.js";
-import { abortSubagentRun, getSubagentRunTranscript, steerNodeSubagent } from "../subagent-runner.js";
+import { abortSubagentRun, getSubagentRunTranscript, sendMessageToAgent, steerNodeSubagent } from "../subagent-runner.js";
 import type { RouteContext } from "./context.js";
 
 export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
@@ -162,6 +163,10 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 		const body = (await c.req.json().catch(() => ({}))) as {
 			title?: string;
 			archived?: boolean | number;
+			autonomousPatrol?: boolean | number;
+			autonomous_patrol?: boolean | number;
+			patrolIntervalMs?: number;
+			patrol_interval_ms?: number;
 		};
 		const patch: { title?: string; archived?: number } = {};
 		if (body.title !== undefined) {
@@ -173,7 +178,18 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 		if (body.archived !== undefined) {
 			patch.archived = body.archived ? 1 : 0;
 		}
-		const updated = updateSession(id, patch);
+		const patrolEnabled = body.autonomousPatrol ?? body.autonomous_patrol;
+		const intervalRaw = body.patrolIntervalMs ?? body.patrol_interval_ms;
+		if (intervalRaw !== undefined && (!Number.isFinite(Number(intervalRaw)) || Number(intervalRaw) < 10_000)) {
+			return c.json({ error: "patrolIntervalMs must be >= 10000" }, 400);
+		}
+		const updated =
+			patrolEnabled !== undefined || intervalRaw !== undefined
+				? runtime.updateSessionPatrol(id, {
+						...(patrolEnabled !== undefined ? { autonomousPatrol: Boolean(patrolEnabled) } : {}),
+						...(intervalRaw !== undefined ? { patrolIntervalMs: Number(intervalRaw) } : {}),
+					})
+				: updateSession(id, patch);
 		if (!updated) return c.json({ error: "Session not found" }, 404);
 		return c.json({ session: updated });
 	});
@@ -298,9 +314,29 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 		const body = (await c.req.json().catch(() => ({}))) as { message?: string };
 		const message = typeof body.message === "string" ? body.message.trim() : "";
 		if (!message) return c.json({ error: "message is required" }, 400);
-		const res = await steerNodeSubagent(runId, message, { recordHint: true, author: "human" });
-		if (!res.runId) return c.json({ error: "Subagent run not found" }, 404);
-		return c.json({ ok: res.steered, ...res });
+		const run = getSubagentRunById(runId);
+		if (!run) return c.json({ error: "Subagent run not found" }, 404);
+		const deps = runtime.createSubagentRunnerDeps({
+			workspaceId: run.workspace_id,
+			parentSessionId: run.parent_session_id,
+			parentRunId: run.parent_run_id,
+			depth: run.depth,
+		});
+		const res = await sendMessageToAgent(deps, {
+			agent_id: runId,
+			message,
+			from_run_id: run.parent_run_id ?? null,
+		});
+		if (!res.ok) return c.json({ error: res.error || "message not delivered" }, 502);
+		return c.json({
+			ok: true,
+			steered: res.mode === "steered",
+			live: res.mode !== "woke",
+			runId: res.runId ?? runId,
+			nodeId: run.branch_node_id ?? null,
+			mode: res.mode,
+			messageId: res.messageId,
+		});
 	});
 
 	app.post("/api/subagents/:runId/abort", async (c) => {

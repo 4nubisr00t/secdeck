@@ -535,6 +535,31 @@ export class SkillRegistry {
 		};
 	}
 
+	/** Exact single-skill lookup for per-node binding (never injects the whole skill index). */
+	getSingleSkill(
+		workspaceId: string,
+		name: string,
+	): { name: string; description: string; filePath: string; enabled: boolean; content: string } | null {
+		const clean = String(name || "").trim().toLowerCase();
+		if (!clean) return null;
+		const { skills } = this.listWorkspaceSkillBundles(workspaceId);
+		const target = skills.find((s) => s.name.toLowerCase() === clean);
+		if (!target) return null;
+		let content = "";
+		try {
+			content = fs.readFileSync(target.filePath, "utf8");
+		} catch {
+			content = "";
+		}
+		return {
+			name: target.name,
+			description: target.description,
+			filePath: target.filePath,
+			enabled: Boolean(target.enabled),
+			content: content.length > 16_000 ? `${content.slice(0, 16_000)}\n...[truncated]` : content,
+		};
+	}
+
 	getEnabledPiSkills(workspaceId: string): LoadSkillsResult {
 		const { skills } = this.listWorkspaceSkillBundles(workspaceId);
 		const piSkills: Skill[] = skills

@@ -130,6 +130,8 @@ export interface SessionRow {
 	model: string | null;
 	thinking_level: string | null;
 	role_profile: string;
+	autonomous_patrol: number;
+	patrol_interval_ms: number;
 	archived: number;
 	created_at: number;
 	updated_at: number;
@@ -163,6 +165,9 @@ export interface SubagentRunRow {
 	anchor_node_id: string | null;
 	branch_node_id: string | null;
 	spawn_mode: SubagentSpawnMode;
+	forked_from_run_id: string | null;
+	working_dir: string | null;
+	skill_name: string | null;
 }
 
 export interface AuditLogRow {

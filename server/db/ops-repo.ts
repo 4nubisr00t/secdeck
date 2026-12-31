@@ -234,6 +234,35 @@ export function listOpsNodesByWorkspace(workspaceId: string): OpsNodeRow[] {
 	);
 }
 
+/** Three-layer Fact nodes (meta_json.fact === true), newest first. */
+export function listOpsBoardFacts(workspaceId: string): OpsNodeRow[] {
+	const rows = toPlainList<OpsNodeRow>(
+		db
+			.prepare(
+				"SELECT * FROM ops_nodes WHERE workspace_id = ? AND meta_json LIKE '%\"fact\":true%' ORDER BY updated_at DESC",
+			)
+			.all(workspaceId),
+	);
+	return rows.filter((row) => {
+		try {
+			return (JSON.parse(row.meta_json || "{}") as { fact?: unknown }).fact === true;
+		} catch {
+			return false;
+		}
+	});
+}
+
+export function listOpsBoardFactsByRun(workspaceId: string, runId: string): OpsNodeRow[] {
+	return listOpsBoardFacts(workspaceId).filter((row) => {
+		try {
+			const meta = JSON.parse(row.meta_json || "{}") as { runId?: unknown };
+			return meta.runId === runId || row.subagent_run_id === runId;
+		} catch {
+			return row.subagent_run_id === runId;
+		}
+	});
+}
+
 export function getOpsNodeById(id: string): OpsNodeRow | undefined {
 	return toPlain<OpsNodeRow>(db.prepare("SELECT * FROM ops_nodes WHERE id = ?").get(id));
 }

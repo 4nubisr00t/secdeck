@@ -152,7 +152,7 @@ test("PiEngineAdapter real session active tools: NEVER strips customTools when b
 			emitToParent: () => {},
 		});
 
-	// 1. Coordinator ("general"): MUST expose read/ls/grep/find + spawn_subagent/monitor_start/bg_exec/tool_search/tool_invoke, NO foreground bash
+	// 1. Root ("general"): unified tree tool table exposes read/ls/grep/find + subagent_spawn/monitor_start/bg_exec/tool_search/tool_invoke
 	const coordCreated = await runtime.agentFactory.createSession({
 		mode: "main",
 		workspace: ws,
@@ -168,7 +168,8 @@ test("PiEngineAdapter real session active tools: NEVER strips customTools when b
 	assert.ok(coordTools.has("read"), "general must have read");
 	assert.ok(coordTools.has("ls"), "general must have ls");
 	assert.ok(coordTools.has("grep"), "general must have safe grep");
-	assert.ok(coordTools.has("spawn_subagent"), "general MUST have spawn_subagent");
+	assert.ok(coordTools.has("subagent_spawn"), "general MUST have subagent_spawn");
+	assert.equal(coordTools.has("spawn_subagent"), false, "legacy alias must not be exposed");
 	assert.ok(coordTools.has("monitor_start"), "general MUST have monitor_start");
 	assert.ok(coordTools.has("bash"), "general retains full bash execution capability");
 	assert.ok(coordTools.has("bg_exec"), "general retains bg_exec for daemons/auto-submitters");
@@ -197,7 +198,7 @@ test("PiEngineAdapter real session active tools: NEVER strips customTools when b
 	assert.equal(loadedChild?.parent_run_id, parentRun.id);
 	assert.equal(loadedChild?.depth, 2);
 
-	// 2. Hands-on Worker ("worker"): MUST expose bash/pty_start/pty_send/spawn_subagent/board_commit_fact/tool_search
+	// 2. Hands-on Worker ("worker"): MUST expose bash/pty_start/pty_send/subagent_spawn/board_commit_fact/tool_search
 	const workerCreated = await runtime.agentFactory.createSession({
 		mode: "main",
 		workspace: ws,
@@ -213,7 +214,8 @@ test("PiEngineAdapter real session active tools: NEVER strips customTools when b
 	assert.ok(workerTools.has("bash"), "worker MUST have bash");
 	assert.ok(workerTools.has("pty_start"), "worker MUST have pty_start");
 	assert.ok(workerTools.has("pty_send"), "worker MUST have pty_send");
-	assert.ok(workerTools.has("spawn_subagent"), "worker MUST have spawn_subagent");
+	assert.ok(workerTools.has("subagent_spawn"), "worker MUST have subagent_spawn");
+	assert.equal(workerTools.has("spawn_subagent"), false, "worker must not see legacy alias");
 	assert.ok(workerTools.has("board_commit_fact"), "worker MUST have board_commit_fact");
 	assert.ok(workerTools.has("tool_search"), "worker MUST have tool_search");
 	assert.ok(workerTools.has("tool_invoke"), "worker MUST have tool_invoke");

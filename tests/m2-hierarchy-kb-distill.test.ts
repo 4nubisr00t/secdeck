@@ -1,5 +1,5 @@
 // M2 Architecture Verification Suite:
-// - Recursive tree depth ceiling & spawn_subagent availability (MAX_ORCHESTRATION_DEPTH = 5)
+// - Recursive tree depth ceiling & canonical tree tool availability (MAX_ORCHESTRATION_DEPTH = 5)
 // - Role-tiered Skill index (starter=0, leader<=12, worker<=2) + Pack-as-Pure-Router
 // - Command-Chain `request-deep-dive` API routing to the owning leader
 import assert from "node:assert/strict";
@@ -92,7 +92,7 @@ after(async () => {
 	}
 });
 
-test("Recursive agent tree + runaway depth ceiling: spawn_subagent branches recursively up to MAX_ORCHESTRATION_DEPTH", async () => {
+test("Recursive agent tree + runaway depth ceiling: canonical subagent tools branch recursively up to MAX_ORCHESTRATION_DEPTH", async () => {
 	assert.equal(subMod.MAX_ORCHESTRATION_DEPTH, 5);
 
 	const ws = dbMod.listWorkspaces()[0];
@@ -109,16 +109,22 @@ test("Recursive agent tree + runaway depth ceiling: spawn_subagent branches recu
 	});
 
 	const depth0Names = subMod.createSubagentTools(makeDeps(0)).map((t) => t.name);
-	assert.ok(depth0Names.includes("spawn_subagent"));
-	assert.ok(depth0Names.includes("list_subagents"));
+	assert.deepEqual(
+		depth0Names,
+		["subagent_spawn", "subagent_fork", "send_message", "interrupt_agent", "list_agents", "peek_agent"],
+		"only the six canonical primitives are exposed",
+	);
+	assert.equal(depth0Names.includes("spawn_subagent"), false);
+	assert.equal(depth0Names.includes("list_subagents"), false);
 
 	const depth1Names = subMod.createSubagentTools(makeDeps(1)).map((t) => t.name);
-	assert.ok(depth1Names.includes("spawn_subagent"));
+	assert.ok(depth1Names.includes("subagent_spawn"));
+	assert.ok(depth1Names.includes("subagent_fork"));
 
-	// Recursive tree ("一体两面"): depth-2 worker STILL receives spawn_subagent to branch divergent hypotheses,
+	// Recursive tree ("一体两面"): depth-2 worker STILL receives subagent_spawn/subagent_fork,
 	// while the runaway safety ceiling (MAX_ORCHESTRATION_DEPTH = 5) stops infinite recursion cleanly.
 	const depth2Names = subMod.createSubagentTools(makeDeps(2)).map((t) => t.name);
-	assert.ok(depth2Names.includes("spawn_subagent"), "Depth-2 Worker can recursively spawn child branches");
+	assert.ok(depth2Names.includes("subagent_spawn"), "Depth-2 Worker can recursively spawn child branches");
 
 	const depthCeilingTools = subMod.createSubagentTools(makeDeps(subMod.MAX_ORCHESTRATION_DEPTH));
 	assert.equal(depthCeilingTools.length, 0, "Agents at runaway recursion ceiling must receive 0 spawning tools");

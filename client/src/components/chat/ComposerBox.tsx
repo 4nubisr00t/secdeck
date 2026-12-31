@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
+import { api } from "../../api";
 import type { PromptImageAttachment, RoleProfileDef, ThinkingLevel } from "../../types";
 import { SelectPopover } from "../common/SelectPopover";
 import { IconSendVector, IconSolo, IconSwarm } from "../icons/SecDeckIcons";
@@ -98,6 +99,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 ) {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
+	const setSessions = useWorkbenchStore((s) => s.setSessions);
 	const workspaces = useWorkbenchStore((s) => s.workspaces);
 	const sessions = useWorkbenchStore((s) => s.sessions);
 	const models = useWorkbenchStore((s) => s.models);
@@ -132,6 +134,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 	const [menuIndex, setMenuIndex] = useState(0);
 	const [draftChip, setDraftChip] = useState<string | null>(null);
 	const [todoExpanded, setTodoExpanded] = useState(false);
+	const [patrolBusy, setPatrolBusy] = useState(false);
 
 	const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -534,6 +537,28 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 	const execBackendLabel =
 		workspace?.exec_backend === "wsl" ? "WSL" : workspace?.exec_backend === "docker" ? "Docker" : "Host";
 	const execTone = workspaceExecStatus && !workspaceExecStatus.ready ? " warn" : " ok";
+	const patrolEnabled = Boolean(session?.autonomous_patrol);
+	async function handleTogglePatrol() {
+		if (!session || patrolBusy || isStreaming) return;
+		setPatrolBusy(true);
+		try {
+			const res = await api.setSessionPatrol(
+				session.id,
+				!patrolEnabled,
+				session.patrol_interval_ms || 180_000,
+			);
+			setSessions((prev) => prev.map((s) => (s.id === res.session.id ? res.session : s)));
+			showToast(
+				res.session.autonomous_patrol
+					? `已开启无人值守巡板（每 ${Math.round((res.session.patrol_interval_ms || 180_000) / 1000)} 秒，仅在有活跃子代理且 Root 空闲时唤醒）`
+					: "已关闭无人值守巡板",
+			);
+		} catch (err) {
+			showToast(`切换巡板失败：${err instanceof Error ? err.message : String(err)}`);
+		} finally {
+			setPatrolBusy(false);
+		}
+	}
 	const placeholder = !session
 		? "请先选择或新建会话..."
 		: isStreaming
@@ -745,7 +770,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 								className={`canvas-scope-btn${isSoloMode ? " is-active" : ""}`}
 								aria-pressed={isSoloMode}
 								disabled={!session || isStreaming}
-								title="自动执刀（Scale-From-One 默认）：单点直接执刀零多余指挥开销，遇到并行探索/多分支假设时自动调用 spawn_subagent 动态扩编"
+								title="自动执刀（Scale-From-One 默认）：单点直接执刀零多余指挥开销，遇到并行探索/多分支假设时自动调用 subagent_spawn / subagent_fork 动态扩编"
 								style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "0 9px" }}
 								onClick={() => {
 									if (!isSoloMode) onSelectRoleProfile("worker");
@@ -799,6 +824,26 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 								<GlobeLock size={11.5} strokeWidth={1.8} aria-hidden="true" />
 							)}
 							<span>{webSearchEnabled ? "联网" : "离线"}</span>
+						</button>
+						<button
+							type="button"
+							id="btnAutonomousPatrolToggle"
+							className={`env-badge patrol-toggle${patrolEnabled ? " is-on" : " is-off"}`}
+							aria-pressed={patrolEnabled}
+							disabled={!session || isStreaming || patrolBusy}
+							style={{
+								opacity: patrolEnabled ? 1 : 0.68,
+								borderColor: patrolEnabled ? "var(--accent, #2dd4bf)" : undefined,
+							}}
+							title={
+								patrolEnabled
+									? "无人值守巡板已开启：仅当存在 ≥1 个运行中子代理且 Root 空闲时按间隔投递 <80 行 War Board；0 活跃子代理时 0 Token 静默。点击关闭"
+									: "开启无人值守巡板：事件驱动始终开启；此开关只控制定时巡检心跳"
+							}
+							onClick={() => void handleTogglePatrol()}
+						>
+							<span className={`dsh-state-dot is-${patrolEnabled ? "running" : "inactive"}`} />
+							<span>{patrolBusy ? "巡板…" : patrolEnabled ? "巡板" : "巡板关"}</span>
 						</button>
 					</div>
 

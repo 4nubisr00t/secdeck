@@ -3,6 +3,10 @@ import {
 	type AgentSession,
 	type AuthStorage,
 	DefaultResourceLoader,
+	createEditToolDefinition,
+	createLsToolDefinition,
+	createReadToolDefinition,
+	createWriteToolDefinition,
 	type ExtensionFactory,
 	type ModelRegistry,
 	type SessionManager,
@@ -11,7 +15,7 @@ import {
 } from "@mariozechner/pi-coding-agent";
 import type { ApprovalGateway } from "./approval-gateway.js";
 import type { BgProcessManager } from "./bg-process-manager.js";
-import { createBoardCommitTool } from "./board-protocol.js";
+import { createBoardCommitTool, createBoardDocTool, createBoardRecallTool } from "./board-protocol.js";
 import type { BrowserManager } from "./browser-manager.js";
 import { PI_AGENT_DIR } from "./config.js";
 import { type WorkspaceRow, getWorkspaceById } from "./db.js";
@@ -92,7 +96,7 @@ export interface CreateUnifiedSessionOptions {
 	readOnly?: boolean;
 	/** Override tool groups assembled for subagent/workflow sessions. */
 	toolGroups?: ToolGroup[];
-	/** Extra custom tools (e.g., spawn_subagent for main sessions only). */
+	/** Extra custom tools (e.g., canonical subagent_spawn/fork for tree nodes). */
 	extraTools?: ToolDefinition[];
 	/** Override runtime guard limits. */
 	guards?: RuntimeGuardsOptions;
@@ -117,6 +121,10 @@ const ALL_MAIN_TOOL_GROUPS: ToolGroup[] = [
 ];
 
 export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
+	"read",
+	"write",
+	"edit",
+	"ls",
 	"bash",
 	"grep",
 	"find",
@@ -129,8 +137,14 @@ export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 	"pty_send",
 	"pty_read",
 	"pty_stop",
-	"spawn_subagent",
-	"list_subagents",
+	"subagent_spawn",
+	"subagent_fork",
+	"send_message",
+	"interrupt_agent",
+	"list_agents",
+	"peek_agent",
+	"board_recall",
+	"board_doc",
 	"web_search",
 	"web_fetch",
 ]);
@@ -138,17 +152,30 @@ export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
 /**
  * Coordinator ("大管家") direct toolset for multi-target Swarm mode (`general`).
  * Retains full execution capability (`bash`, `bg_exec`, `write`, `edit`) alongside recursive
- * tree delegation (`spawn_subagent`, `steer_subagent`) — zero mechanical hands-on handcuffs.
+ * tree delegation (`subagent_spawn`, `subagent_fork`, `send_message`, `interrupt_agent`)
  */
 export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
+	"read",
+	"write",
+	"edit",
+	"ls",
 	"bash",
 	"grep",
 	"find",
 	"board_commit_fact",
-	"spawn_subagent",
-	"list_subagents",
-	"steer_subagent",
-	"abort_subagent",
+	"subagent_spawn",
+	"subagent_fork",
+	"send_message",
+	"interrupt_agent",
+	"list_agents",
+	"peek_agent",
+	"board_recall",
+	"board_doc",
+	"structured_output",
+	"pty_start",
+	"pty_send",
+	"pty_read",
+	"pty_stop",
 	"bg_exec",
 	"bg_status",
 	"bg_stop",
@@ -195,6 +222,15 @@ export class AgentSessionFactory {
 		return this.engineAdapter;
 	}
 
+	/** Resolve a stronger/faster model tier for fork escalation (`model_tier: "strong" | "fast"`). */
+	resolveTierModel(tier: "strong" | "fast"): { provider: string; id: string; model: string } | undefined {
+		const mapped = tier === "strong" ? "reasoning" : "fast";
+		const model = resolveModelWithOverflow(this.deps.modelRegistry, mapped, (p) =>
+			sharedRunScheduler.isProviderSaturatedOrCooling(p),
+		);
+		return model ? { provider: model.provider, id: model.id, model: model.id } : undefined;
+	}
+
 	async releaseRunResources(workspaceId: string, runId: string): Promise<void> {
 		await this.deps.browserManager.closeOwner(workspaceId, runId);
 	}
@@ -208,7 +244,8 @@ export class AgentSessionFactory {
 		const profile = resolved.profile;
 		const effectiveFocusPacks = resolved.focusPacks.length > 0 ? resolved.focusPacks : undefined;
 
-		const isCoordinator = isCoordinatorTopology(opts.mode, profile.id);
+		// Unified tree doctrine: no Leader/Worker personality or tool-table caste.
+		const isCoordinator = false;
 		const isReadOnly =
 			opts.mode === "main"
 				? false
@@ -254,7 +291,7 @@ export class AgentSessionFactory {
 
 		// 2. Tool groups resolution
 		const toolGroups = new Set<ToolGroup>(
-			opts.mode === "main"
+			opts.mode === "main" || !isReadOnly
 				? ALL_MAIN_TOOL_GROUPS
 				: opts.toolGroups ?? profile.subagentToolGroups,
 		);
@@ -266,9 +303,6 @@ export class AgentSessionFactory {
 		const settingsManager = SettingsManager.create(ws.root_dir, PI_AGENT_DIR);
 		// When role-tiered skill index is active (v4), keep Pi's built-in skillsOverride empty
 		// so only the compact curated <role_skill_index> is injected (0 for starter, <=12 leader, <=2 worker).
-		const effectiveHierarchyTier: SkillTier =
-			opts.hierarchyTier ??
-			(opts.mode === "main" ? "leader" : profile.id === "general" ? "leader" : "worker");
 		const enabledSkills = { skills: [], diagnostics: [] };
 
 		const defaultGuards: RuntimeGuardsOptions = {
@@ -285,6 +319,9 @@ export class AgentSessionFactory {
 			createRuntimeGuardsExtensionFactory({ ...defaultGuards, ...opts.guards }),
 			createCompactionGuardExtensionFactory({
 				enableProactiveCompact: opts.mode === "main",
+				workspaceId: ws.id,
+				workspaceRootDir: ws.root_dir,
+				sessionId: opts.sessionId,
 			}),
 			// Unified static-prefix + ephemeral-tail blackboard context (preserves LLM KV Prompt Cache)
 			createTurnContextExtensionFactory({
@@ -296,15 +333,10 @@ export class AgentSessionFactory {
 				wslDistro: execCfg.wslDistro,
 				dockerContainer: execCfg.dockerContainer,
 				getRoleProfileId: opts.getRoleProfileId ?? (() => profile.id),
-				hierarchyTier: effectiveHierarchyTier,
-				domain: opts.domain,
-				taskQuery: opts.taskQuery,
-				focusPacks: effectiveFocusPacks,
 				includeBlackboard: toolGroups.has("ops") || opts.mode === "main",
 				opsGraph: this.deps.opsGraph,
 				toolpackManager: this.deps.toolpackManager,
-				skillRegistry: this.deps.skillRegistry,
-				mcpManager: isCoordinator ? undefined : this.deps.mcpManager,
+				mcpManager: this.deps.mcpManager,
 				getDirectToolNames: () => directToolNameSet,
 			}),
 			this.deps.executionBackend.createExtensionFactory(ws.id, getWorkspaceById),
@@ -316,7 +348,9 @@ export class AgentSessionFactory {
 			}),
 		];
 
+		const effectiveCwd = opts.workingDir || ws.root_dir;
 		const loader = new DefaultResourceLoader({
+			// Loader cwd stays workspace root for byte-identical base system prompt across parent/child.
 			cwd: ws.root_dir,
 			agentDir: PI_AGENT_DIR,
 			settingsManager,
@@ -330,23 +364,30 @@ export class AgentSessionFactory {
 		await loader.reload();
 
 		// 4. Assemble domain custom tools declaratively
-		const effectiveCwd = opts.workingDir || ws.root_dir;
 		const customTools: ToolDefinition[] = [
+			// Override Pi built-ins with cwd-scoped definitions so the child's writable cwd is private
+			// while its base system prompt (workspace cwd) stays byte-identical to its parent.
+			createReadToolDefinition(effectiveCwd) as unknown as ToolDefinition,
+			...(isReadOnly ? [] : [createWriteToolDefinition(effectiveCwd) as unknown as ToolDefinition, createEditToolDefinition(effectiveCwd) as unknown as ToolDefinition]),
+			createLsToolDefinition(effectiveCwd) as unknown as ToolDefinition,
 			...createSafeFsTools(effectiveCwd),
 			...this.deps.skillRegistry.createSkillTools(ws.id),
 		];
 
 		if (!isReadOnly) {
-			const customBashTool = this.deps.executionBackend.createBashToolForWorkspace(ws);
+			const customBashTool = this.deps.executionBackend.createBashToolForWorkspace(ws, {
+				cwd: effectiveCwd,
+				tempDir: effectiveCwd,
+			});
 			if (customBashTool) customTools.push(customBashTool);
 		}
 		if (!isReadOnly && this.deps.bgProcessManager) {
 			customTools.push(...this.deps.bgProcessManager.createTools(ws, opts.sessionId, opts.emit));
 		}
-		if (!isReadOnly && !isCoordinator && this.deps.ptySessionManager) {
+		if (!isReadOnly && this.deps.ptySessionManager) {
 			customTools.push(...this.deps.ptySessionManager.createTools(ws, opts.sessionId));
 		}
-		if (opts.mode === "main" && this.deps.monitorManager) {
+		if (!isReadOnly && this.deps.monitorManager) {
 			customTools.push(...this.deps.monitorManager.createTools(ws, opts.sessionId, opts.emit));
 		}
 
@@ -370,6 +411,8 @@ export class AgentSessionFactory {
 					opsGraph: this.deps.opsGraph,
 					broadcast: (ev) => this.deps.broadcastWorkspaceEvent(ws.id, ev),
 				}),
+				createBoardRecallTool({ workspaceId: ws.id }),
+				createBoardDocTool({ workspaceId: ws.id }),
 				...this.deps.opsGraph.createTools(
 					ws.id,
 					(ev) => this.deps.broadcastWorkspaceEvent(ws.id, ev),
@@ -390,14 +433,14 @@ export class AgentSessionFactory {
 		}
 		let mcpTools: ToolDefinition[] = [];
 		// Strict Coordinator delegates all heavy binary/debugger/browser MCP execution to spawned Workers.
-		if (toolGroups.has("mcp") && !isCoordinator) {
+		if (toolGroups.has("mcp")) {
 			mcpTools = await this.deps.mcpManager
 				.getWorkspaceMcpTools(ws.id, ws.root_dir)
 				.catch(() => [] as ToolDefinition[]);
 		}
 		const { directCoreTools, deferredDomainTools } = partitionWorkspaceCustomTools(customTools, {
 			hasTargetSource: Boolean(ws.target_source_dir?.trim()),
-			coordinatorMode: isCoordinator,
+			coordinatorMode: true,
 		});
 		// Give each connected MCP server up to 6 direct high-priority slots (up to 12 total),
 		// so ghidra-reva-mcp (get_decompilation, import_file, analyze_program, get_functions,
@@ -422,16 +465,12 @@ export class AgentSessionFactory {
 
 		// Never expose Pi's built-in `grep` / `find` (which attempt 120s GitHub downloads of rg/fd on Windows);
 		// our timeout-bounded pure-Node `grep` & `find` in `safe-fs-tools.ts` replace them cleanly.
-		const builtinToolsAllowlist =
-			opts.mode === "main"
-				? ["read", "bash", "edit", "write", "ls"]
-				: isReadOnly
-					? ["read", "ls"]
-					: ["read", "bash", "edit", "write", "ls"];
+		const builtinToolsAllowlist: string[] = [];
 
 		const engineHandle = await this.engineAdapter.createSession({
 			sessionId: opts.subagentRunId || opts.sessionId,
-			cwd: effectiveCwd,
+			// Keep Pi's base system prompt (which embeds cwd/date) byte-identical for parent & fork/spawn child.
+			cwd: ws.root_dir,
 			agentDir: PI_AGENT_DIR,
 			authStorage: this.deps.authStorage,
 			modelRegistry: this.deps.modelRegistry,

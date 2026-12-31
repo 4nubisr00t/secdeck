@@ -205,10 +205,12 @@ test("Strict Coordinator (general) vs Solo (worker) dual topology separates tool
 		"monitor_start",
 		"monitor_list",
 		"monitor_stop",
-		"spawn_subagent",
-		"list_subagents",
-		"steer_subagent",
-		"abort_subagent",
+		"subagent_spawn",
+		"subagent_fork",
+		"send_message",
+		"interrupt_agent",
+		"list_agents",
+		"peek_agent",
 		"web_search",
 		"web_fetch",
 		"canvas_upsert_node",
@@ -224,13 +226,16 @@ test("Strict Coordinator (general) vs Solo (worker) dual topology separates tool
 	const coordDirect = new Set(coordSplit.directCoreTools.map((t) => t.name));
 	assert.equal(coordDirect.has("bash"), true, "Coordinator retains bash for quick checks & flag submission");
 	assert.equal(coordDirect.has("bg_exec"), true, "Coordinator retains bg_exec for persistent daemons/auto-submitters");
-	assert.equal(coordDirect.has("spawn_subagent"), true);
-	assert.equal(coordDirect.has("steer_subagent"), true);
-	assert.equal(coordDirect.has("abort_subagent"), true);
+	assert.equal(coordDirect.has("subagent_spawn"), true);
+	assert.equal(coordDirect.has("subagent_fork"), true);
+	assert.equal(coordDirect.has("send_message"), true);
+	assert.equal(coordDirect.has("interrupt_agent"), true);
+	assert.equal(coordDirect.has("list_agents"), true);
+	assert.equal(coordDirect.has("peek_agent"), true);
 	assert.equal(coordDirect.has("monitor_start"), true);
 	assert.equal(coordDirect.has("canvas_upsert_node"), false);
 
-	// Solo ("worker"): gets foreground bash + bg_exec + lightweight spawn_subagent directly
+	// Solo ("worker"): gets foreground bash + bg_exec + canonical tree primitives directly
 	const soloSplit = agentFactoryMod.partitionWorkspaceCustomTools(pool, {
 		hasTargetSource: false,
 		coordinatorMode: false,
@@ -238,7 +243,8 @@ test("Strict Coordinator (general) vs Solo (worker) dual topology separates tool
 	const soloDirect = new Set(soloSplit.directCoreTools.map((t) => t.name));
 	assert.equal(soloDirect.has("bash"), true, "Solo mode must have direct foreground bash");
 	assert.equal(soloDirect.has("bg_exec"), true);
-	assert.equal(soloDirect.has("spawn_subagent"), true);
+	assert.equal(soloDirect.has("subagent_spawn"), true);
+	assert.equal(soloDirect.has("subagent_fork"), true);
 	assert.equal(soloDirect.has("monitor_start"), false, "Monitor tools stay deferred in Solo mode");
 	assert.equal(soloDirect.has("canvas_upsert_node"), false);
 });

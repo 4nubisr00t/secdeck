@@ -3,6 +3,7 @@
 export * from "./db/types.js";
 export { applySchemaMigrations, closeDatabase, db } from "./db/connection.js";
 export * from "./db/workspaces-repo.js";
+export * from "./db/sessions-repo.js";
 export * from "./db/runs-repo.js";
 export * from "./db/arsenal-repo.js";
 export * from "./db/ops-repo.js";

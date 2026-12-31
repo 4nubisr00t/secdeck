@@ -1,12 +1,12 @@
 import type { ExtensionFactory } from "@mariozechner/pi-coding-agent";
 import { buildBoardDeltaPrompt } from "../board-protocol.js";
-import { applyEpochObservationMasking } from "../compaction-guard.js";
+import { applyEpochObservationMasking, buildCommanderHandoverReminder } from "../compaction-guard.js";
 import { getAppSetting, getWorkspaceBoardRev } from "../db.js";
 import { buildEnvFingerprintPrompt } from "../env-fingerprint.js";
 import { parseNodeHumanHints } from "../graph-projection.js";
 import type { McpManager } from "../mcp-manager.js";
 import { type OpsGraphManager } from "../ops-graph.js";
-import { getEffectiveRoleProfile } from "../role-profiles.js";
+import { NATURAL_FISSION_PROMPT, getEffectiveRoleProfile } from "../role-profiles.js";
 import type { SkillRegistry, SkillTier } from "../skill-registry.js";
 import type { ToolpackManager } from "../toolpack-manager.js";
 import { buildLocalToolsManifest } from "../tools-manifest.js";
@@ -55,8 +55,11 @@ export function buildStaticSystemAddendum(opts: {
 	toolpackManager: ToolpackManager;
 	skillRegistry?: SkillRegistry;
 }): string {
-	const profile = getEffectiveRoleProfile(opts.roleProfileId);
 	const hasExplicitFocus = Boolean(opts.focusPacks && opts.focusPacks.length > 0);
+	// Unified tree doctrine is byte-identical for Root and every child. Legacy tier/domain/task/focus
+	// pointers are only rendered when explicitly requested by direct legacy callers/tests.
+	const legacySkillRequest = Boolean(opts.hierarchyTier || opts.domain || opts.taskQuery || hasExplicitFocus);
+	const profile = getEffectiveRoleProfile(opts.roleProfileId);
 	// Pack-as-Pure-Router (v4): normal sessions receive 0 Pack prose; only explicit focus-scoped
 	// domain subagents receive focused pack instructions. Skills are injected as a role-tiered index.
 	const toolpacksAddon = hasExplicitFocus
@@ -64,10 +67,8 @@ export function buildStaticSystemAddendum(opts: {
 				compact: false,
 			})
 		: "";
-	const effectiveTier: SkillTier =
-		opts.hierarchyTier ??
-		(profile.id === "explore" || profile.id === "verify" ? "worker" : "leader");
-	const roleSkillIndex = opts.skillRegistry
+	const effectiveTier: SkillTier = opts.hierarchyTier ?? "worker";
+	const roleSkillIndex = legacySkillRequest && opts.skillRegistry
 		? opts.skillRegistry.buildRoleSkillIndex(opts.workspaceId, {
 				tier: effectiveTier,
 				domain: opts.domain,
@@ -84,9 +85,10 @@ export function buildStaticSystemAddendum(opts: {
 		workspaceRootDir: opts.workspaceRootDir,
 		execBackend: opts.execBackend,
 	});
-	const blocks: string[] = [
-		`<execution_archetype id="${profile.id}" name="${profile.name}">\n${profile.promptAddon}\n</execution_archetype>`,
-	];
+	const blocks: string[] = [`<tree_doctrine>\n${NATURAL_FISSION_PROMPT}\n</tree_doctrine>`];
+	if (legacySkillRequest) {
+		blocks.push(`<execution_archetype id="${profile.id}" name="${profile.name}">\n${profile.promptAddon}\n</execution_archetype>`);
+	}
 
 	if (envFingerprint) {
 		blocks.push(envFingerprint);
@@ -109,7 +111,7 @@ export function buildStaticSystemAddendum(opts: {
 				"- **过程透明、严禁全程哑巴**：每完成一个关键微阶段，顺带用 1 句简短中文同步当前判断与下一步动作，不要连续静默跑十几轮不吐字。",
 				"- **实测优先于脑内空想**：遇到状态机、加壳、偏移、算法或运行时行为，立刻写短脚本或在 `bash`/`pwndbg-mcp` 中实测，严禁长时间脑内空转模拟；大输出会自动落盘 `.scratch/tool_outputs/`，按需 `grep`/`read` 即可。",
 				"- **画布同步（零文秘负担）**：关键原语与阶段成果通过 `board_commit_fact` / 画布工具落盘到共享画布，无需填表式全量维护，专注解题与实测验证即可（除非用户明确要求编辑画布）。分支的双重角色：画布分支既可挂载子代理，也是人类随时写下人工 Hint/裁决的入口——一旦下方注入了人工 Hint 或裁决，具最高优先级，必须第一时间响应。",
-				"- **单兵（CTF/单目标深挖）与集群（SRC/多攻击面）调配**：默认单点起步直接执刀（零多余指挥开销），遇到高噪批量静态探索、并行假设分支或独立复核时按需 `spawn_subagent` 扩编（支持 `async: true` 并行分叉）；子代理自身也可按需继续递归派发子代理分工深挖。",
+				"- **单兵（CTF/单目标深挖）与集群（SRC/多攻击面）调配**：默认单点起步直接执刀（零多余指挥开销），遇到高噪批量静态探索、并行假设分支或独立复核时按需 `subagent_spawn` / `subagent_fork` 扩编（默认后台并行）；子代理自身也可按需继续递归派生分工深挖。",
 				"</working_rhythm_and_canvas_discipline>",
 			].join("\n"),
 		);
@@ -396,6 +398,7 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 	// Track last observed Shared Board revision so mid-run cross-branch breakthroughs,
 	// sibling intent locks, dead ends, and human hints sync into the tail toolResult within 1 turn.
 	let lastSeenBoardRev = 0;
+	let handoverReminderSent = false;
 
 	const getStaticAddendum = () => {
 		const roleId = opts.getRoleProfileId();
@@ -425,6 +428,7 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 		pi.on("before_agent_start", (event) => {
 			runInitialContext = "";
 			lastSeenBoardRev = getWorkspaceBoardRev(opts.workspaceId);
+			handoverReminderSent = false;
 			const addendum = getStaticAddendum();
 			if (!addendum) return undefined;
 			return {
@@ -432,7 +436,7 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 			};
 		});
 
-		pi.on("context", (event) => {
+		pi.on("context", (event, ctx) => {
 			const dynamicText = buildEphemeralTurnContext({
 				workspaceId: opts.workspaceId,
 				sessionId: opts.sessionId,
@@ -462,6 +466,25 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 				runInitialContext = dynamicText;
 			}
 
+			let handoverReminder = "";
+			if (!opts.runId && !handoverReminderSent && opts.workspaceRootDir) {
+				try {
+					const usage = (ctx as { getContextUsage?: () => { tokens?: number | null; contextWindow?: number; percent?: number | null } } | undefined)?.getContextUsage?.();
+					const ratio =
+						usage && typeof usage.percent === "number"
+							? usage.percent / 100
+							: usage && typeof usage.tokens === "number" && usage.contextWindow
+								? usage.tokens / usage.contextWindow
+								: 0;
+					if (ratio >= 0.8) {
+						handoverReminder = buildCommanderHandoverReminder(opts.workspaceRootDir);
+						handoverReminderSent = true;
+					}
+				} catch {
+					/* usage probe is optional */
+				}
+			}
+
 			const next = masked.messages as unknown as (typeof cleanMessages)[number][];
 			let lastUserIdx = -1;
 			for (let i = next.length - 1; i >= 0; i -= 1) {
@@ -477,6 +500,15 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 					userMsg,
 					runInitialContext,
 				) as unknown as (typeof cleanMessages)[number];
+			}
+			if (handoverReminder) {
+				const userIdx = Math.max(0, lastUserIdx);
+				if (next[userIdx]) {
+					next[userIdx] = appendReminderToMessage(
+						next[userIdx] as unknown as Record<string, unknown>,
+						handoverReminder,
+					) as unknown as (typeof cleanMessages)[number];
+				}
 			}
 
 			// Mid-loop after toolResult: NEVER inject a synthetic user message.

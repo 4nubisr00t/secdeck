@@ -91,10 +91,12 @@ test("Lean direct tools: partitions 44+ workspace tools into <= 16 direct core t
 		makeStub("canvas_group_nodes", "group nodes"),
 		makeStub("canvas_record_capability", "record capability"),
 		makeStub("canvas_update_frontier", "update frontier"),
-		makeStub("spawn_subagent", "spawn child"),
-		makeStub("list_subagents", "list subagents"),
-		makeStub("steer_subagent", "steer subagent"),
-		makeStub("abort_subagent", "abort subagent"),
+		makeStub("subagent_spawn", "spawn child"),
+		makeStub("subagent_fork", "fork child"),
+		makeStub("send_message", "send message to agent"),
+		makeStub("interrupt_agent", "interrupt agent turn"),
+		makeStub("list_agents", "list agents"),
+		makeStub("peek_agent", "peek agent trace"),
 		makeStub("skill_search", "search skills"),
 		makeStub("skill_read", "read skill"),
 		makeStub("kb_search", "search kb"),
@@ -120,21 +122,21 @@ test("Lean direct tools: partitions 44+ workspace tools into <= 16 direct core t
 	// Without mounted target source, only ultra-lean combat/orchestration core tools are direct;
 	// canvas/kb/skill/browser/codec/ops/source are deferred behind tool_search + tool_invoke.
 	const split = agentFactoryMod.partitionWorkspaceCustomTools(allCustom, { hasTargetSource: false });
-	assert.equal(split.directCoreTools.length, 2);
+	assert.equal(split.directCoreTools.length, 6);
 	assert.deepEqual(
 		split.directCoreTools.map((t) => t.name).sort(),
-		["list_subagents", "spawn_subagent"],
+		["interrupt_agent", "list_agents", "peek_agent", "send_message", "subagent_fork", "subagent_spawn"],
 	);
-	assert.equal(split.deferredDomainTools.length, 21);
+	assert.equal(split.deferredDomainTools.length, 19);
 
 	const part = toolSearchMod.buildDynamicToolSearch({
 		coreTools: split.directCoreTools,
 		deferredTools: split.deferredDomainTools,
 		mcpTools,
 	});
-	// 2 core + 4 direct MCP = 6 direct tools (+ 2 search/invoke meta-tools), 27 deferred tools!
+	// 6 canonical core + 4 direct MCP = 10 direct tools (+ 2 search/invoke meta-tools), 25 deferred tools!
 	assert.ok(part.directTools.length <= toolSearchMod.MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS);
-	assert.equal(part.deferredCount, 27);
+	assert.equal(part.deferredCount, 25);
 	assert.ok(part.deferredNames.includes("canvas_upsert_node"));
 	assert.ok(part.deferredNames.includes("skill_search"));
 	assert.ok(part.deferredNames.includes("browser_navigate"));

@@ -3,6 +3,11 @@ import {
 	type ExtensionFactory,
 	estimateTokens,
 } from "@mariozechner/pi-coding-agent";
+import * as fs from "node:fs";
+import {
+	getCommanderStatePath,
+	writeCommanderState,
+} from "./agent-tree/board-mirror.js";
 
 export interface CompactionGuardOptions {
 	/** Trigger proactive auto-compaction when context usage ratio reaches this threshold (0..1). Default: 0.80 */
@@ -17,11 +22,42 @@ export interface CompactionGuardOptions {
 	hardTruncateRatio?: number;
 	/** Enable proactive auto-compaction on agent_end (typically enabled for main sessions). */
 	enableProactiveCompact?: boolean;
+	workspaceId?: string;
+	workspaceRootDir?: string;
+	sessionId?: string;
 }
 
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 const MIN_RESERVE_TOKENS = 16_384;
 const MAX_LOCAL_SUMMARY_CHARS = 18_000;
+export const COMPACTION_HANDOVER_RATIO = 0.8;
+
+export function ensureCommanderHandoverFile(workspaceRootDir: string): string {
+	const target = getCommanderStatePath(workspaceRootDir);
+	if (!fs.existsSync(target)) {
+		writeCommanderState(
+			workspaceRootDir,
+			[
+				"<!-- secdeck:auto-commander-state -->",
+				"# Commander State",
+				"- Status: auto-initialized before compaction",
+				"- Root must keep this handover under 150 lines: current branches, next moves, key facts, recorded flags, open proof gaps.",
+				"",
+			].join("\n"),
+		);
+	}
+	return target;
+}
+
+export function buildCommanderHandoverReminder(workspaceRootDir: string): string {
+	const file = ensureCommanderHandoverFile(workspaceRootDir);
+	const rel = ".secdeck/board/commander-state.md";
+	return [
+		`[Compaction handover @ ~80–85% · ${rel}]`,
+		`Context is near the compaction line. Before/after compaction: write current campaign state (allocations, next moves, credentials/flags, open proof gaps) to \`${rel}\` (<150 lines), then read it back to restore situational awareness. File: ${file}`,
+		"After compaction, first read `.secdeck/board/commander-state.md` and `.secdeck/board/INDEX.md` (or board_recall) before resuming.",
+	].join("\n");
+}
 
 export interface ObservationMaskingOptions {
 	/** Number of newest toolResult messages to keep completely verbatim. Default: 6. */
@@ -369,6 +405,7 @@ export function createCompactionGuardExtensionFactory(options: CompactionGuardOp
 		let proactiveCompactInFlight = false;
 
 		pi.on("session_before_compact", (event, ctx) => {
+			if (options.workspaceRootDir) ensureCommanderHandoverFile(options.workspaceRootDir);
 			const prep = event.preparation as {
 				firstKeptEntryId?: string;
 				tokensBefore?: number;
@@ -411,11 +448,12 @@ export function createCompactionGuardExtensionFactory(options: CompactionGuardOp
 				);
 
 				if (usage.tokens >= triggerTokens) {
+					if (options.workspaceRootDir) ensureCommanderHandoverFile(options.workspaceRootDir);
 					proactiveCompactInFlight = true;
 					try {
 						ctx.compact({
 							customInstructions:
-								"Preserve all discovered assets, target URLs, file paths, line numbers, verified findings, credentials/tokens, and active next steps concisely.",
+								"Preserve all discovered assets, target URLs, file paths, line numbers, verified findings, credentials/tokens, active next steps, and the Root handover in .secdeck/board/commander-state.md (<150 lines). After compaction resume from that file plus .secdeck/board/INDEX.md.",
 							onComplete: () => {
 								proactiveCompactInFlight = false;
 							},

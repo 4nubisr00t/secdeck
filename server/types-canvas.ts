@@ -76,4 +76,5 @@ export interface CoverageFrontierRow {
 	updated_at: number;
 }
 
-export type SubagentSpawnMode = "deep_dive" | "verify" | "parallel_explore";
+/** Canonical tree launch modes plus legacy canvas modes kept for old rows/API callers. */
+export type SubagentSpawnMode = "spawn" | "fork" | "deep_dive" | "verify" | "parallel_explore";

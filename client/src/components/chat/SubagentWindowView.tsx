@@ -320,8 +320,12 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 				setSteerDraft("");
 				showToast("已向子代理注入实时纠偏指令 (Steer)");
 				void loadTranscript(true);
+			} else if (res.ok && res.mode === "woke" && res.runId) {
+				setSteerDraft("");
+				showToast("已冷唤醒该子代理续跑（保留历史，不重做已完成工作）");
+				setActiveSubagentRunId(res.runId);
 			} else {
-				showToast("该子代理已结束，无法继续注入纠偏");
+				showToast("消息未被接受，请查看子代理状态");
 				void loadTranscript(true);
 			}
 		} catch (err) {
@@ -522,16 +526,20 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 
 			{/* Bottom Steer / Status Dock */}
 			<div className="subagent-bottom-dock">
-				{isLive ? (
+				{run ? (
 					<div className="subagent-steer-bar">
 						<input
 							type="text"
-							id="subagentSteerInput"
+							id={isLive ? "subagentSteerInput" : "subagentColdWakeInput"}
 							className="input-control"
 							style={{ flex: 1 }}
 							value={steerDraft}
 							disabled={steerBusy}
-							placeholder="发现方向偏移？输入纠偏指令直接注入给这个子代理（Enter 发送）..."
+							placeholder={
+								isLive
+									? "发现方向偏移？输入纠偏指令直接注入给这个子代理（Enter 发送）..."
+									: "该子代理已停稳：输入后续消息冷唤醒其持久化会话（保留历史，不重做已完成工作）..."
+							}
 							onChange={(e) => setSteerDraft(e.target.value)}
 							onKeyDown={(e) => {
 								if (e.key === "Enter" && !e.shiftKey) {
@@ -548,13 +556,13 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 							onClick={() => void handleSteerSubmit()}
 						>
 							<Send size={12} strokeWidth={1.9} aria-hidden="true" />
-							<span>发送纠偏</span>
+							<span>{isLive ? "发送纠偏" : "冷唤醒续跑"}</span>
 						</button>
 					</div>
 				) : (
 					<div className="dsh-sub-readonly-frame" role="status">
-						<strong>只读执行记录</strong>
-						<span>该子代理已结束，结果已汇总回父级节点</span>
+						<strong>未找到执行记录</strong>
+						<span>该子代理记录不可用或已被移除</span>
 						<button
 							type="button"
 							className="btn-xs"

@@ -53,6 +53,10 @@ import { acquireSessionLock } from "./session-lock.js";
 import { SkillRegistry } from "./skill-registry.js";
 import { SessionStreamStore } from "./stream-store.js";
 import { abortAllActiveSubagents, createSubagentTools } from "./subagent-runner.js";
+import { aggregateUsageTree, type TreeUsageSummary } from "./agent-tree/usage.js";
+import { touchNodeMeaningful } from "./agent-tree/node-registry.js";
+import { WarBoardManager } from "./agent-tree/war-board.js";
+import { asProviderError, classifyProviderFailure, sanitizeProviderMessage } from "./runtime/provider-errors.js";
 import { disposeAllWorkspaceTerminals } from "./terminal-manager.js";
 import { extractLatestTodosFromMessages } from "./todo-tool.js";
 import { ToolpackManager } from "./toolpack-manager.js";
@@ -79,6 +83,7 @@ interface ActiveSessionEntry {
 	sessionId: string;
 	workspaceId: string;
 	agentSession: AgentSession;
+	sessionManager: SessionManager;
 	subscribers: Set<(event: unknown) => void>;
 	unsubscribePi: () => void;
 }
@@ -103,10 +108,14 @@ export class SessionRuntimeManager {
 	readonly monitorManager: MonitorManager;
 	readonly ptySessionManager = new PtySessionManager();
 	readonly agentFactory: AgentSessionFactory;
+	readonly warBoard: WarBoardManager;
 
 	private active = new Map<string, ActiveSessionEntry>();
 	private loading = new Map<string, Promise<ActiveSessionEntry>>();
 	private retryAbortControllers = new Map<string, AbortController>();
+	private lastHumanPromptAt = new Map<string, number>();
+	private pendingRootWakes = new Map<string, Array<{ reason: string; message: string }>>();
+	private patrolTimer: ReturnType<typeof setInterval> | null = null;
 
 	constructor() {
 		fs.mkdirSync(PI_AGENT_DIR, { recursive: true });
@@ -144,6 +153,28 @@ export class SessionRuntimeManager {
 			ptySessionManager: this.ptySessionManager,
 			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
 		});
+		this.warBoard = new WarBoardManager({
+			wakeRoot: (workspaceId, sessionId, reason, board, meta) =>
+				this.emitWarBoardWake(workspaceId, sessionId, reason, board, meta),
+			isRootIdle: (sessionId) => this.isRootIdle(sessionId),
+			getPatrolConfig: (sessionId) => {
+				const row = getSessionById(sessionId);
+				return {
+					enabled: Boolean(row?.autonomous_patrol),
+					intervalMs: row?.patrol_interval_ms || 180_000,
+				};
+			},
+			getActiveChildCount: (sessionId) =>
+				listSubagentRunsBySession(sessionId).filter((r) => r.status === "running").length,
+		});
+		this.patrolTimer = setInterval(() => {
+			try {
+				this.warBoard.tickPatrolAll();
+			} catch {
+				/* patrol must never crash runtime */
+			}
+		}, 15_000);
+		this.patrolTimer.unref?.();
 
 		this.deferredCoordinator.setDeliverHandler(async (parentSessionId, message) => {
 			const entry = await this.getOrLoadSession(parentSessionId);
@@ -273,6 +304,24 @@ export class SessionRuntimeManager {
 	}
 
 	broadcastWorkspaceEvent(workspaceId: string, event: unknown): void {
+		if (event && typeof event === "object" && !Array.isArray(event)) {
+			const rec = event as Record<string, unknown>;
+			if (rec.type === "board_fact_committed" && typeof rec.runId === "string" && rec.runId) {
+				touchNodeMeaningful(rec.runId);
+				const kind = String(rec.kind || "");
+				if (kind === "help") {
+					this.warBoard.notifyAgentMessage(rec.runId, `[HELP] ${String(rec.title || "")}`);
+				} else {
+					this.warBoard.notifyFact({
+						workspaceId,
+						sessionId: typeof rec.sessionId === "string" ? rec.sessionId : null,
+						runId: rec.runId,
+						kind,
+						nodeId: typeof rec.nodeId === "string" ? rec.nodeId : undefined,
+					});
+				}
+			}
+		}
 		const envelope = this.eventBus.publish(workspaceId, event);
 		for (const entry of this.active.values()) {
 			if (entry.workspaceId !== workspaceId) continue;
@@ -284,6 +333,142 @@ export class SessionRuntimeManager {
 				}
 			}
 		}
+	}
+
+	/** Live SessionManager of a loaded Root/parent session, used by fork snapshots. */
+	getParentSessionManager(sessionId: string): SessionManager | undefined {
+		return this.active.get(sessionId)?.sessionManager;
+	}
+
+	isRootIdle(sessionId: string): boolean {
+		if (this.loading.has(sessionId)) return false;
+		const entry = this.active.get(sessionId);
+		if (entry?.agentSession.isStreaming) return false;
+		const lastHuman = this.lastHumanPromptAt.get(sessionId) ?? 0;
+		return Date.now() - lastHuman > 5_000;
+	}
+
+	/** Used by send_message for direct child -> parent live steering, or cold wake when idle. */
+	async wakeSession(sessionId: string, message: string): Promise<void> {
+		const entry = await this.getOrLoadSession(sessionId);
+		await entry.agentSession.prompt(message, entry.agentSession.isStreaming ? { streamingBehavior: "steer" } : undefined);
+	}
+
+	private async emitWarBoardWake(
+		workspaceId: string,
+		sessionId: string,
+		reason: string,
+		board: string,
+		meta?: Record<string, unknown>,
+	): Promise<void> {
+		// Observer event first so CLI/UI can render the exact compact board that was delivered.
+		this.broadcastWorkspaceEvent(workspaceId, {
+			type: "war_board_wake",
+			workspaceId,
+			sessionId,
+			reason,
+			meta: meta ?? {},
+			board,
+		});
+		const message = `[Root War Board wake · ${reason}]\n${board}`;
+		if (!this.isRootIdle(sessionId)) {
+			const q = this.pendingRootWakes.get(sessionId) ?? [];
+			// Preserve help/fact/message signals; collapse repeated patrol wakes.
+			if (reason !== "patrol" || q.length === 0) q.push({ reason, message });
+			this.pendingRootWakes.set(sessionId, q.slice(-4));
+			return;
+		}
+		try {
+			const entry = await this.getOrLoadSession(sessionId);
+			if (entry.agentSession.isStreaming) {
+				const q = this.pendingRootWakes.get(sessionId) ?? [];
+				q.push({ reason, message });
+				this.pendingRootWakes.set(sessionId, q.slice(-4));
+				return;
+			}
+			await entry.agentSession.prompt(message);
+		} catch {
+			/* wake best-effort; board state remains durable */
+		}
+	}
+
+	private flushPendingRootWakes(sessionId: string): void {
+		const queue = this.pendingRootWakes.get(sessionId);
+		if (!queue?.length) return;
+		const entry = this.active.get(sessionId);
+		if (!entry || entry.agentSession.isStreaming || !this.isRootIdle(sessionId)) return;
+		this.pendingRootWakes.delete(sessionId);
+		const message = queue.map((q) => q.message).join("\n\n---\n\n");
+		void entry.agentSession.prompt(message).catch(() => {
+			this.pendingRootWakes.set(sessionId, queue);
+		});
+	}
+
+	updateSessionPatrol(
+		sessionId: string,
+		patch: { autonomousPatrol?: boolean | number; patrolIntervalMs?: number },
+	): SessionRow | undefined {
+		const row = getSessionById(sessionId);
+		if (!row) return undefined;
+		const enabled =
+			patch.autonomousPatrol !== undefined ? Boolean(patch.autonomousPatrol) : Boolean(row.autonomous_patrol);
+		const intervalRaw = patch.patrolIntervalMs ?? row.patrol_interval_ms ?? 180_000;
+		const intervalMs = Number.isFinite(intervalRaw) ? Math.max(10_000, Math.floor(intervalRaw)) : 180_000;
+		const updated = updateSession(sessionId, {
+			autonomous_patrol: enabled ? 1 : 0,
+			patrol_interval_ms: intervalMs,
+		});
+		this.warBoard.configurePatrolSession(sessionId, enabled, intervalMs);
+		const entry = this.active.get(sessionId);
+		if (entry) {
+			for (const cb of entry.subscribers) {
+				try {
+					cb({ type: "session_patrol_updated", session: updated });
+				} catch {
+					/* ignore */
+				}
+			}
+		}
+		return updated;
+	}
+
+	getAggregatedUsage(sessionId: string): TreeUsageSummary {
+		const entry = this.active.get(sessionId);
+		let rootStats: unknown = null;
+		if (entry) {
+			try {
+				rootStats = entry.agentSession.getSessionStats();
+			} catch {
+				rootStats = null;
+			}
+		}
+		return aggregateUsageTree(sessionId, rootStats);
+	}
+
+	/** Shared deps factory for HTTP routes launching/continuing canvas branch subagents. */
+	createSubagentRunnerDeps(opts: {
+		workspaceId: string;
+		parentSessionId: string;
+		parentRunId?: string | null;
+		depth?: number;
+		ownerLeaderId?: string | null;
+	}): import("./agent-tree/node-launcher.js").SubagentRunnerDeps {
+		return {
+			workspaceId: opts.workspaceId,
+			parentSessionId: opts.parentSessionId,
+			parentRunId: opts.parentRunId ?? null,
+			depth: opts.depth,
+			ownerLeaderId: opts.ownerLeaderId ?? null,
+			agentFactory: this.agentFactory,
+			deferredCoordinator: this.deferredCoordinator,
+			emitToParent: (event) => this.broadcastWorkspaceEvent(opts.workspaceId, event),
+			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
+			skillRegistry: this.skillRegistry,
+			getParentSessionManager: (sessionId) => this.getParentSessionManager(sessionId),
+			wakeSession: (sessionId, message) => this.wakeSession(sessionId, message),
+			onChildSettled: (run) => this.warBoard.notifyChildSettled(run),
+			onAgentMessage: (fromRunId, message) => this.warBoard.notifyAgentMessage(fromRunId, message),
+		};
 	}
 
 	broadcastWorkspaceDelta(workspaceId: string, patch: OpsGraphDeltaPatch): void {
@@ -354,6 +539,11 @@ export class SessionRuntimeManager {
 			deferredCoordinator: this.deferredCoordinator,
 			emitToParent: emit,
 			broadcastWorkspaceEvent: (workspaceId, event) => this.broadcastWorkspaceEvent(workspaceId, event),
+			skillRegistry: this.skillRegistry,
+			getParentSessionManager: (sessionId) => this.getParentSessionManager(sessionId),
+			wakeSession: (sessionId, message) => this.wakeSession(sessionId, message),
+			onChildSettled: (run) => this.warBoard.notifyChildSettled(run),
+			onAgentMessage: (fromRunId, message) => this.warBoard.notifyAgentMessage(fromRunId, message),
 		});
 
 		const { session: agentSession } = await this.agentFactory.createSession({
@@ -437,6 +627,8 @@ export class SessionRuntimeManager {
 					contextUsage: buildContextUsage(agentSession),
 					stats,
 				});
+				const timer = setTimeout(() => this.flushPendingRootWakes(row.id), 150);
+				timer.unref?.();
 			}
 			emit(event);
 		});
@@ -453,10 +645,16 @@ export class SessionRuntimeManager {
 			sessionId: row.id,
 			workspaceId: ws.id,
 			agentSession,
+			sessionManager,
 			subscribers,
 			unsubscribePi,
 		};
 		this.active.set(row.id, entry);
+		this.warBoard.configurePatrolSession(
+			row.id,
+			Boolean(row.autonomous_patrol),
+			row.patrol_interval_ms || 180_000,
+		);
 		return entry;
 	}
 
@@ -498,6 +696,8 @@ export class SessionRuntimeManager {
 				workspaceId: row.workspace_id,
 				title: row.title ?? "新会话",
 				roleProfile: row.role_profile || "general",
+				autonomousPatrol: Boolean(row.autonomous_patrol),
+				patrolIntervalMs: row.patrol_interval_ms || 180000,
 				isStreaming: false,
 				thinkingLevel:
 					(row.thinking_level as ThinkingLevel | null) ||
@@ -551,6 +751,8 @@ export class SessionRuntimeManager {
 			workspaceId: entry.workspaceId,
 			title: row?.title ?? "新会话",
 			roleProfile: row?.role_profile || "general",
+			autonomousPatrol: Boolean(row?.autonomous_patrol),
+			patrolIntervalMs: row?.patrol_interval_ms || 180000,
 			isStreaming: s.isStreaming,
 			thinkingLevel: s.thinkingLevel,
 			model: s.model
@@ -581,6 +783,8 @@ export class SessionRuntimeManager {
 			updateSession(sessionId, { title: autoTitle });
 		}
 		touchSession(sessionId);
+		this.lastHumanPromptAt.set(sessionId, Date.now());
+		this.pendingRootWakes.delete(sessionId);
 		// A fresh prompt supersedes any pending retry backoff for this session.
 		this.cancelPendingRetry(sessionId);
 		const opts: {
@@ -614,10 +818,14 @@ export class SessionRuntimeManager {
 		}
 		if (!failure) failure = extractAgentErrorMessage(entry.agentSession);
 
+		const isTransientProviderFailure = (reason: string | null): boolean => {
+			if (!reason) return false;
+			return classifyProviderFailure(reason).retryable || isTransientStreamError(reason);
+		};
 		while (
 			failure &&
 			attempt < MAX_RETRIES &&
-			isTransientStreamError(failure) &&
+			isTransientProviderFailure(failure) &&
 			!this.isRetryCancelled(sessionId)
 		) {
 			attempt += 1;
@@ -628,7 +836,7 @@ export class SessionRuntimeManager {
 				sessionId,
 				attempt,
 				maxAttempts: MAX_RETRIES,
-				reason: failure,
+				reason: sanitizeProviderMessage(failure),
 				delayMs,
 			});
 			const proceeded = await this.waitForRetryBackoff(sessionId, delayMs);
@@ -656,11 +864,11 @@ export class SessionRuntimeManager {
 			failure = extractAgentErrorMessage(entry.agentSession);
 		}
 
-		if (failure && lastThrown && !isTransientStreamError(failure)) {
-			throw lastThrown;
-		}
-		if (failure && lastThrown && attempt >= MAX_RETRIES) {
-			throw lastThrown;
+		if (failure && lastThrown) {
+			const classification = classifyProviderFailure(failure, entry.agentSession.model?.contextWindow);
+			if (!classification.retryable || attempt >= MAX_RETRIES) {
+				throw asProviderError(lastThrown, entry.agentSession.model?.contextWindow);
+			}
 		}
 	}
 
@@ -914,6 +1122,10 @@ export class SessionRuntimeManager {
 	}
 
 	async shutdown(): Promise<void> {
+		if (this.patrolTimer) {
+			clearInterval(this.patrolTimer);
+			this.patrolTimer = null;
+		}
 		this.bgProcessManager.shutdown();
 		this.monitorManager.shutdown();
 		this.ptySessionManager.shutdown();

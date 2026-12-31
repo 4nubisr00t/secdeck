@@ -91,6 +91,8 @@ export interface Session {
 	model: string | null;
 	thinking_level: string | null;
 	role_profile?: string;
+	autonomous_patrol?: number;
+	patrol_interval_ms?: number;
 	archived: number;
 	created_at: number;
 	updated_at: number;
@@ -118,6 +120,10 @@ export interface SubagentRun {
 	provider: string | null;
 	model: string | null;
 	status: "running" | "completed" | "failed" | "aborted" | "interrupted";
+	spawn_mode?: string;
+	forked_from_run_id?: string | null;
+	working_dir?: string | null;
+	skill_name?: string | null;
 	session_file: string | null;
 	summary: string | null;
 	error: string | null;
@@ -665,7 +671,7 @@ export interface CoverageFrontierCell {
 	updated_at: number;
 }
 
-export type SubagentSpawnMode = "deep_dive" | "verify" | "parallel_explore";
+export type SubagentSpawnMode = "spawn" | "fork" | "deep_dive" | "verify" | "parallel_explore";
 
 export interface OpsNode {
 	id: string;

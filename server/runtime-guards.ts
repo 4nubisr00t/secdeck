@@ -123,7 +123,7 @@ function stripDisabledReasoningEffort(payload: Record<string, unknown>): {
 	return { payload, changed: false };
 }
 
-const POLLING_EXEMPT_TOOLS = /(?:status|list_subagents|check_background|analysis_status)/i;
+const POLLING_EXEMPT_TOOLS = /(?:status|list_agents|peek_agent|check_background|analysis_status)/i;
 
 function canonicalToolSignature(toolName: string, input: unknown): string {
 	try {
