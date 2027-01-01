@@ -1,5 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { Api, Model } from "@mariozechner/pi-ai";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import type { SessionManager, ToolDefinition } from "@mariozechner/pi-coding-agent";
 import {
@@ -70,6 +71,8 @@ interface RunChildSessionOptions {
 	toolGroups?: ("source" | "ops" | "toolpack" | "kb" | "browser" | "mcp" | "todo")[];
 	provider?: string;
 	model?: string;
+	/** Current session model (real-time source of truth) used as the first fallback inside agent-factory. */
+	sessionFallbackModel?: { provider: string; modelId: string } | null;
 	thinkingLevel?: string;
 	readOnly?: boolean;
 	timeoutMs: number;
@@ -217,6 +220,7 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 				roleProfileId: options.roleProfileId,
 				provider: options.provider,
 				modelId: options.model,
+				sessionFallbackModel: options.sessionFallbackModel ?? null,
 				thinkingLevel: options.thinkingLevel as ThinkingLevel | undefined,
 				readOnly: options.readOnly,
 				guards: {
@@ -240,6 +244,7 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 				workingDir,
 				startedAt: now,
 				turns: 0,
+				turnsSinceMeaningful: 0,
 				toolCalls: 0,
 				lastTool: "",
 				lastActivityAt: now,
@@ -256,6 +261,14 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 				interruptCurrentTurn: () => childSession.abort(),
 				steer: (message: string) => childSession.prompt(message, { streamingBehavior: "steer" }),
 				emitWorkspace,
+				provider: childSession.model?.provider ?? runRow.provider ?? null,
+				modelId: childSession.model?.id ?? runRow.model ?? null,
+				setModel: async (nextModel: Model<Api>) => {
+					await childSession.setModel(nextModel);
+					updateActiveNode(runRow.id, { provider: nextModel.provider, modelId: nextModel.id });
+					const updated = updateSubagentRun(runRow.id, { provider: nextModel.provider, model: nextModel.id });
+					if (updated) deps.emitToParent({ type: "subagent_event", action: "updated", run: updated });
+				},
 			};
 			registerActiveNode(activeHandle);
 			if (childSession.model?.provider || childSession.model?.id) {
@@ -310,7 +323,12 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 					turnsCompleted += 1;
 					const turnText = extractPlainAssistantText((ev as { message?: { content?: unknown } }).message?.content);
 					if (turnText) latestText = sanitizePulseText(turnText, 48);
-					updateActiveNode(runRow.id, { turns: turnsCompleted, lastActivityAt: Date.now() });
+					const liveTurnsSinceMeaningful = getActiveNode(runRow.id)?.turnsSinceMeaningful ?? 0;
+					updateActiveNode(runRow.id, {
+						turns: turnsCompleted,
+						turnsSinceMeaningful: liveTurnsSinceMeaningful + 1,
+						lastActivityAt: Date.now(),
+					});
 					pushLivePulse("turn_end");
 					if (turnsCompleted > 0 && turnsCompleted % 25 === 0) {
 						const milestone = {

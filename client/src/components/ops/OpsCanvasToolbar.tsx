@@ -2,6 +2,7 @@ import {
 	Check,
 	CircleX,
 	Ellipsis,
+	EyeOff,
 	FileBraces,
 	FileText,
 	Layers,
@@ -54,6 +55,10 @@ export interface OpsCanvasToolbarProps {
 	/** Root -> active scope breadcrumb (only rendered when the workspace has child scopes). */
 	scopePath?: Array<{ id: string; label: string }>;
 	onEnterScope?: (scopeId: string) => void;
+	/** Number of direct child scope folders whose resolved status is `failed` in the current view. */
+	failedScopeCount?: number;
+	hideFailedScopes?: boolean;
+	onToggleHideFailedScopes?: () => void;
 }
 
 /**
@@ -67,6 +72,7 @@ export function OpsCanvasToolbar({
 	onGroupSelected, onToggleGroupComposer, onCancelGroupComposer, onConfirmGroup,
 	onExport, verdictBusy, onSetVerdict,
 	scopePath, onEnterScope,
+	failedScopeCount = 0, hideFailedScopes = false, onToggleHideFailedScopes,
 }: OpsCanvasToolbarProps) {
 	const opsViewMode = useWorkbenchStore((s) => s.opsViewMode);
 	const setOpsViewMode = useWorkbenchStore((s) => s.setOpsViewMode);
@@ -190,6 +196,16 @@ export function OpsCanvasToolbar({
 
 				<span className="canvas-hud-spacer" />
 
+				{failedScopeCount > 0 && (
+					<button type="button" id="btnOpsHideFailedScopes"
+						className={`canvas-hud-btn${hideFailedScopes ? " active" : ""}`}
+						aria-pressed={hideFailedScopes}
+						title="纯前端过滤：隐藏状态为失败的旧战区文件夹（不删除任何数据）"
+						onClick={onToggleHideFailedScopes}>
+						<span>{hideFailedScopes ? `显示失败 (${failedScopeCount})` : `隐藏失败 (${failedScopeCount})`}</span>
+					</button>
+				)}
+
 				<button type="button" id="btnOpsAutoLayout" className="canvas-hud-btn"
 					title="自动排布（Dagre 重新计算节点位置）" aria-label="自动排布" onClick={onAutoLayout}>
 					<IconAutoLayout size={13} strokeWidth={1.65} aria-hidden="true" />
@@ -226,6 +242,17 @@ export function OpsCanvasToolbar({
 									{showMiniMap ? "已开启" : "已关闭"}
 								</span>
 							</button>
+							{failedScopeCount > 0 && (
+								<button type="button" id="btnOpsMenuToggleFailedScopes" role="menuitem" className="canvas-overflow-item"
+									aria-pressed={hideFailedScopes}
+									onClick={() => { onToggleHideFailedScopes?.(); setOverflowOpen(false); }}>
+									<EyeOff size={13} strokeWidth={1.7} aria-hidden="true" />
+									<span>{hideFailedScopes ? "显示失败战区" : "隐藏失败战区"}</span>
+									<span className="canvas-hud-badge" style={{ marginLeft: "auto" }}>
+										{failedScopeCount}
+									</span>
+								</button>
+							)}
 
 							<div className="canvas-overflow-sep" />
 							<div className="canvas-overflow-label">节点编组</div>

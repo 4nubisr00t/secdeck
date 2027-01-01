@@ -110,6 +110,8 @@ export interface CreateUnifiedSessionOptions {
 	/** Explicit provider/model overrides (highest precedence). */
 	provider?: string | null;
 	modelId?: string | null;
+	/** Current session model (real-time source of truth); first fallback when the requested model is missing/unauthenticated. */
+	sessionFallbackModel?: { provider: string; modelId: string } | null;
 	thinkingLevel?: ThinkingLevel | null;
 	/** Restrict subagent/workflow session to read-only filesystem & non-mutating tools. */
 	readOnly?: boolean;
@@ -188,6 +190,13 @@ export class AgentSessionFactory {
 		return model ? { provider: model.provider, id: model.id, model: model.id } : undefined;
 	}
 
+	/** True when the provider/model pair is still registered AND authenticated (used by fork inheritance checks). */
+	hasAvailableModel(provider?: string | null, modelId?: string | null): boolean {
+		if (!provider || !modelId) return false;
+		const model = this.deps.modelRegistry.find(provider, modelId);
+		return Boolean(model && this.deps.modelRegistry.hasConfiguredAuth(model));
+	}
+
 	async releaseRunResources(workspaceId: string, runId: string): Promise<void> {
 		await this.deps.browserManager.closeOwner(workspaceId, runId);
 	}
@@ -237,12 +246,25 @@ export class AgentSessionFactory {
 		}
 		// Automatic Model Fallback Chain when requested/tier model is missing or unauthenticated
 		if (!selectedModel || !this.deps.modelRegistry.hasConfiguredAuth(selectedModel)) {
+			const sameTargetProviderModel = targetProvider
+				? this.deps.modelRegistry
+						.getAvailable()
+						.find((m) => m.provider === targetProvider && this.deps.modelRegistry.hasConfiguredAuth(m))
+				: undefined;
 			const fallbackCandidates = [
+				// 1) current session model (live source of truth) — never jump to an unrelated first-listed provider
+				opts.sessionFallbackModel
+					? this.deps.modelRegistry.find(opts.sessionFallbackModel.provider, opts.sessionFallbackModel.modelId)
+					: undefined,
+				// 2) first authenticated model of the SAME target provider
+				sameTargetProviderModel,
+				// 3) configured tier routing / workspace default
 				resolveModelForTier(this.deps.modelRegistry, "reasoning"),
 				resolveModelForTier(this.deps.modelRegistry, "fast"),
 				ws.default_provider && ws.default_model
 					? this.deps.modelRegistry.find(ws.default_provider, ws.default_model)
 					: undefined,
+				// 4) last resort: any non-local authenticated model
 				...this.deps.modelRegistry.getAvailable().filter((m) => !isLocalOnlyProvider(m.provider)),
 			];
 			const fallback = fallbackCandidates.find(

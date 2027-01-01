@@ -2,6 +2,7 @@ import { ignoreExpectedError } from "../ignore-expected-error.js";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { Api, Model } from "@mariozechner/pi-ai";
 import type { SessionManager, ToolDefinition } from "@mariozechner/pi-coding-agent";
 import {
 	type SubagentRunRow,
@@ -55,6 +56,8 @@ export interface ActiveNodeHandle {
 	workingDir: string;
 	startedAt: number;
 	turns: number;
+	/** Turns completed since the last meaningful action (Fact / sub-branch / parent report); drives stall detection. */
+	turnsSinceMeaningful: number;
 	toolCalls: number;
 	lastTool: string;
 	lastActivityAt: number;
@@ -72,6 +75,11 @@ export interface ActiveNodeHandle {
 	steer: (message: string) => Promise<void>;
 	interruptCurrentTurn?: () => Promise<void>;
 	emitWorkspace?: (event: unknown) => void;
+	/** Provider/model currently bound to this live child session (M6C hot model sync). */
+	provider?: string | null;
+	modelId?: string | null;
+	/** Hot-switch the child session's model without killing its in-flight HTTP turn. */
+	setModel?: (model: Model<Api>) => Promise<void>;
 }
 
 export interface NodeRuntimeStats {
@@ -88,6 +96,7 @@ export interface NodeRuntimeStats {
 	startedAt: number;
 	status: string;
 	turns: number;
+	turnsSinceMeaningful: number;
 	toolCalls: number;
 	lastTool: string;
 	lastActivityAt: number;
@@ -166,6 +175,7 @@ function runtimeFromHandle(h: ActiveNodeHandle): NodeRuntimeStats {
 		startedAt: h.startedAt,
 		status: h.status,
 		turns: h.turns,
+		turnsSinceMeaningful: h.turnsSinceMeaningful ?? 0,
 		toolCalls: h.toolCalls,
 		lastTool: h.lastTool,
 		lastActivityAt: h.lastActivityAt,
@@ -261,6 +271,7 @@ export function ensureRuntimeStats(input: {
 		startedAt: input.startedAt ?? now,
 		status: input.status ?? "inactive",
 		turns: 0,
+		turnsSinceMeaningful: 0,
 		toolCalls: 0,
 		lastTool: "",
 		lastActivityAt: now,
@@ -315,6 +326,7 @@ export function touchNodeMeaningful(runId: string, at = Date.now()): void {
 	if (active) {
 		active.lastFactAt = at;
 		active.lastMeaningfulAt = at;
+		active.turnsSinceMeaningful = 0;
 		runtimeByRunId.set(runId, runtimeFromHandle(active));
 		return;
 	}
@@ -322,6 +334,7 @@ export function touchNodeMeaningful(runId: string, at = Date.now()): void {
 	if (stats) {
 		stats.lastFactAt = at;
 		stats.lastMeaningfulAt = at;
+		stats.turnsSinceMeaningful = 0;
 	}
 }
 
@@ -331,6 +344,7 @@ export function touchNodeSubBranch(parentRunId: string | null | undefined, at = 
 	if (active) {
 		active.lastSubBranchAt = at;
 		active.lastMeaningfulAt = at;
+		active.turnsSinceMeaningful = 0;
 		runtimeByRunId.set(parentRunId, runtimeFromHandle(active));
 		return;
 	}
@@ -338,7 +352,50 @@ export function touchNodeSubBranch(parentRunId: string | null | undefined, at = 
 	if (stats) {
 		stats.lastSubBranchAt = at;
 		stats.lastMeaningfulAt = at;
+		stats.turnsSinceMeaningful = 0;
 	}
+}
+
+/** A child settled/reported to its parent: the parent is making progress again, so its stall counter resets. */
+export function resetNodeStallCounter(runId: string, at = Date.now()): void {
+	const active = activeNodes.get(runId);
+	if (active) {
+		active.turnsSinceMeaningful = 0;
+		active.lastMeaningfulAt = at;
+		runtimeByRunId.set(runId, runtimeFromHandle(active));
+		return;
+	}
+	const stats = runtimeByRunId.get(runId);
+	if (stats) {
+		stats.turnsSinceMeaningful = 0;
+		stats.lastMeaningfulAt = at;
+	}
+}
+
+/**
+ * Hot-switch every live subagent owned by one session (never touches other sessions' children).
+ * Per-node failures are logged and skipped; returns the runIds that switched successfully.
+ */
+export async function syncSessionSubagentsModel(
+	sessionId: string,
+	model: Parameters<NonNullable<ActiveNodeHandle["setModel"]>>[0],
+): Promise<string[]> {
+	const synced: string[] = [];
+	const targets = listActiveNodes().filter(
+		(node) => node.parentSessionId === sessionId && typeof node.setModel === "function",
+	);
+	for (const node of targets) {
+		try {
+			await node.setModel!(model);
+			synced.push(node.runId);
+		} catch (err) {
+			console.warn(
+				`[node-registry] failed to hot-switch model for subagent ${node.runId}`,
+				err instanceof Error ? err.message : String(err),
+			);
+		}
+	}
+	return synced;
 }
 
 export function enqueueMailbox(runId: string, input: Omit<AgentMailMessage, "id" | "toRunId" | "createdAt">): AgentMailMessage {

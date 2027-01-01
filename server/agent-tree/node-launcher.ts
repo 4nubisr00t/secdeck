@@ -39,6 +39,7 @@ import {
 	emitGraphUpdated,
 	emitWorkspaceEvent,
 	opsGraphManager,
+	resolveRootAgentNodeId,
 	truncateSingleLine,
 } from "./shared.js";
 import type { LaunchNodeBranchParams, LaunchNodeBranchResult, SubagentRunnerDeps } from "./types.js";
@@ -97,13 +98,26 @@ function isRunInSubtree(runId: string, rootRunId: string, rows: SubagentRunRow[]
 	return false;
 }
 
-function resolveParentModel(deps: SubagentRunnerDeps, ws: WorkspaceRow): { provider: string | null; model: string | null } {
-	if (deps.parentRunId) {
-		const run = getSubagentRunById(deps.parentRunId);
-		if (run?.provider || run?.model) return { provider: run.provider, model: run.model };
-	}
+/** Real-time session model: the single source of truth for new spawns (ws default only when the session has none). */
+function resolveSessionModel(deps: SubagentRunnerDeps, ws: WorkspaceRow): { provider: string | null; model: string | null } {
 	const session = getSessionById(deps.parentSessionId);
 	return { provider: session?.provider ?? ws.default_provider ?? null, model: session?.model ?? ws.default_model ?? null };
+}
+
+/** Fork reuses the parentRun model only while it is still registered + authenticated; otherwise falls back to the session. */
+function resolveParentRunModel(deps: SubagentRunnerDeps, ws: WorkspaceRow): { provider: string | null; model: string | null } {
+	if (deps.parentRunId) {
+		const run = getSubagentRunById(deps.parentRunId);
+		if (run && (run.provider || run.model)) {
+			const factory = deps.agentFactory as unknown as {
+				hasAvailableModel?: (provider?: string | null, modelId?: string | null) => boolean;
+			};
+			if (factory.hasAvailableModel?.(run.provider, run.model)) {
+				return { provider: run.provider, model: run.model };
+			}
+		}
+	}
+	return resolveSessionModel(deps, ws);
 }
 
 function resolveTierModel(deps: SubagentRunnerDeps, tier: string): { provider: string; id?: string; model?: string } | undefined {
@@ -227,6 +241,9 @@ export async function launchNodeBranchSubagent(
 		return { ok: false, runId: "", branchNodeId: null, anchorNodeId: params.anchorNodeId?.trim() || null, role, status: "failed", error: skillBinding.error, summary: "", deferredTaskId: null, roleProfile: profile.id, spawnMode };
 	}
 
+	const sessionModel = resolveSessionModel(deps, ws);
+	const sessionFallbackModel =
+		sessionModel.provider && sessionModel.model ? { provider: sessionModel.provider, modelId: sessionModel.model } : null;
 	let provider = params.provider?.trim() || undefined;
 	let model = params.model?.trim() || undefined;
 	const tierName = params.model_tier || params.modelTier;
@@ -237,14 +254,12 @@ export async function launchNodeBranchSubagent(
 			model = picked.id || picked.model;
 		}
 	}
-	if (spawnMode === "fork" && !provider && !model && !tierName) {
-		const inherited = resolveParentModel(deps, ws);
+	if (!provider && !model) {
+		// spawn (no shared KV-cache) always inherits the CURRENT session model, never a stale parentRun record;
+		// fork (shared KV-cache) prefers the parentRun model while it is still available in the registry.
+		const inherited = spawnMode === "fork" ? resolveParentRunModel(deps, ws) : sessionModel;
 		provider = inherited.provider ?? undefined;
 		model = inherited.model ?? undefined;
-	}
-	if (spawnMode === "spawn") {
-		provider = provider ?? ws.default_provider ?? undefined;
-		model = model ?? ws.default_model ?? undefined;
 	}
 
 	opsGraphManager.ensureScopeNodes(ws.id);
@@ -257,27 +272,7 @@ export async function launchNodeBranchSubagent(
 	if (isRootCommander && rootAgentNodeId && canonicalMode(spawnMode) === "spawn") {
 		// Root has no subagent_run row of its own; materialize a session-scoped ● Root circle so
 		// opens_scope edges connect Root -> child folders visibly (the workspace scope_root is hidden).
-		const existingRootAgent = getOpsNodeById(rootAgentNodeId);
-		upsertOpsNode({
-			id: rootAgentNodeId,
-			workspace_id: ws.id,
-			session_id: deps.parentSessionId,
-			node_type: "agent",
-			subtype: "root",
-			label: "Root",
-			status: "running",
-			summary: existingRootAgent?.summary ?? "",
-			body_md: existingRootAgent?.body_md ?? "",
-			scope_id: parentScopeId,
-			meta: {
-				...parseNodeMeta(existingRootAgent),
-				branch: true,
-				role: "root",
-				depth: 0,
-				isRoot: true,
-				taskSnippet: "全局总控调度",
-			},
-		});
+		resolveRootAgentNodeId(ws.id, deps.parentSessionId);
 	}
 	// Hard rule: fork always stays in the parent scope; spawn defaults to "new" for Root, "inherit" for depth >= 1.
 	const scopeMode: "new" | "inherit" =
@@ -611,6 +606,7 @@ export async function launchNodeBranchSubagent(
 			toolGroups: params.toolGroups,
 			provider,
 			model,
+			sessionFallbackModel,
 			thinkingLevel: params.thinkingLevel,
 			readOnly,
 			timeoutMs,

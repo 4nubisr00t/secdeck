@@ -255,20 +255,23 @@ export async function refreshMcpOAuthToken({
   if (scope) body.set("scope", scope);
   if (resource) body.set("resource", resource);
 
-  const token = await postTokenRequest({ tokenEndpoint, body, fetchImpl, failurePrefix: "OAuth token refresh" });
+  // Refresh tokens are single-use and rotate: NEVER retry the POST on transport errors, otherwise a
+  // rotated refresh_token can trigger server-side replay protection and revoke the whole token family.
+  const token = await postTokenRequest({ tokenEndpoint, body, fetchImpl, failurePrefix: "OAuth token refresh", noRetry: true });
   if (!token.refreshToken) token.refreshToken = stringOrEmpty(refreshToken);
   return token;
 }
 
-async function postTokenRequest({ tokenEndpoint, body, fetchImpl, failurePrefix }: any) {
-  const response = await fetchWithRetry(fetchImpl, tokenEndpoint, {
+async function postTokenRequest({ tokenEndpoint, body, fetchImpl, failurePrefix, noRetry = false }: any) {
+  const init = {
     method: "POST",
     headers: {
       Accept: "application/json",
       "Content-Type": "application/x-www-form-urlencoded",
     },
     body,
-  });
+  };
+  const response = noRetry ? await fetchImpl(tokenEndpoint, init) : await fetchWithRetry(fetchImpl, tokenEndpoint, init);
   const text = await response.text();
   const data = parseJsonOrEmpty(text);
   if (!response.ok) {

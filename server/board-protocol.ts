@@ -405,6 +405,21 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 				anchorId = branch.id;
 			}
 		}
+		if (!anchorId && !opts.runId && sessionId) {
+			// Root-authored fact (no runId, written in scope_root): prefer the visible session ● Root circle
+			// when it exists, so the causal edge anchors on root_agent_<sessionId> instead of the hidden scope_root.
+			const rootAgentId = `root_agent_${sessionId}`;
+			const rootAgent = getOpsNodeById(rootAgentId);
+			if (
+				rootAgent &&
+				rootAgent.workspace_id === opts.workspaceId &&
+				rootAgent.id !== nodeId &&
+				rootAgent.node_type === "agent" &&
+				(!rootAgent.session_id || rootAgent.session_id === sessionId)
+			) {
+				anchorId = rootAgent.id;
+			}
+		}
 		if (!anchorId) {
 			const scopeAnchor = getOpsNodeById(callerScopeId);
 			const scopeInSession =

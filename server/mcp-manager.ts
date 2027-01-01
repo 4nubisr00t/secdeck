@@ -93,11 +93,16 @@ export class McpManager {
 	private stdioCallChains = new Map<string, Promise<void>>();
 	private pendingOAuth = new Map<string, PendingMcpOAuthSession>();
 	private refreshInFlight = new Map<string, Promise<string | null>>();
+	private refreshCooldownUntil = new Map<string, number>();
 	private foxProfileManager: FoxProfileManager | null = null;
 
 	/** OAuth 模块共享同一份 pending 登录会话表与 refresh 单飞表。 */
 	private get oauthFlow(): McpOAuthFlowState {
-		return { pendingOAuth: this.pendingOAuth, refreshInFlight: this.refreshInFlight };
+		return {
+			pendingOAuth: this.pendingOAuth,
+			refreshInFlight: this.refreshInFlight,
+			refreshCooldownUntil: this.refreshCooldownUntil,
+		};
 	}
 
 	setFoxProfileManager(manager: FoxProfileManager | null): void {

@@ -12,6 +12,18 @@ import type { RouteContext } from "./context.js";
 export function registerProviderRoutes(app: Hono, ctx: RouteContext): void {
 	const { runtime, getLocalAuthToken } = ctx;
 
+	/** After a provider/model registry edit, hot-refresh loaded Roots + live subagents (never fails the API edit). */
+	const refreshLiveSessions = async (providerId: string): Promise<void> => {
+		try {
+			await runtime.refreshProviderInLiveSessions(providerId);
+		} catch (err) {
+			console.warn(
+				"[providers-routes] hot refresh of live sessions failed",
+				err instanceof Error ? err.message : String(err),
+			);
+		}
+	};
+
 	app.get("/api/health", (c) => {
 		return c.json({ ok: true, workspaces: listWorkspaces().length });
 	});
@@ -162,14 +174,17 @@ export function registerProviderRoutes(app: Hono, ctx: RouteContext): void {
 		} catch (err) {
 			return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
 		}
+		await refreshLiveSessions(id);
 		return c.json({
 			providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
 			models: runtime.listModels(),
 		});
 	});
 
-	app.delete("/api/providers/:id", (c) => {
-		runtime.providerManager.deleteProvider(runtime.authStorage, runtime.modelRegistry, c.req.param("id"));
+	app.delete("/api/providers/:id", async (c) => {
+		const id = c.req.param("id");
+		runtime.providerManager.deleteProvider(runtime.authStorage, runtime.modelRegistry, id);
+		await refreshLiveSessions(id);
 		return c.json({
 			providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
 			models: runtime.listModels(),
@@ -230,6 +245,7 @@ export function registerProviderRoutes(app: Hono, ctx: RouteContext): void {
 			maxTokens: body.maxTokens,
 			enabled: body.enabled,
 		});
+		await refreshLiveSessions(provider);
 		return c.json({
 			providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
 			models: runtime.listModels(),
@@ -252,19 +268,22 @@ export function registerProviderRoutes(app: Hono, ctx: RouteContext): void {
 			body.modelId,
 			Boolean(body.enabled),
 		);
+		await refreshLiveSessions(body.provider);
 		return c.json({
 			providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
 			models: runtime.listModels(),
 		});
 	});
 
-	app.delete("/api/providers/:id/models/:modelId", (c) => {
+	app.delete("/api/providers/:id/models/:modelId", async (c) => {
+		const provider = c.req.param("id");
 		runtime.providerManager.removeModel(
 			runtime.authStorage,
 			runtime.modelRegistry,
-			c.req.param("id"),
+			provider,
 			decodeURIComponent(c.req.param("modelId")),
 		);
+		await refreshLiveSessions(provider);
 		return c.json({
 			providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
 			models: runtime.listModels(),

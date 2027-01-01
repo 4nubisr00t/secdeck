@@ -140,6 +140,8 @@ export interface OpsCanvasSlice {
 	activeScopeId: string | null;
 	/** Child scope folder ids currently flat-inline expanded in the canvas. */
 	expandedScopeIds: string[];
+	/** Pure front-end filter: hide child scope folders whose resolved status is `failed` (default off). */
+	hideFailedScopes: boolean;
 
 	toggleOps: () => void;
 	openOps: (mode?: OpsViewMode) => void;
@@ -160,6 +162,7 @@ export interface OpsCanvasSlice {
 	recordWorkspaceEventSeq: (seq: number) => void;
 	enterScope: (scopeId: string | null) => void;
 	toggleExpandScope: (scopeId: string) => void;
+	toggleHideFailedScopes: () => void;
 	resetScopeView: () => void;
 }
 

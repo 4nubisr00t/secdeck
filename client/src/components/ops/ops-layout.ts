@@ -299,6 +299,7 @@ export function selectVisibleScopedGraph(
 	snapshot: Pick<OpsGraphSnapshot, "nodes" | "edges"> | null | undefined,
 	activeScopeId: string | null | undefined,
 	expandedScopeIds: string[] | Set<string> | null | undefined,
+	options?: { hideFailedScopes?: boolean },
 ): { nodes: OpsNode[]; edges: OpsEdge[] } {
 	if (!snapshot) return { nodes: [], edges: [] };
 	const scopeNodes = snapshot.nodes.filter((n) => n.node_type === "scope");
@@ -307,6 +308,28 @@ export function selectVisibleScopedGraph(
 	const rootId = findRootScopeId(snapshot.nodes) || scopeNodes[0].id;
 	const active = activeScopeId && scopeById.has(activeScopeId) ? activeScopeId : rootId;
 	const expanded = expandedScopeIds instanceof Set ? expandedScopeIds : new Set(expandedScopeIds ?? []);
+
+	// Pure front-end filter: failed child scope folders (plus their expanded children and dangling edges)
+	// are dropped from the visible slice. running / waiting_children / completed / idle folders stay.
+	const hiddenScopes = new Set<string>();
+	if (options?.hideFailedScopes === true) {
+		const statsById = computeScopeStatsById(snapshot);
+		for (const s of scopeNodes) {
+			if (s.id === active) continue;
+			const stats = statsById[s.id];
+			if (stats && resolveScopeFolderStatus(s.status || "", stats) === "failed") hiddenScopes.add(s.id);
+		}
+		let grewHidden = true;
+		while (grewHidden) {
+			grewHidden = false;
+			for (const s of scopeNodes) {
+				if (!hiddenScopes.has(s.id) && s.parent_scope_id && hiddenScopes.has(s.parent_scope_id)) {
+					hiddenScopes.add(s.id);
+					grewHidden = true;
+				}
+			}
+		}
+	}
 
 	const openScopes = new Set<string>([active]);
 	let grew = true;
@@ -323,9 +346,10 @@ export function selectVisibleScopedGraph(
 	}
 	const visibleNodes = snapshot.nodes.filter((n) => {
 		if (n.node_type === "scope") {
-			if (n.id === active) return false;
+			if (n.id === active || hiddenScopes.has(n.id)) return false;
 			return Boolean(n.parent_scope_id && openScopes.has(n.parent_scope_id));
 		}
+		if (n.scope_id && hiddenScopes.has(n.scope_id)) return false;
 		return Boolean(n.scope_id && openScopes.has(n.scope_id));
 	});
 	const nodeById = new Map(snapshot.nodes.map((n) => [n.id, n]));
@@ -338,15 +362,19 @@ export function selectVisibleScopedGraph(
 	});
 	const proxyFor = (nodeId: string): string | null => {
 		if (visibleIds.has(nodeId)) return nodeId;
+		// Endpoints inside hidden failed scopes are gone: never re-map their edges onto a visible ancestor folder.
+		if (hiddenScopes.has(nodeId)) return null;
 		// The workspace scope_root is hidden in the root canvas view; historical/seed graphs that
 		// still anchor opens_scope edges to it must resolve onto the visible ● Root circle.
 		if (nodeId === active && active === rootId && visibleRootAgent) return visibleRootAgent.id;
 		const node = nodeById.get(nodeId);
 		if (!node) return null;
+		if (node.node_type !== "scope" && node.scope_id && hiddenScopes.has(node.scope_id)) return null;
 		let scopeId = node.node_type === "scope" ? node.parent_scope_id || "" : node.scope_id || "";
 		let guard = 0;
 		while (scopeId && guard < 64) {
 			guard += 1;
+			if (hiddenScopes.has(scopeId)) return null;
 			if (visibleFolders.has(scopeId)) return scopeId;
 			const parentScope = scopeById.get(scopeId);
 			if (!parentScope) return null;

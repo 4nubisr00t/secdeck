@@ -1,11 +1,47 @@
 import type { AgentSessionEvent } from "@mariozechner/pi-coding-agent";
-import { type OpsNodeRow, getOpsNodeById, updateOpsNodeRow } from "../db.js";
+import { type OpsNodeRow, defaultScopeRootId, getOpsNodeById, updateOpsNodeRow, upsertOpsNode } from "../db.js";
 import { OpsGraphManager } from "../ops-graph.js";
+import { parseNodeMeta } from "./board-mirror.js";
 import type { SubagentRunnerDeps } from "./types.js";
 import type { SubagentSpawnMode } from "../types-canvas.js";
 
 export const opsGraphManager = new OpsGraphManager();
 const BRANCH_NODE_PLACEHOLDER_SUMMARY = "子代理分支运行中…";
+
+/**
+ * Session-scoped ● Root circle id (`root_agent_<sessionId>`).
+ * - with a sessionId: idempotently materializes/refreshes the Root circle (same fields as the launcher path)
+ *   and returns its id, so message edges / root facts anchor on the visible circle instead of the hidden scope_root;
+ * - without a sessionId: falls back to the workspace scope_root id.
+ */
+export function resolveRootAgentNodeId(workspaceId: string, sessionId?: string | null): string {
+	const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+	if (!sid) return defaultScopeRootId(workspaceId);
+	const nodeId = `root_agent_${sid}`;
+	opsGraphManager.ensureScopeNodes(workspaceId);
+	const existing = getOpsNodeById(nodeId);
+	upsertOpsNode({
+		id: nodeId,
+		workspace_id: workspaceId,
+		session_id: sid,
+		node_type: "agent",
+		subtype: "root",
+		label: "Root",
+		status: "running",
+		summary: existing?.summary ?? "",
+		body_md: existing?.body_md ?? "",
+		scope_id: defaultScopeRootId(workspaceId),
+		meta: {
+			...parseNodeMeta(existing),
+			branch: true,
+			role: "root",
+			depth: 0,
+			isRoot: true,
+			taskSnippet: "全局总控调度",
+		},
+	});
+	return nodeId;
+}
 
 export function canonicalMode(mode: SubagentSpawnMode): "spawn" | "fork" {
 	return mode === "fork" ? "fork" : "spawn";

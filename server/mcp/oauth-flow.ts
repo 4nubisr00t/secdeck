@@ -31,11 +31,28 @@ import type {
 const OAUTH_PENDING_TTL_MS = 10 * 60 * 1000;
 const OAUTH_REFRESH_SKEW_MS = 60 * 1000;
 const OAUTH_PENDING_SETTING_KEY = "mcp_pending_oauth";
+/** Non-terminal refresh failures (network / 5xx) back off for this long before hitting /token again. */
+export const OAUTH_REFRESH_FAILURE_COOLDOWN_MS = 15_000;
+const TERMINAL_REFRESH_ERROR_RE = /replay|revoked|invalid_grant|token\s+family|refresh.*expired/i;
 
 /** 管理器持有的 OAuth 运行态（pending 登录会话 + 单飞 refresh）。 */
 export interface McpOAuthFlowState {
 	pendingOAuth: Map<string, PendingMcpOAuthSession>;
 	refreshInFlight: Map<string, Promise<string | null>>;
+	/** Per-server cooldown deadline (epoch ms) after a non-terminal refresh failure. */
+	refreshCooldownUntil?: Map<string, number>;
+}
+
+/**
+ * Deterministic terminal-auth classification for refresh failures: a revoked token family / replayed
+ * refresh token / invalid_grant means the stored grant is dead forever — stop hammering /token.
+ */
+export function isTerminalRefreshError(err: unknown): boolean {
+	if (isAuthTerminalError(err)) return true;
+	const rec = (err && typeof err === "object" ? err : {}) as { message?: unknown; oauthError?: unknown };
+	const message = typeof rec.message === "string" ? rec.message : err instanceof Error ? err.message : String(err ?? "");
+	const oauthError = typeof rec.oauthError === "string" ? rec.oauthError : "";
+	return TERMINAL_REFRESH_ERROR_RE.test(`${message} ${oauthError}`);
 }
 
 export function parseStoredOAuth(raw: string | undefined): StoredMcpOAuthRecord {
@@ -174,6 +191,8 @@ export async function refreshOAuthAccessToken(
 	if (existing) return existing;
 
 	const work = (async () => {
+		const cooldownUntil = flow.refreshCooldownUntil?.get(serverId) ?? 0;
+		if (Date.now() < cooldownUntil) return null;
 		const row = getMcpServerById(serverId);
 		if (!row || row.transport !== "http") return null;
 		const rec = parseStoredOAuth(row.oauth_json);
@@ -202,9 +221,10 @@ export async function refreshOAuthAccessToken(
 				requiresOAuth: false,
 			};
 			updateMcpServerOAuth(serverId, JSON.stringify(next));
+			flow.refreshCooldownUntil?.delete(serverId);
 			return refreshed.accessToken;
 		} catch (err) {
-			if (isAuthTerminalError(err)) {
+			if (isTerminalRefreshError(err)) {
 				const next: StoredMcpOAuthRecord = {
 					...rec,
 					accessToken: undefined,
@@ -213,6 +233,10 @@ export async function refreshOAuthAccessToken(
 					requiresOAuth: true,
 				};
 				updateMcpServerOAuth(serverId, JSON.stringify(next));
+			} else {
+				// Transient failure (network / 5xx): back off per server instead of hammering /token.
+				if (!flow.refreshCooldownUntil) flow.refreshCooldownUntil = new Map<string, number>();
+				flow.refreshCooldownUntil.set(serverId, Date.now() + OAUTH_REFRESH_FAILURE_COOLDOWN_MS);
 			}
 			console.warn(`[mcp:oauth] token refresh failed for ${serverId}:`, describeError(err));
 			return null;
@@ -371,6 +395,7 @@ export async function completeOAuthCallback(
 		requiresOAuth: false,
 	};
 	const updatedRow = updateMcpServerOAuth(row.id, JSON.stringify(nextRecord)) ?? row;
+	flow.refreshCooldownUntil?.delete(row.id);
 	const cwd = input.resolveCwd ? input.resolveCwd(row.workspace_id) : process.cwd();
 	const connectedState = await connectServer(updatedRow, cwd);
 	return {

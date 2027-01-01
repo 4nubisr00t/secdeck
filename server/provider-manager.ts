@@ -506,8 +506,15 @@ export class ProviderManager {
 			) {
 				headers["x-opencode-session"] = "secdeck-opencode-session";
 			}
-			const existingForProvider = modelRegistry.getAll().filter((m) => m.provider === cfg.id);
 			const customForProvider = dbModels.filter((m) => m.provider === cfg.id);
+			// M6C ghost-model kill switch: once SQLite owns model rows for a configured provider, the live
+			// registry is rebuilt from those rows ONLY. Previously registered models that were deleted or
+			// omitted by an atomic PUT must really disappear from modelRegistry, otherwise hot-refresh can
+			// never detect "old model deleted" and live sessions would keep resolving a removed model.
+			const dbOwnsModelList = customForProvider.length > 0;
+			const existingForProvider = dbOwnsModelList
+				? []
+				: modelRegistry.getAll().filter((m) => m.provider === cfg.id);
 			const piModelsMap = new Map((piCfg?.models || []).map((m) => [m.id, m]));
 
 			const mergedMap = new Map<string, {
@@ -577,6 +584,10 @@ export class ProviderManager {
 			if (modelsList.length > 0 && !effectiveKey) {
 				modelRegistry.registerProvider(cfg.id, { name: cfg.display_name || preset?.displayName || cfg.id, baseUrl: effectiveBaseUrl, api: effectiveApi as Api, ...(Object.keys(headers).length > 0 ? { headers } : {}) });
 			} else {
+				if (dbOwnsModelList && modelsList.length === 0) {
+					// All DB rows are gone: drop the previously registered model list so stale models do not linger.
+					modelRegistry.unregisterProvider(cfg.id);
+				}
 				modelRegistry.registerProvider(cfg.id, {
 					name: cfg.display_name || preset?.displayName || cfg.id,
 					baseUrl: effectiveBaseUrl,

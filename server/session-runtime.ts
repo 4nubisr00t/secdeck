@@ -1,6 +1,7 @@
 import { ignoreExpectedError } from "./ignore-expected-error.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import type { Api, Model } from "@mariozechner/pi-ai";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import {
 	type AgentSession,
@@ -46,6 +47,7 @@ import { ProviderManager } from "./provider-manager.js";
 import { PtySessionManager } from "./pty-session-manager.js";
 import {
 	getEffectiveRoleProfile,
+	isLocalOnlyProvider,
 	resolveModelForTier,
 } from "./role-profiles.js";
 import {
@@ -58,7 +60,7 @@ import { SkillRegistry } from "./skill-registry.js";
 import { SessionStreamStore } from "./stream-store.js";
 import { abortAllActiveSubagents, createSubagentTools } from "./subagent-runner.js";
 import { aggregateUsageTree, type TreeUsageSummary } from "./agent-tree/usage.js";
-import { touchNodeMeaningful } from "./agent-tree/node-registry.js";
+import { listActiveNodes, syncSessionSubagentsModel, touchNodeMeaningful } from "./agent-tree/node-registry.js";
 import { WarBoardManager, renderWarBoard } from "./agent-tree/war-board.js";
 import { scheduleParentWake } from "./agent-tree/parent-wake.js";
 import type { SubagentRunnerDeps } from "./agent-tree/types.js";
@@ -84,6 +86,12 @@ export type {
 	SkillSummary,
 	WorkspaceSessionSearchResult,
 };
+
+/** Non-urgent Root War Board wakes are coalesced behind this cooldown measured from the Root's last activity. */
+export const ROOT_NON_URGENT_WAKE_COOLDOWN_MS = 30_000;
+/** Urgent reasons bypass the cooldown; `child_settled` is urgent only when meta.status === "failed". */
+const URGENT_WAKE_REASONS = new Set(["agent_help", "loop_stall", "child_settled"]);
+const SUPERSEDABLE_WAKE_REASONS = new Set(["high_value_fact", "agent_message", "stall"]);
 
 interface ActiveSessionEntry {
 	sessionId: string;
@@ -126,6 +134,12 @@ export class SessionRuntimeManager {
 		string,
 		{ workspaceId: string; reason: string; meta: Record<string, unknown>; at: number }
 	>();
+	/** Timestamp of the Root's last completed activity (prompt / wake / deferred delivery), per session. */
+	private lastRootActivityAt = new Map<string, number>();
+	/** Single-flight cooldown flush timers for coalesced non-urgent Root wakes, per session. */
+	private wakeCooldownTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	/** Cooldown for non-urgent Root wakes (overridable in tests). */
+	rootNonUrgentWakeCooldownMs: number = ROOT_NON_URGENT_WAKE_COOLDOWN_MS;
 	private patrolTimer: ReturnType<typeof setInterval> | null = null;
 
 	constructor() {
@@ -180,6 +194,20 @@ export class SessionRuntimeManager {
 			},
 			getActiveChildCount: (sessionId) =>
 				listSubagentRunsBySession(sessionId).filter((r) => ["running", "waiting_children"].includes(r.status)).length,
+			// Hierarchy routing for stalls: a depth>=2 node wakes its DIRECT parent run; only a dead/missing
+			// parent returns false so the caller falls back to waking Root.
+			notifyChildStall: (active, meta) => {
+				const parentRunId = active.parentRunId;
+				if (!parentRunId) return false;
+				const parent = getSubagentRunById(parentRunId);
+				if (!parent || !["waiting_children", "completed", "running"].includes(parent.status)) return false;
+				scheduleParentWake(
+					this.buildParentWakeDeps(active.workspaceId, active.parentSessionId),
+					parentRunId,
+					`[子节点卡顿告警] run=${active.runId} 已连续 ${String(meta.turns ?? active.turns)} 轮无 Fact/子分支进展，请巡视并纠偏或收尾。`,
+				);
+				return true;
+			},
 		});
 		this.patrolTimer = setInterval(() => {
 			try {
@@ -193,16 +221,19 @@ export class SessionRuntimeManager {
 		this.deferredCoordinator.setDeliverHandler(async (parentSessionId, message) => {
 			// Dedupe: same runId just landed a flag then completed -> deferred_result supersedes the queued war-board wake.
 			const pendingWake = this.pendingRootWakes.get(parentSessionId);
-			if (pendingWake) {
+			if (pendingWake && message.includes("<deferred_result")) {
 				const wakeRunId = typeof pendingWake.meta.runId === "string" ? pendingWake.meta.runId : "";
-				const within5s = Date.now() - pendingWake.at < 5_000;
-				if (wakeRunId && within5s && message.includes(`(${wakeRunId})`)) {
+				const within60s = Date.now() - pendingWake.at < 60_000;
+				const superseded = SUPERSEDABLE_WAKE_REASONS.has(String(pendingWake.reason || ""));
+				if (wakeRunId && within60s && superseded && message.includes(`(${wakeRunId})`)) {
 					this.pendingRootWakes.delete(parentSessionId);
+					this.clearWakeCooldownTimer(parentSessionId);
 				}
 			}
 			const entry = await this.getOrLoadSession(parentSessionId);
 			if (entry.agentSession.isStreaming) throw new Error("session busy; deferred batch stays queued");
 			await entry.agentSession.prompt(message);
+			this.markRootActivity(parentSessionId);
 		});
 		this.deferredCoordinator.setIsSessionBusy((sessionId) => this.isSessionBusy(sessionId));
 		this.deferredCoordinator.start();
@@ -335,11 +366,15 @@ export class SessionRuntimeManager {
 				const kind = String(rec.kind || "");
 				const factRun = getSubagentRunById(rec.runId);
 				if (factRun?.parent_run_id) {
+					// depth>=2 leaf: its direct parent Sub-Root aggregates; Root is notified ONLY for an explicit help request.
 					scheduleParentWake(
 						this.buildParentWakeDeps(workspaceId, factRun.parent_session_id),
 						factRun.parent_run_id,
 						`[子节点黑板事件] ${kind}: ${String(rec.title || "")} (${String(rec.nodeId || "")})`,
 					);
+					if (kind === "help") {
+						this.warBoard.notifyAgentMessage(rec.runId, `[HELP] ${String(rec.title || "")}`);
+					}
 					const envelope = this.eventBus.publish(workspaceId, event);
 					this.emitEnvelopeToSubscribers(workspaceId, envelope.event);
 					return;
@@ -421,6 +456,36 @@ export class SessionRuntimeManager {
 	async wakeSession(sessionId: string, message: string): Promise<void> {
 		const entry = await this.getOrLoadSession(sessionId);
 		await entry.agentSession.prompt(message, entry.agentSession.isStreaming ? { streamingBehavior: "steer" } : undefined);
+		this.markRootActivity(sessionId);
+	}
+
+	/** Root just completed a turn/wake: push the cooldown + patrol clocks forward for this session only. */
+	private markRootActivity(sessionId: string, now = Date.now()): void {
+		this.lastRootActivityAt.set(sessionId, now);
+		this.warBoard.touchPatrolActivity(sessionId, now);
+	}
+
+	private isUrgentWake(reason: string, meta?: Record<string, unknown>): boolean {
+		if (reason === "child_settled") return meta?.status === "failed";
+		return URGENT_WAKE_REASONS.has(reason);
+	}
+
+	private clearWakeCooldownTimer(sessionId: string): void {
+		const timer = this.wakeCooldownTimers.get(sessionId);
+		if (timer) {
+			clearTimeout(timer);
+			this.wakeCooldownTimers.delete(sessionId);
+		}
+	}
+
+	private scheduleRootWakeCooldownFlush(sessionId: string, delayMs: number): void {
+		if (this.wakeCooldownTimers.has(sessionId)) return;
+		const timer = setTimeout(() => {
+			this.wakeCooldownTimers.delete(sessionId);
+			this.flushPendingRootWakes(sessionId);
+		}, Math.max(0, delayMs));
+		timer.unref?.();
+		this.wakeCooldownTimers.set(sessionId, timer);
 	}
 
 	private async emitWarBoardWake(
@@ -464,7 +529,19 @@ export class SessionRuntimeManager {
 			if (!this.pendingRootWakes.has(sessionId)) this.pendingRootWakes.set(sessionId, slot);
 			return;
 		}
+		// Non-urgent wakes (high_value_fact / agent_message / stall / patrol / healthy child_settled) are merged
+		// into one pending slot and delivered only after the cooldown measured from the Root's last activity.
+		if (!this.isUrgentWake(slot.reason, slot.meta)) {
+			const lastActivity = this.lastRootActivityAt.get(sessionId) ?? 0;
+			const remaining = lastActivity + this.rootNonUrgentWakeCooldownMs - Date.now();
+			if (lastActivity > 0 && remaining > 0) {
+				this.pendingRootWakes.set(sessionId, slot);
+				this.scheduleRootWakeCooldownFlush(sessionId, remaining);
+				return;
+			}
+		}
 		this.pendingRootWakes.delete(sessionId);
+		this.clearWakeCooldownTimer(sessionId);
 		const board = renderWarBoard(slot.workspaceId, sessionId);
 		this.broadcastWorkspaceEvent(slot.workspaceId, {
 			type: "war_board_wake",
@@ -477,6 +554,7 @@ export class SessionRuntimeManager {
 		const message = `[Root War Board wake · ${slot.reason}]\n${board}`;
 		try {
 			await entry.agentSession.prompt(message);
+			this.markRootActivity(sessionId);
 		} catch (err) {
 			console.warn("[session-runtime] best-effort war-board wake prompt failed", err instanceof Error ? err.message : String(err));
 			if (!this.pendingRootWakes.has(sessionId)) this.pendingRootWakes.set(sessionId, slot);
@@ -942,6 +1020,7 @@ export class SessionRuntimeManager {
 		if (images && images.length > 0) opts.images = images;
 		const promptOptions = Object.keys(opts).length > 0 ? opts : undefined;
 		await this.executePromptWithRetries(entry, sessionId, text, promptOptions);
+		this.markRootActivity(sessionId);
 	}
 
 	private async executePromptWithRetries(
@@ -1099,6 +1178,7 @@ export class SessionRuntimeManager {
 		const entry = this.active.get(sessionId);
 		this.abortedSessions.add(sessionId);
 		this.pendingRootWakes.delete(sessionId);
+		this.clearWakeCooldownTimer(sessionId);
 		this.approvalGateway.denyAllForSession(sessionId);
 		this.cancelPendingRetry(sessionId);
 		if (entry) {
@@ -1175,6 +1255,8 @@ export class SessionRuntimeManager {
 		}
 		await entry.agentSession.setModel(model);
 		updateSession(sessionId, { provider: model.provider, model: model.id });
+		// M6C: every active subagent owned by THIS session follows the switch (other sessions untouched).
+		await syncSessionSubagentsModel(sessionId, model);
 		return {
 			provider: model.provider,
 			id: model.id,
@@ -1184,6 +1266,106 @@ export class SessionRuntimeManager {
 			contextWindow: model.contextWindow ?? 128000,
 			hasAuth: this.modelRegistry.hasConfiguredAuth(model),
 		};
+	}
+
+	/**
+	 * M6C: after a provider/model registry edit, hot-refresh every loaded Root and live subagent whose model
+	 * belongs to (or was invalidated by) that provider. Gentle hot-switch: in-flight HTTP turns are never killed;
+	 * the fresh Model instance (new baseUrl / api / headers / maxTokens) takes effect on the next LLM request.
+	 */
+	async refreshProviderInLiveSessions(providerId: string): Promise<{ sessionsUpdated: number; subagentsUpdated: number }> {
+		const pid = String(providerId || "").trim();
+		let sessionsUpdated = 0;
+		let subagentsUpdated = 0;
+		if (!pid) return { sessionsUpdated, subagentsUpdated };
+		const registry = this.modelRegistry;
+		const available = () => registry.getAvailable();
+		const pickFresh = (
+			curProvider: string | null | undefined,
+			curModelId: string | null | undefined,
+			preferredProvider?: string,
+		): Model<Api> | undefined => {
+			// 1) exact same provider/model, refreshed instance from the latest registry
+			const exact = curProvider && curModelId ? registry.find(curProvider, curModelId) : undefined;
+			if (exact && registry.hasConfiguredAuth(exact)) return exact;
+			// 2) old model deleted/disabled: first authenticated model of the SAME provider
+			const sameProvider = curProvider ? available().find((m) => m.provider === curProvider) : undefined;
+			if (sameProvider) return sameProvider;
+			// 3) the edited provider's first available model (only when it differs from the caller's provider)
+			if (preferredProvider && preferredProvider !== curProvider) {
+				const preferred = available().find((m) => m.provider === preferredProvider);
+				if (preferred) return preferred;
+			}
+			// 4) provider gone entirely: first non-local authenticated model
+			return available().find((m) => !isLocalOnlyProvider(m.provider));
+		};
+
+		for (const entry of Array.from(this.active.values())) {
+			const liveModel = entry.agentSession.model;
+			const row = getSessionById(entry.sessionId);
+			const curProvider = liveModel?.provider ?? row?.provider ?? null;
+			const curModelId = liveModel?.id ?? row?.model ?? null;
+			if (!curProvider && !curModelId) continue;
+			const exact = curProvider && curModelId ? registry.find(curProvider, curModelId) : undefined;
+			const exactUsable = Boolean(exact && registry.hasConfiguredAuth(exact));
+			if (curProvider !== pid && exactUsable) continue;
+			const freshModel = pickFresh(curProvider, curModelId, pid);
+			if (!freshModel) continue;
+			if (liveModel === freshModel) continue;
+			try {
+				await entry.agentSession.setModel(freshModel);
+			} catch (err) {
+				console.warn(
+					`[session-runtime] hot refresh model failed for session ${entry.sessionId}`,
+					err instanceof Error ? err.message : String(err),
+				);
+				continue;
+			}
+			updateSession(entry.sessionId, { provider: freshModel.provider, model: freshModel.id });
+			this.emitSessionEvent(entry, {
+				type: "session_model_changed",
+				sessionId: entry.sessionId,
+				model: {
+					provider: freshModel.provider,
+					id: freshModel.id,
+					name: freshModel.name || freshModel.id,
+					reasoning: Boolean(freshModel.reasoning),
+				},
+			});
+			sessionsUpdated += 1;
+		}
+
+		for (const node of listActiveNodes()) {
+			const nodeProvider = node.provider ?? null;
+			const nodeModelId = node.modelId ?? null;
+			const exact = nodeProvider && nodeModelId ? registry.find(nodeProvider, nodeModelId) : undefined;
+			const exactUsable = Boolean(exact && registry.hasConfiguredAuth(exact));
+			if (nodeProvider !== pid && exactUsable) continue;
+			if (typeof node.setModel !== "function") continue;
+			let freshModel: Model<Api> | undefined;
+			const parentLive = this.active.get(node.parentSessionId)?.agentSession.model;
+			const nodeProviderStillExists = Boolean(nodeProvider && registry.getAll().some((m) => m.provider === nodeProvider));
+			// Prefer the owning session's freshly refreshed model instance, except when the subagent is pinned to
+			// the edited provider (still present) while its parent session runs on a different provider.
+			const preferParentModel =
+				Boolean(parentLive && parentLive.provider === nodeProvider) || !nodeProviderStillExists || nodeProvider !== pid;
+			if (preferParentModel && parentLive) {
+				const parentModel = registry.find(parentLive.provider, parentLive.id);
+				if (parentModel && registry.hasConfiguredAuth(parentModel)) freshModel = parentModel;
+			}
+			if (!freshModel) freshModel = pickFresh(nodeProvider, nodeModelId, pid);
+			if (!freshModel) continue;
+			try {
+				await node.setModel(freshModel);
+				subagentsUpdated += 1;
+			} catch (err) {
+				console.warn(
+					`[session-runtime] hot refresh model failed for subagent ${node.runId}`,
+					err instanceof Error ? err.message : String(err),
+				);
+			}
+		}
+		return { sessionsUpdated, subagentsUpdated };
 	}
 
 	async setThinkingLevel(sessionId: string, level: ThinkingLevel): Promise<ThinkingLevel> {
@@ -1298,6 +1480,9 @@ export class SessionRuntimeManager {
 	disposeSession(sessionId: string): void {
 		this.approvalGateway.denyAllForSession(sessionId);
 		this.cancelPendingRetry(sessionId);
+		this.clearWakeCooldownTimer(sessionId);
+		this.pendingRootWakes.delete(sessionId);
+		this.lastRootActivityAt.delete(sessionId);
 		this.bgProcessManager.disposeSession(sessionId);
 		this.monitorManager.disposeSession(sessionId);
 		this.ptySessionManager.disposeSession(sessionId);
@@ -1322,6 +1507,10 @@ export class SessionRuntimeManager {
 		for (const sessionId of Array.from(this.retryAbortControllers.keys())) {
 			this.cancelPendingRetry(sessionId);
 		}
+		for (const sessionId of Array.from(this.wakeCooldownTimers.keys())) {
+			this.clearWakeCooldownTimer(sessionId);
+		}
+		this.pendingRootWakes.clear();
 		await Promise.allSettled([abortAllActiveSubagents("Interrupted by server shutdown")]);
 		for (const sessionId of Array.from(this.active.keys())) {
 			this.disposeSession(sessionId);

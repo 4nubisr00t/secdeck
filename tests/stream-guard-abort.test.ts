@@ -64,3 +64,84 @@ test("installAssistantStreamGuard: aborts a hung pre-header streamFn before resp
 	const elapsedMs = Date.now() - start;
 	assert.ok(elapsedMs < 500, `Expected instant pre-header abort (<500ms), got ${elapsedMs}ms`);
 });
+
+test("node-launcher: subagent_spawn inherits active session model even when workspace default is null", async () => {
+	const fs = await import("node:fs");
+	const path = await import("node:path");
+	const os = await import("node:os");
+	const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "secdeck-spawn-inherit-"));
+	process.env.WORKBENCH_DATA_DIR = path.join(tmpRoot, "data");
+	process.env.PI_CODING_AGENT_DIR = path.join(tmpRoot, "agent");
+	try {
+		const { insertWorkspace, insertSession, getSubagentRunById } = await import("../server/db.js");
+		const { DeferredResultCoordinator } = await import("../server/deferred-coordinator.js");
+		const { launchNodeBranchSubagent } = await import("../server/agent-tree/node-launcher.js");
+
+		const wsRoot = path.join(tmpRoot, "ws");
+		fs.mkdirSync(wsRoot, { recursive: true });
+		const ws = insertWorkspace({
+			name: "spawn-inherit-test",
+			slug: `spawn-inherit-${Date.now()}`,
+			root_dir: wsRoot,
+			default_provider: null,
+			default_model: null,
+		});
+		const ses = insertSession({
+			workspace_id: ws.id,
+			title: "switched-session",
+			session_file: path.join(wsRoot, "main.jsonl"),
+			provider: "custom-provider",
+			model: "global:deepseek-v4.1-flash-sg",
+		});
+		let capturedProvider: string | undefined;
+		let capturedModelId: string | undefined;
+		const fakeFactory = {
+			releaseRunResources: async () => {},
+			async createSession(opts: { provider?: string; modelId?: string }) {
+				capturedProvider = opts.provider;
+				capturedModelId = opts.modelId;
+				return {
+					session: {
+						isStreaming: false,
+						subscribe: () => () => {},
+						prompt: async () => {},
+						abort: async () => {},
+						dispose: () => {},
+						messages: [{ role: "assistant", content: [{ type: "text", text: "ok" }] }],
+						getSessionStats: () => ({ tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 }, cost: 0 }),
+					},
+					model: { provider: opts.provider, id: opts.modelId },
+				};
+			},
+		};
+		const coordinator = new DeferredResultCoordinator();
+		const res = await launchNodeBranchSubagent(
+			{
+				workspaceId: ws.id,
+				parentSessionId: ses.id,
+				agentFactory: fakeFactory as never,
+				deferredCoordinator: coordinator,
+				emitToParent: () => {},
+			},
+			{
+				label: "child-inherit",
+				task: "check inherited model",
+				run_in_background: false,
+				async: false,
+			},
+		);
+		coordinator.stop();
+		assert.equal(res.ok, true);
+		assert.equal(capturedProvider, "custom-provider");
+		assert.equal(capturedModelId, "global:deepseek-v4.1-flash-sg");
+		const row = getSubagentRunById(res.runId);
+		assert.equal(row?.provider, "custom-provider");
+		assert.equal(row?.model, "global:deepseek-v4.1-flash-sg");
+	} finally {
+		try {
+			fs.rmSync(tmpRoot, { recursive: true, force: true });
+		} catch {
+			// Windows holds open SQLite WAL handle until test runner process exits.
+		}
+	}
+});

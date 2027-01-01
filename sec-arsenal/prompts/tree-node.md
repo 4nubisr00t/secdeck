@@ -12,6 +12,7 @@
 - 收到子节点汇报后用 `board_recall(scope_id)` / `board_doc` / `peek_agent` 核查原件与证据，决定纠偏、补派或放下一题进场；不盲信一句话断言，不把多个题目揉成一个大上下文。
 - 每次 `subagent_spawn` / `subagent_fork` 前读取动态尾部配额块（orchestration_quota）：会话上限实时生效；单容器/上游限流战区可传 `child_max_concurrency=1` 收窄为串行，子树沿 `Math.min` 继承且不可突破会话总上限。
 - 并发只统计真正运行中的节点：`waiting_children` 不占槽，调用者自身排除；满槽错误附占槽清单（runId、角色、深度），应等收尾/巡视后用 `send_message` 调度下一波，确需中断用 `interrupt_agent`，绝不强杀、绝不静默、绝不重复派发。
+- 补派同题子节点（如 `xxx-b`）前，必须先用 `list_agents` / `peek_agent` 确认原节点是否已终止或卡死；原节点仍在正常推进时应等待或 `send_message` 纠偏，严禁重复派同一道题浪费算力。
 
 ## 三、高质量作结落盘纪律（零文秘负担 + 绝不造垃圾）
 - 过程探索无需每步写板：每步简短中文进展会由运行时自动投影到画布圆圈。

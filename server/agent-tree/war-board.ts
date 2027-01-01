@@ -193,6 +193,11 @@ export interface WarBoardHost {
 	isRootIdle(sessionId: string): boolean;
 	getPatrolConfig(sessionId: string): { enabled: boolean; intervalMs: number };
 	getActiveChildCount?(sessionId: string): number;
+	/**
+	 * Route a depth>=2 node's stall to its DIRECT parent run (scheduleParentWake).
+	 * Returns true when the direct parent accepted it; false when the parent is dead/missing so the caller wakes Root.
+	 */
+	notifyChildStall?(active: ActiveNodeHandle, meta: Record<string, unknown>): boolean;
 }
 
 interface PatrolState {
@@ -291,22 +296,37 @@ export class WarBoardManager {
 
 	checkStall(now = Date.now()): number {
 		let wakes = 0;
-		for (const active of listActiveNodes()) {
+		const actives = listActiveNodes();
+		for (const active of actives) {
+			// A Sub-Root that is actively supervising its own direct children is waiting, not stalled.
+			const supervisingChild = actives.some((other) => other.runId !== active.runId && other.parentRunId === active.runId);
+			if (supervisingChild) continue;
 			const lastMeaningful = Math.max(active.lastMeaningfulAt || 0, active.lastFactAt || 0, active.lastSubBranchAt || 0);
-			const stalledByTurns = active.turns >= STALL_TURN_THRESHOLD;
+			// Only turns since the last meaningful action (Fact / sub-branch / child report) count toward stall.
+			const stalledByTurns = (active.turnsSinceMeaningful ?? active.turns) >= STALL_TURN_THRESHOLD;
 			const stalledByTime = lastMeaningful > 0 && now - lastMeaningful >= PATROL_HELP_GAP_MIN_MS;
 			if (!stalledByTurns && !stalledByTime) continue;
 			const lastWake = this.stallWakeAt.get(active.runId) ?? 0;
 			if (lastWake > 0 && now - lastWake < STALL_COOLDOWN_MS) continue;
 			this.stallWakeAt.set(active.runId, now);
+			const meta = { runId: active.runId, turns: active.turns };
+			// Hierarchy routing: depth>=2 stalls go to the direct parent first; Root is woken only when the
+			// direct parent is dead/missing (notifyChildStall returns false) or the node itself is depth=1.
+			if (active.parentRunId && this.host.notifyChildStall?.(active, meta)) {
+				wakes += 1;
+				continue;
+			}
 			const board = renderWarBoard(active.workspaceId, active.parentSessionId, now);
-			void this.host.wakeRoot(active.workspaceId, active.parentSessionId, "stall", board, {
-				runId: active.runId,
-				turns: active.turns,
-			});
+			void this.host.wakeRoot(active.workspaceId, active.parentSessionId, "stall", board, meta);
 			wakes += 1;
 		}
 		return wakes;
+	}
+
+	/** Root just handled a prompt/wake: push the patrol clock forward so patrol does not re-wake seconds later. */
+	touchPatrolActivity(sessionId: string, now = Date.now()): void {
+		const state = this.patrol.get(sessionId);
+		if (state) state.lastWakeAt = now;
 	}
 
 	patrolTick(sessionId: string, now = Date.now()): boolean {

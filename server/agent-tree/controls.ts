@@ -6,8 +6,8 @@ import {
 	type OpsNodeRow,
 	type SubagentRunRow,
 	appendOpsNodeHint,
-	defaultScopeRootId,
 	getOpsNodeById,
+	getSessionById,
 	getSubagentRunById,
 	getWorkspaceById,
 	insertSubagentRun,
@@ -28,11 +28,12 @@ import {
 	getActiveNode,
 	getPendingDeferredTask,
 	listActiveNodes,
+	resetNodeStallCounter,
 	unregisterActiveNode,
 } from "./node-registry.js";
 import { runSubagentSession } from "./run-session.js";
 import { scheduleParentWake, setParentWakeResumer } from "./parent-wake.js";
-import { emitGraphUpdated, emitWorkspaceEvent, finalizeBoundNode } from "./shared.js";
+import { emitGraphUpdated, emitWorkspaceEvent, finalizeBoundNode, resolveRootAgentNodeId } from "./shared.js";
 import type { SubagentRunnerDeps } from "./types.js";
 
 export interface SteerNodeSubagentResult {
@@ -135,8 +136,11 @@ async function startContinuedRun(
 	const workingDir = opts.latestRun?.working_dir || ensureRunWorkingDir(ws.root_dir, runId);
 	fs.mkdirSync(workingDir, { recursive: true });
 	const role = opts.role?.trim() || opts.latestRun?.role || "branch-followup";
-	const provider = opts.provider ?? opts.latestRun?.provider ?? ws.default_provider ?? null;
-	const model = opts.model ?? opts.latestRun?.model ?? ws.default_model ?? null;
+	const sessionRow = getSessionById(deps.parentSessionId);
+	// Cold wake of ANY settled run (waiting_children / completed / failed / aborted) follows the live session model:
+	// explicit caller override wins, then the current session row, then the latest run, then workspace defaults.
+	const provider = opts.provider ?? sessionRow?.provider ?? opts.latestRun?.provider ?? ws.default_provider ?? null;
+	const model = opts.model ?? sessionRow?.model ?? opts.latestRun?.model ?? ws.default_model ?? null;
 	const sessionFile = sessionManager.getSessionFile() ?? resumeFile ?? opts.latestRun?.session_file ?? null;
 	let runRow: SubagentRunRow;
 	if (opts.latestRun) {
@@ -242,6 +246,10 @@ async function startContinuedRun(
 		extraTools: recursiveTools.length > 0 ? recursiveTools : undefined,
 		provider: runRow.provider ?? opts.provider,
 		model: runRow.model ?? opts.model,
+		sessionFallbackModel:
+			sessionRow?.provider && sessionRow?.model
+				? { provider: sessionRow.provider, modelId: sessionRow.model }
+				: null,
 		thinkingLevel: opts.thinkingLevel,
 		timeoutMs: 0,
 		deferredTaskId: getPendingDeferredTask(runRow.id),
@@ -284,6 +292,7 @@ export async function sendMessageToAgent(
 	if (!message) return { ok: false, error: "message is required" };
 	const fromRunId = input.from_run_id ?? null;
 	const targetId = input.agent_id.trim();
+	const isHelp = /\[HELP\]|\[\s*HELP\s*\]/i.test(message);
 	const recordMessageEdge = (workspaceId: string, sourceNodeId: string | null, targetNodeId: string | null) => {
 		if (!sourceNodeId || !targetNodeId || sourceNodeId === targetNodeId) return;
 		const edge = upsertMessageEdge({
@@ -310,25 +319,29 @@ export async function sendMessageToAgent(
 		if (targetId === parentSessionId || (parentRunId && targetId === parentRunId)) {
 			const parentRunRow = parentRunId ? getSubagentRunById(parentRunId) : undefined;
 			const sourceNodeId = fromRun?.branch_node_id ?? null;
-			const targetNodeId = parentRunRow?.branch_node_id ?? defaultScopeRootId(deps.workspaceId);
+			const targetNodeId = parentRunRow?.branch_node_id ?? resolveRootAgentNodeId(deps.workspaceId, parentSessionId);
 			recordMessageEdge(deps.workspaceId, sourceNodeId, targetNodeId);
 			const parentActive = parentRunId ? getActiveNode(parentRunId) : null;
 			if (parentActive) {
 				await parentActive.steer(message);
-				deps.onAgentMessage?.(fromRunId, message);
+				if (parentRunId) resetNodeStallCounter(parentRunId);
+				// Only an explicit [HELP] is carbon-copied to Root; ordinary progress/settlement reports stay with the direct parent.
+				if (isHelp) deps.onAgentMessage?.(fromRunId, message);
 				return { ok: true, runId: parentRunId, mode: "parent" };
 			}
 			// Direct parent run exists and is still alive (waiting_children / completed / starting):
 			// route through the coalesced parent-wake path — NEVER skip over it to Root.
 			if (parentRunId && parentRunRow && ["waiting_children", "completed", "running"].includes(parentRunRow.status)) {
 				scheduleParentWake(deps, parentRunId, message);
-				deps.onAgentMessage?.(fromRunId, message);
+				resetNodeStallCounter(parentRunId);
+				if (isHelp) deps.onAgentMessage?.(fromRunId, message);
 				return { ok: true, runId: parentRunId, mode: "parent" };
 			}
 			// Only a dead/missing direct parent (or a Root parent, parentRunId === null) falls back to Root wake.
+			// Root is woken EXACTLY ONCE here (wakeSession); never additionally notify onAgentMessage (double wake).
 			if (deps.wakeSession) {
 				await deps.wakeSession(parentSessionId, message);
-				deps.onAgentMessage?.(fromRunId, message);
+				deps.emitToParent({ type: "agent_message", fromRunId, message });
 				return { ok: true, runId: parentRunId, mode: "parent" };
 			}
 			deps.emitToParent({ type: "agent_message", fromRunId, message });
@@ -345,10 +358,10 @@ export async function sendMessageToAgent(
 		if (!activeByNode) return { ok: false, error: `Agent not found: ${targetId}` };
 		const sourceNodeId = fromRunId
 			? getSubagentRunById(fromRunId)?.branch_node_id ?? null
-			: defaultScopeRootId(deps.workspaceId);
+			: resolveRootAgentNodeId(deps.workspaceId, deps.parentSessionId);
 		recordMessageEdge(deps.workspaceId, sourceNodeId, activeByNode.nodeId ?? null);
 		await activeByNode.steer(message);
-		if (fromRunId) deps.onAgentMessage?.(fromRunId, message);
+		if (fromRunId && isHelp) deps.onAgentMessage?.(fromRunId, message);
 		return { ok: true, runId: activeByNode.runId, mode: "steered" };
 	}
 	if (fromRunId && targetRun.parent_run_id !== fromRunId) {
@@ -357,20 +370,20 @@ export async function sendMessageToAgent(
 	{
 		const sourceNode = fromRunId
 			? getSubagentRunById(fromRunId)?.branch_node_id ?? null
-			: defaultScopeRootId(deps.workspaceId);
+			: resolveRootAgentNodeId(deps.workspaceId, deps.parentSessionId);
 		recordMessageEdge(deps.workspaceId, sourceNode, targetRun.branch_node_id ?? null);
 	}
 	const live = getActiveNode(targetRun.id);
 	if (live) {
 		await live.steer(message);
-		if (fromRunId) deps.onAgentMessage?.(fromRunId, message);
+		if (fromRunId && isHelp) deps.onAgentMessage?.(fromRunId, message);
 		return { ok: true, runId: live.runId, mode: "steered" };
 	}
 	const nodeId = targetRun.branch_node_id;
 	const node = nodeId ? getOpsNodeById(nodeId) : undefined;
 	if (!node) return { ok: false, error: "Inactive target has no bound node to resume." };
 	const started = await startContinuedRun(deps, { node, latestRun: targetRun, message });
-	if (fromRunId) deps.onAgentMessage?.(fromRunId, message);
+	if (fromRunId && isHelp) deps.onAgentMessage?.(fromRunId, message);
 	return { ok: true, messageId: `msg_${Date.now().toString(36)}`, runId: started.run.id, mode: "woke" };
 }
 

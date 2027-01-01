@@ -35,6 +35,7 @@ import {
 	filterGraphForView,
 	isNodeLive,
 	NODE_WIDTH,
+	resolveScopeFolderStatus,
 	selectVisibleScopedGraph,
 } from "./ops-layout";
 
@@ -85,6 +86,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const opsGraphScope = useWorkbenchStore((s) => s.opsGraphScope);
 	const activeScopeId = useWorkbenchStore((s) => s.activeScopeId);
 	const expandedScopeIds = useWorkbenchStore((s) => s.expandedScopeIds);
+	const hideFailedScopes = useWorkbenchStore((s) => s.hideFailedScopes);
+	const toggleHideFailedScopes = useWorkbenchStore((s) => s.toggleHideFailedScopes);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const setRightPaneTab = useWorkbenchStore((s) => s.setRightPaneTab);
@@ -206,11 +209,24 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		return () => clearHoverTimer();
 	}, [clearHoverTimer]);
 
-	const scopedRaw = useMemo(
-		() => selectVisibleScopedGraph(opsGraph, activeScopeId, expandedScopeIds),
-		[opsGraph, activeScopeId, expandedScopeIds],
-	);
 	const scopeStats = useMemo(() => computeScopeStatsById(opsGraph), [opsGraph]);
+	// Direct child scope folders of the active scope whose resolved status is `failed`.
+	const failedScopeCount = useMemo(() => {
+		if (!opsGraph) return 0;
+		const scopes = opsGraph.nodes.filter((n) => n.node_type === "scope");
+		const rootScope = scopes.find((n) => !n.parent_scope_id) || scopes.find((n) => n.id.startsWith("scope_root_"));
+		const activeId = activeScopeId && scopes.some((s) => s.id === activeScopeId) ? activeScopeId : rootScope?.id ?? null;
+		if (!activeId) return 0;
+		return scopes.filter((s) => {
+			if (s.parent_scope_id !== activeId) return false;
+			const stats = scopeStats[s.id];
+			return Boolean(stats) && resolveScopeFolderStatus(s.status || "", stats) === "failed";
+		}).length;
+	}, [opsGraph, activeScopeId, scopeStats]);
+	const scopedRaw = useMemo(
+		() => selectVisibleScopedGraph(opsGraph, activeScopeId, expandedScopeIds, { hideFailedScopes }),
+		[opsGraph, activeScopeId, expandedScopeIds, hideFailedScopes],
+	);
 	const scopeChecklists = useMemo(() => computeScopeChecklists(opsGraph), [opsGraph]);
 	const scopePath = useMemo(() => computeScopeBreadcrumb(opsGraph, activeScopeId), [opsGraph, activeScopeId]);
 	const filteredRaw = useMemo(
@@ -321,7 +337,7 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 
 	const expectedGraphKey = makeOpsGraphKey(activeWsId, opsGraphScope, activeSessionId);
 	const isGraphSynced = Boolean(opsGraph && expectedGraphKey && opsGraphOwnerKey === expectedGraphKey);
-	const graphContextKey = `${expectedGraphKey || "none"}:${opsViewMode}:${rankdir}:${activeScopeId || "root"}:${[...expandedScopeIds].sort().join(",")}`;
+	const graphContextKey = `${expectedGraphKey || "none"}:${opsViewMode}:${rankdir}:${activeScopeId || "root"}:${[...expandedScopeIds].sort().join(",")}` + `:${hideFailedScopes ? "hide-failed" : "show-failed"}`;
 
 	const layoutBounds = useMemo(() => {
 		if (flowElements.nodes.length === 0) return null;
@@ -546,6 +562,9 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 									onSetVerdict={(nodeId, verdict) => void handleSetVerdict(nodeId, verdict)}
 									scopePath={scopePath}
 									onEnterScope={(scopeId) => enterScope(scopeId)}
+									failedScopeCount={failedScopeCount}
+									hideFailedScopes={hideFailedScopes}
+									onToggleHideFailedScopes={toggleHideFailedScopes}
 								/>
 
 								{opsViewMode === "manage" ? (

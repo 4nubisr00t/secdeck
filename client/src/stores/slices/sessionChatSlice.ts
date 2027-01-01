@@ -215,6 +215,16 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 				set({ contextUsage: normalizeContextUsage(rawUsage) });
 				break;
 			}
+			case "session_model_changed": {
+				const evSessionId = typeof msg.sessionId === "string" ? msg.sessionId : null;
+				const activeId = get().activeSessionId;
+				if (evSessionId && activeId && evSessionId !== activeId) break;
+				const nextModel = msg.model as { provider: string; id: string; name?: string } | null | undefined;
+				if (nextModel && typeof nextModel.provider === "string" && typeof nextModel.id === "string") {
+					set({ currentModel: nextModel });
+				}
+				break;
+			}
 			case "session_snapshot": {
 				const st = msg.state as {
 					sessionId?: string;

@@ -28,6 +28,7 @@ export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set,
 	workspaceEventSeq: 0,
 	activeScopeId: null,
 	expandedScopeIds: [],
+	hideFailedScopes: false,
 
 	toggleOps: () =>
 		set((s) => {
@@ -227,5 +228,6 @@ export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set,
 				? s.expandedScopeIds.filter((id) => id !== scopeId)
 				: [...s.expandedScopeIds, scopeId],
 		})),
+	toggleHideFailedScopes: () => set((s) => ({ hideFailedScopes: !s.hideFailedScopes })),
 	resetScopeView: () => set({ activeScopeId: null, expandedScopeIds: [] }),
 });
