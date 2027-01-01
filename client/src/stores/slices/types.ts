@@ -21,6 +21,7 @@ import type {
 	ProviderSummary,
 	RoleProfileDef,
 	Session,
+	SessionLiveStatus,
 	SessionUsageStats,
 	SkillBundle,
 	SkillInfo,
@@ -30,6 +31,7 @@ import type {
 	ThinkingLevel,
 	TodoItem,
 	ToolpackView,
+	TreeQuotaPreset,
 	UiTheme,
 	Workspace,
 	WorkspaceExecStatus,
@@ -191,6 +193,7 @@ export interface WorkspaceSlice {
 	modelRouting: ModelTierRouting;
 	execEnv: ExecutionEnvProbe | null;
 	workspaceExecStatus: WorkspaceExecStatus | null;
+	treeQuotaPresets: TreeQuotaPreset[];
 
 	initLoad: () => Promise<void>;
 	selectWorkspace: (wsId: string) => void;
@@ -204,6 +207,7 @@ export interface WorkspaceSlice {
 	refreshTargetSourceFiles: (relDir?: string) => Promise<void>;
 	setWorkspaces: (fn: (prev: Workspace[]) => Workspace[]) => void;
 	setSessions: (fn: (prev: Session[]) => Session[]) => void;
+	replaceWorkspaceSessions: (wsId: string, sessions: Session[]) => void;
 	setMcpServers: (fn: (prev: McpServerState[]) => McpServerState[]) => void;
 	setProvidersAndModels: (providers: ProviderSummary[], models: ModelInfo[]) => void;
 	setSkillBundlePayload: (payload: { skills: SkillInfo[]; bundles: SkillBundle[]; sources: SkillSource[] }) => void;
@@ -214,6 +218,8 @@ export interface WorkspaceSlice {
 	refreshToolpacks: () => Promise<void>;
 	setModelRouting: (routing: ModelTierRouting) => void;
 	setRoleProfiles: (profiles: RoleProfileDef[]) => void;
+	setTreeQuotaPresets: (presets: TreeQuotaPreset[]) => void;
+	updateSessionTreeQuota: (sessionId: string, maxDepth: number, maxConcurrency: number) => Promise<Session>;
 	refreshRoleProfiles: (wsId?: string) => Promise<void>;
 	setExecEnv: (env: ExecutionEnvProbe | null) => void;
 	setWorkspaceExecStatus: (status: WorkspaceExecStatus | null) => void;
@@ -237,9 +243,26 @@ export interface SessionChatSlice {
 	pendingApprovals: ApprovalRequest[];
 	subagents: SubagentRun[];
 	activeSubagentRunId: string | null;
-	subagentProgress: Record<string, { role: string; toolName: string; eventType: string }>;
+	subagentProgress: Record<
+		string,
+		{
+			role: string;
+			toolName: string;
+			eventType: string;
+			livePulse?: {
+				taskSnippet: string;
+				toolName?: string;
+				toolBrief?: string;
+				latestText?: string;
+				turns: number;
+				startedAt: number;
+			};
+		}
+	>;
 	deferredTasks: DeferredTask[];
 	streamRetryNotice: StreamRetryNotice | null;
+	/** 按会话 id 记录的轻量实时状态：运行/活跃子代理/待审批/未读完成。 */
+	sessionLiveStatus: Record<string, SessionLiveStatus>;
 
 	setWsConnected: (connected: boolean) => void;
 	resetSessionRuntimeState: (nextSessionId?: string | null) => void;
@@ -248,6 +271,8 @@ export interface SessionChatSlice {
 	setSubagents: (fn: (prev: SubagentRun[]) => SubagentRun[]) => void;
 	setActiveSubagentRunId: (runId: string | null) => void;
 	setCurrentRoleProfile: (profileId: string) => void;
+	/** 打开/切到某会话时清除其后台完成未读标记。 */
+	markSessionOpened: (sessionId: string | null) => void;
 }
 
 export type WorkbenchState = UiSlice & OpsCanvasSlice & WorkspaceSlice & SessionChatSlice;

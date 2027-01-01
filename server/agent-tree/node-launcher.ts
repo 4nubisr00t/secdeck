@@ -14,6 +14,7 @@ import {
 	getWorkspaceById,
 	insertSubagentRun,
 	listOpsBoardFacts,
+	listSubagentRunsBySession,
 	updateOpsNodeRow,
 	upsertOpsEdge,
 	upsertOpsNode,
@@ -29,7 +30,6 @@ import {
 	ensureRunWorkingDir,
 	ensureRuntimeStats,
 	getActiveNode,
-	MAX_ORCHESTRATION_DEPTH,
 	setPendingDeferredTask,
 	touchNodeSubBranch,
 } from "./node-registry.js";
@@ -43,6 +43,14 @@ import {
 } from "./shared.js";
 import type { LaunchNodeBranchParams, LaunchNodeBranchResult, SubagentRunnerDeps } from "./types.js";
 import { runSubagentSession, type RunChildSessionResult } from "./run-session.js";
+import {
+	getRunSubtreeQuota,
+	normalizeSubtreeMaxConcurrency,
+	readSessionTreeQuota,
+	registerRunSubtreeQuota,
+	resolveEffectiveSubtreeQuota,
+	SAFETY_MAX_DEPTH,
+} from "./tree-quota.js";
 
 const DEFAULT_INTENT_LEASE_MS = 24 * 60 * 60 * 1000;
 const BRANCH_NODE_PLACEHOLDER_SUMMARY = "子代理分支运行中…";
@@ -53,6 +61,40 @@ function normalizeSpawnMode(raw: unknown, fork?: boolean): SubagentSpawnMode {
 	if (fork) return "fork";
 	const clean = String(raw || "").trim();
 	return LEGACY_SPAWN_MODES.includes(clean as SpawnMode) ? (clean as SubagentSpawnMode) : "spawn";
+}
+
+interface QuotaSlot {
+	runId: string;
+	role: string;
+	depth: number;
+}
+
+function collectRunningSlots(sessionId: string): { rows: SubagentRunRow[]; slots: QuotaSlot[] } {
+	const rows = listSubagentRunsBySession(sessionId).sort((a, b) => a.started_at - b.started_at);
+	const slots = rows
+		.filter((row) => row.status === "running")
+		.map((row) => {
+			const live = getActiveNode(row.id);
+			return { runId: row.id, role: live?.role || row.role, depth: live?.depth ?? (row.depth || 0) };
+		});
+	return { rows, slots };
+}
+
+function describeQuotaSlots(slots: QuotaSlot[]): string {
+	if (slots.length === 0) return "（无）";
+	return slots.map((slot) => `${slot.runId}（角色=${slot.role}，深度=${slot.depth}）`).join("；");
+}
+
+function isRunInSubtree(runId: string, rootRunId: string, rows: SubagentRunRow[]): boolean {
+	const byId = new Map(rows.map((row) => [row.id, row]));
+	const seen = new Set<string>();
+	let cursor: string | null = runId;
+	while (cursor && !seen.has(cursor)) {
+		if (cursor === rootRunId) return true;
+		seen.add(cursor);
+		cursor = byId.get(cursor)?.parent_run_id ?? null;
+	}
+	return false;
 }
 
 function resolveParentModel(deps: SubagentRunnerDeps, ws: WorkspaceRow): { provider: string | null; model: string | null } {
@@ -126,6 +168,55 @@ export async function launchNodeBranchSubagent(
 	if (!requestText) {
 		return { ok: false, runId: "", branchNodeId: null, anchorNodeId: params.anchorNodeId?.trim() || null, role, status: "failed", error: "task/direction is required.", summary: "", deferredTaskId: null, roleProfile: "general", spawnMode };
 	}
+	const quotaFailure = (error: string): LaunchNodeBranchResult => ({
+		ok: false,
+		runId: "",
+		branchNodeId: null,
+		anchorNodeId: params.anchorNodeId?.trim() || null,
+		role,
+		status: "failed",
+		error,
+		summary: "",
+		deferredTaskId: null,
+		roleProfile: "general",
+		spawnMode,
+	});
+	const parentRunRow = deps.parentRunId ? getSubagentRunById(deps.parentRunId) : undefined;
+	const callerDepth = deps.depth ?? (deps.parentRunId ? parentRunRow?.depth ?? 1 : 0);
+	const childDepth = callerDepth + 1;
+	const sessionQuota = readSessionTreeQuota(getSessionById(deps.parentSessionId));
+	if (sessionQuota.maxDepth > 0 && childDepth > sessionQuota.maxDepth) {
+		return quotaFailure(`已达到本会话最大递归深度上限 (${sessionQuota.maxDepth})，请在当前层直接推进或用 send_message 汇报父节点。`);
+	}
+	if (sessionQuota.maxDepth === 0 && childDepth > SAFETY_MAX_DEPTH) {
+		return quotaFailure(`已达到系统最大递归深度安全上限 (${SAFETY_MAX_DEPTH})，请在当前层直接推进或用 send_message 汇报父节点。`);
+	}
+	const parentRuntimeQuota = deps.parentRunId ? getRunSubtreeQuota(deps.parentRunId) : undefined;
+	const callerSubtreeCap = parentRuntimeQuota?.maxConcurrency ?? normalizeSubtreeMaxConcurrency(deps.subtreeMaxConcurrency);
+	const subtreeRootId = parentRuntimeQuota?.rootRunId ?? (callerSubtreeCap > 0 ? deps.parentRunId ?? null : null);
+	const sessionRuns = collectRunningSlots(deps.parentSessionId);
+	const otherRunningSlots = sessionRuns.slots.filter((slot) => slot.runId !== deps.parentRunId);
+	if (sessionQuota.maxConcurrency > 0 && otherRunningSlots.length >= sessionQuota.maxConcurrency) {
+		return quotaFailure(
+			`并发槽位已满（本会话上限 ${sessionQuota.maxConcurrency}）：当前占槽 ${otherRunningSlots.length} 个：${describeQuotaSlots(otherRunningSlots)}。请等待在跑节点收尾，或用 peek_agent 巡视、send_message 调度；确需换人先用 interrupt_agent 中止后再放下一波，绝不强杀或静默丢弃。`,
+		);
+	}
+	if (callerSubtreeCap > 0 && subtreeRootId) {
+		const subtreeSlots = otherRunningSlots.filter((slot) => isRunInSubtree(slot.runId, subtreeRootId, sessionRuns.rows));
+		if (subtreeSlots.length >= callerSubtreeCap) {
+			return quotaFailure(
+				`并发槽位已满（当前子树收窄上限 ${callerSubtreeCap}）：占槽清单 ${describeQuotaSlots(subtreeSlots)}。请等待本子树在跑节点收尾，或用 peek_agent 巡视、send_message 调度下一波，绝不强杀或静默丢弃。`,
+			);
+		}
+	}
+	const runId = `sub_${crypto.randomUUID().slice(0, 10)}`;
+	const effectiveSubtreeQuota = resolveEffectiveSubtreeQuota({
+		parentRunId: deps.parentRunId,
+		parentCap: deps.subtreeMaxConcurrency,
+		requested: params.child_max_concurrency,
+		sessionMaxConcurrency: sessionQuota.maxConcurrency,
+		childRunId: runId,
+	});
 	const rawMode = String(params.mode || "").trim().toLowerCase();
 	const inferred = rawMode === "explore" || rawMode === "worker" || rawMode === "verify" ? rawMode : params.roleProfile?.trim() || (spawnMode === "verify" ? "verify" : spawnMode === "parallel_explore" ? "explore" : "worker");
 	const resolved = resolveArchetypeAndPacks(inferred, params.packs);
@@ -157,12 +248,37 @@ export async function launchNodeBranchSubagent(
 	}
 
 	opsGraphManager.ensureScopeNodes(ws.id);
-	const parentRunRow = deps.parentRunId ? getSubagentRunById(deps.parentRunId) : undefined;
 	const parentScopeId =
 		deps.parentRunId && parentRunRow?.board_scope_id
 			? parentRunRow.board_scope_id
 			: defaultScopeRootId(ws.id);
-	const callerDepth = deps.depth ?? (deps.parentRunId ? parentRunRow?.depth ?? 1 : 0);
+	const isRootCommander = !deps.parentRunId && callerDepth === 0;
+	const rootAgentNodeId = isRootCommander ? `root_agent_${deps.parentSessionId}` : null;
+	if (isRootCommander && rootAgentNodeId && canonicalMode(spawnMode) === "spawn") {
+		// Root has no subagent_run row of its own; materialize a session-scoped ● Root circle so
+		// opens_scope edges connect Root -> child folders visibly (the workspace scope_root is hidden).
+		const existingRootAgent = getOpsNodeById(rootAgentNodeId);
+		upsertOpsNode({
+			id: rootAgentNodeId,
+			workspace_id: ws.id,
+			session_id: deps.parentSessionId,
+			node_type: "agent",
+			subtype: "root",
+			label: "Root",
+			status: "running",
+			summary: existingRootAgent?.summary ?? "",
+			body_md: existingRootAgent?.body_md ?? "",
+			scope_id: parentScopeId,
+			meta: {
+				...parseNodeMeta(existingRootAgent),
+				branch: true,
+				role: "root",
+				depth: 0,
+				isRoot: true,
+				taskSnippet: "全局总控调度",
+			},
+		});
+	}
 	// Hard rule: fork always stays in the parent scope; spawn defaults to "new" for Root, "inherit" for depth >= 1.
 	const scopeMode: "new" | "inherit" =
 		spawnMode === "fork"
@@ -218,7 +334,11 @@ export async function launchNodeBranchSubagent(
 		if (parentBranchNode && parentBranchNode.workspace_id === ws.id) resolvedAnchorId = parentBranchNode.id;
 	}
 	if (!resolvedAnchorId) {
-		resolvedAnchorId = opsGraphManager.getScopeRootId(ws.id);
+		const hasExplicitAnchor = Boolean(params.anchorFactId?.trim() || params.anchorNodeId?.trim());
+		resolvedAnchorId =
+			isRootCommander && !hasExplicitAnchor && rootAgentNodeId && getOpsNodeById(rootAgentNodeId)
+				? rootAgentNodeId
+				: opsGraphManager.getScopeRootId(ws.id);
 	}
 	const effectiveAnchorNodeId = resolvedAnchorId || anchorNode?.id || params.anchorNodeId?.trim() || null;
 	const reuseNodeId = params.reuseNodeId?.trim() || null;
@@ -268,7 +388,10 @@ export async function launchNodeBranchSubagent(
 		}
 	}
 	const branchNodeId = reuseNodeId ?? `branch_${crypto.randomUUID().slice(0, 10)}`;
-	const projection = buildBranchProjection(ws.id, effectiveAnchorNodeId ?? reuseNodeId, { scopeId: childScopeId });
+	const projection = buildBranchProjection(ws.id, effectiveAnchorNodeId ?? reuseNodeId, {
+		scopeId: childScopeId,
+		sessionId: deps.parentSessionId,
+	});
 	const projectionPrompt = renderBranchProjectionPrompt(projection);
 
 	const subagentsDir = getWorkspaceSubagentsDir(ws);
@@ -282,10 +405,14 @@ export async function launchNodeBranchSubagent(
 		}
 	}
 	const sessionFile = childSessionManager.getSessionFile() ?? null;
-	const childDepth = (deps.depth ?? 0) + 1;
-	const runId = `sub_${crypto.randomUUID().slice(0, 10)}`;
 	const workingDir = ensureRunWorkingDir(ws.root_dir, runId);
 	const forkedFromRunId = spawnMode === "fork" ? (deps.parentRunId ?? null) : null;
+	registerRunSubtreeQuota(
+		runId,
+		effectiveSubtreeQuota.maxConcurrency > 0 && effectiveSubtreeQuota.rootRunId
+			? { sessionId: deps.parentSessionId, maxConcurrency: effectiveSubtreeQuota.maxConcurrency, rootRunId: effectiveSubtreeQuota.rootRunId }
+			: null,
+	);
 	const runRow = insertSubagentRun({
 		id: runId,
 		workspace_id: ws.id,
@@ -352,7 +479,9 @@ export async function launchNodeBranchSubagent(
 				role,
 				workingDir,
 				skill: skillBinding.name,
-				depth: nodeType === "leader" ? 1 : Math.min(MAX_ORCHESTRATION_DEPTH, childDepth),
+				depth: childDepth,
+				subtreeMaxConcurrency: effectiveSubtreeQuota.maxConcurrency,
+				subtreeQuotaRootRunId: effectiveSubtreeQuota.rootRunId,
 				runId: runRow.id,
 				anchorNodeId: effectiveAnchorNodeId,
 				scopeId: childScopeId,
@@ -427,15 +556,16 @@ export async function launchNodeBranchSubagent(
 		setPendingDeferredTask(runRow.id, deferred.id);
 		deps.emitToParent({ type: "deferred_task_event", task: deferred });
 	}
-	const recursiveChildTools =
-		!readOnly && childDepth < MAX_ORCHESTRATION_DEPTH
-			? buildRegisteredChildTools<SubagentRunnerDeps>({
-					...deps,
-					parentRunId: runRow.id,
-					depth: childDepth,
-					ownerLeaderId: branchNodeId,
-				})
-			: [];
+	const childToolSet = buildRegisteredChildTools<SubagentRunnerDeps>({
+		...deps,
+		parentRunId: runRow.id,
+		depth: childDepth,
+		subtreeMaxConcurrency: effectiveSubtreeQuota.maxConcurrency,
+		ownerLeaderId: branchNodeId,
+	});
+	const recursiveChildTools = readOnly
+		? childToolSet.filter((tool) => tool.name !== "subagent_spawn" && tool.name !== "subagent_fork")
+		: childToolSet;
 	const extraMap = new Map<string, ToolDefinition>();
 	for (const t of recursiveChildTools) extraMap.set(t.name, t);
 	for (const t of params.extraTools ?? []) extraMap.set(t.name, t);

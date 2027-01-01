@@ -4,6 +4,7 @@ import {
 	Columns2,
 	Command,
 	Cpu,
+	GitBranch,
 	Globe,
 	Keyboard,
 	LayoutGrid,
@@ -13,13 +14,14 @@ import {
 	PanelLeft,
 	PanelsTopLeft,
 	RotateCcw,
+	Save,
 	Search,
 	Sun,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
-import type { WorkspaceMode } from "../../types";
+import { normalizeTreeQuotaPresets, type TreeQuotaPreset, type WorkspaceMode } from "../../types";
 
 function SectionIcon({ icon: Icon }: { icon: LucideIcon }) {
 	return (
@@ -415,9 +417,18 @@ export function GeneralSettingsTab() {
 	const setTheme = useWorkbenchStore((s) => s.setTheme);
 	const resetLayout = useWorkbenchStore((s) => s.resetLayout);
 	const showToast = useWorkbenchStore((s) => s.showToast);
+	const treeQuotaPresets = useWorkbenchStore((s) => s.treeQuotaPresets);
+	const setTreeQuotaPresets = useWorkbenchStore((s) => s.setTreeQuotaPresets);
 
 	const [defaultLayoutMode, setDefaultLayoutMode] = useState<WorkspaceMode>("chat");
 	const [layoutSaving, setLayoutSaving] = useState<WorkspaceMode | null>(null);
+	const [quotaDrafts, setQuotaDrafts] = useState<TreeQuotaPreset[]>(() => normalizeTreeQuotaPresets(treeQuotaPresets));
+	const [quotaSaving, setQuotaSaving] = useState(false);
+	const [quotaNotice, setQuotaNotice] = useState<string | null>(null);
+
+	useEffect(() => {
+		setQuotaDrafts(normalizeTreeQuotaPresets(treeQuotaPresets));
+	}, [treeQuotaPresets]);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -428,12 +439,15 @@ export function GeneralSettingsTab() {
 				if (mode === "chat" || mode === "split" || mode === "canvas") {
 					setDefaultLayoutMode(mode);
 				}
+				if (res.preferences?.treeQuotaPresets) {
+					setTreeQuotaPresets(normalizeTreeQuotaPresets(res.preferences.treeQuotaPresets));
+				}
 			})
 			.catch(() => {});
 		return () => {
 			cancelled = true;
 		};
-	}, []);
+	}, [setTreeQuotaPresets]);
 
 	async function handleSelectLayoutMode(mode: WorkspaceMode) {
 		if (layoutSaving) return;
@@ -452,6 +466,63 @@ export function GeneralSettingsTab() {
 		} finally {
 			setLayoutSaving(null);
 		}
+	}
+
+	function updateQuotaDraft(index: number, patch: Partial<TreeQuotaPreset>) {
+		setQuotaDrafts((prev) => prev.map((p, i) => (i === index ? { ...p, ...patch } : p)));
+		setQuotaNotice(null);
+	}
+
+	function handleQuotaNumberInput(index: number, field: "maxDepth" | "maxConcurrency", raw: string) {
+		const parsed = Number(raw);
+		const value = Number.isFinite(parsed) ? parsed : 0;
+		updateQuotaDraft(index, field === "maxDepth" ? { maxDepth: value } : { maxConcurrency: value });
+	}
+
+	function clampQuotaNumber(index: number, field: "maxDepth" | "maxConcurrency") {
+		setQuotaDrafts((prev) =>
+			prev.map((p, i) => {
+				if (i !== index) return p;
+				const max = field === "maxDepth" ? 8 : 16;
+				const raw = p[field];
+				const clamped = Number.isFinite(raw) ? Math.min(max, Math.max(1, Math.round(raw))) : 1;
+				return field === "maxDepth" ? { ...p, maxDepth: clamped } : { ...p, maxConcurrency: clamped };
+			}),
+		);
+	}
+
+	async function persistQuotaPresets(next: TreeQuotaPreset[], successNotice: string) {
+		if (quotaSaving) return;
+		setQuotaSaving(true);
+		setQuotaNotice(null);
+		try {
+			const payload = normalizeTreeQuotaPresets(next);
+			const res = await api.saveTreeQuotaPresets(payload);
+			const savedRaw = res.preferences?.treeQuotaPresets;
+			if (!Array.isArray(savedRaw)) {
+				throw new Error("服务端尚未返回 treeQuotaPresets 字段");
+			}
+			const saved = normalizeTreeQuotaPresets(savedRaw);
+			setTreeQuotaPresets(saved);
+			setQuotaDrafts(saved);
+			setQuotaNotice(successNotice);
+			showToast(successNotice);
+		} catch (err) {
+			showToast(`保存树形配额预设失败：${err instanceof Error ? err.message : String(err)}`);
+		} finally {
+			setQuotaSaving(false);
+		}
+	}
+
+	function handleSaveQuotaPresets() {
+		void persistQuotaPresets(quotaDrafts, "树形配额预设已保存");
+	}
+
+	function handleResetQuotaPresets() {
+		const defaults = normalizeTreeQuotaPresets(undefined);
+		setQuotaDrafts(defaults);
+		setQuotaNotice(null);
+		void persistQuotaPresets(defaults, "已恢复默认三档预设");
 	}
 
 	return (
@@ -632,6 +703,117 @@ export function GeneralSettingsTab() {
 							</button>
 						);
 					})}
+				</div>
+			</section>
+
+			<section className="settings-section-card" id="generalTreeQuotaCard">
+				<div className="settings-section-head">
+					<div className="settings-section-title">
+						<SectionIcon icon={GitBranch} />
+						<span>子代理树形配额预设</span>
+					</div>
+					<span className={`badge ${quotaSaving ? "warn" : "ok"}`}>
+						{quotaSaving ? "保存中..." : "3 档 · 实时同步"}
+					</span>
+				</div>
+				<div className="settings-section-desc">
+					会话 Composer 的树形配额浮层直接读取这 3 档预设；最大深度 1~8，横向并发 1~16（1 = 严格串行）。
+				</div>
+
+				<div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+					{quotaDrafts.map((preset, idx) => (
+						<div
+							key={preset.id || idx}
+							style={{
+								display: "flex",
+								flexWrap: "wrap",
+								alignItems: "flex-end",
+								gap: "8px",
+								padding: "8px 10px",
+								border: "1px solid var(--border)",
+								borderRadius: "var(--radius-sm)",
+								background: "var(--overlay-1)",
+							}}
+						>
+							<label className="form-field" style={{ flex: "1 1 150px", minWidth: "120px", gap: "3px" }}>
+								<span className="mono-sm" style={{ fontSize: "10px" }}>
+									预设 {idx + 1} 名称
+								</span>
+								<input
+									id={`treeQuotaPresetName-${idx}`}
+									className="input-control"
+									style={{ height: "28px", padding: "0 8px", fontSize: "11.5px" }}
+									value={preset.name}
+									maxLength={24}
+									onChange={(e) => updateQuotaDraft(idx, { name: e.target.value })}
+								/>
+							</label>
+							<label className="form-field" style={{ flex: "0 1 104px", minWidth: "88px", gap: "3px" }}>
+								<span className="mono-sm" style={{ fontSize: "10px" }}>
+									最大深度 (1~8)
+								</span>
+								<input
+									id={`treeQuotaPresetDepth-${idx}`}
+									className="input-control"
+									type="number"
+									min={1}
+									max={8}
+									step={1}
+									style={{ height: "28px", padding: "0 8px", fontSize: "11.5px", fontFamily: "var(--font-mono)" }}
+									value={preset.maxDepth}
+									onChange={(e) => handleQuotaNumberInput(idx, "maxDepth", e.target.value)}
+									onBlur={() => clampQuotaNumber(idx, "maxDepth")}
+								/>
+							</label>
+							<label className="form-field" style={{ flex: "0 1 132px", minWidth: "108px", gap: "3px" }}>
+								<span className="mono-sm" style={{ fontSize: "10px" }}>
+									横向并发 (1~16, 1=串行)
+								</span>
+								<input
+									id={`treeQuotaPresetConcurrency-${idx}`}
+									className="input-control"
+									type="number"
+									min={1}
+									max={16}
+									step={1}
+									style={{ height: "28px", padding: "0 8px", fontSize: "11.5px", fontFamily: "var(--font-mono)" }}
+									value={preset.maxConcurrency}
+									onChange={(e) => handleQuotaNumberInput(idx, "maxConcurrency", e.target.value)}
+									onBlur={() => clampQuotaNumber(idx, "maxConcurrency")}
+								/>
+							</label>
+						</div>
+					))}
+				</div>
+
+				<div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "2px" }}>
+					<button
+						type="button"
+						id="btnSaveTreeQuotaPresets"
+						className="btn-primary btn-sm"
+						disabled={quotaSaving}
+						onClick={handleSaveQuotaPresets}
+						style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+					>
+						<Save size={13} strokeWidth={1.7} aria-hidden="true" />
+						{quotaSaving ? "保存中..." : "保存预设"}
+					</button>
+					<button
+						type="button"
+						id="btnResetTreeQuotaPresets"
+						className="btn-secondary btn-sm"
+						disabled={quotaSaving}
+						onClick={handleResetQuotaPresets}
+						style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}
+					>
+						<RotateCcw size={13} strokeWidth={1.65} aria-hidden="true" />
+						恢复默认
+					</button>
+					{quotaNotice && (
+						<span id="treeQuotaSaveNotice" className="mono-sm" style={{ color: "var(--green)" }}>
+							{quotaNotice}
+						</span>
+					)}
 				</div>
 			</section>
 

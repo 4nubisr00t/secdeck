@@ -1,25 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import type * as React from "react";
-import {
-	ArrowRight,
-	Check,
-	ChevronsUpDown,
-	Eye,
-	Search,
-	Settings2,
-	Sparkles,
-	Star,
-} from "lucide-react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
+import type { KeyboardEvent as ReactKeyboardEvent } from "react";
+import { Check, ChevronDown, ChevronRight, X } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { ModelInfo, ThinkingLevel } from "../../types";
 import {
-	THINKING_OPTIONS,
-	ThinkingEffortPopover,
-	ThinkingSignalBars,
-	normalizeThinkingLevel,
-	type ThinkingSegmentValue,
-} from "./ThinkingEffortPopover";
+	THINKING_EFFORT_OPTIONS,
+	buildModelGroups,
+	effortOption,
+	flattenGroups,
+	modelKey,
+	normalizeEffortLevel,
+	shouldShowModelSearch,
+	type ModelPickerGroup,
+} from "./modelPickerUtils";
 
+export type ModelPickerPane = "root" | "model" | "effort";
+export interface ModelPickerHandle {
+	open: (pane?: ModelPickerPane) => void;
+	close: () => void;
+}
 export interface ModelPickerPopoverProps {
 	models: ModelInfo[];
 	currentProvider: string | null;
@@ -30,714 +29,322 @@ export interface ModelPickerPopoverProps {
 	onSelectThinking?: (level: ThinkingLevel) => void;
 }
 
-interface ModelGroup {
-	provider: string;
-	models: ModelInfo[];
-}
-
-const PROVIDER_LABELS: Record<string, string> = {
-	"opencode-go": "OpenCode Go",
-	deepseek: "DeepSeek",
-	"deepseek-responses": "DeepSeek (Responses)",
-	anthropic: "Anthropic",
-	openai: "OpenAI",
-	gemini: "Google Gemini",
-	google: "Google Gemini",
-	openrouter: "OpenRouter",
-	ollama: "Ollama 本地",
-};
-
-const POPOVER_STYLES = `
-.model-picker-root {
-  position: relative;
-  display: inline-flex;
-  min-width: 0;
-}
-.model-picker-root .model-trigger-name {
-  min-width: 0;
-}
-.model-picker-root .model-trigger-provider {
-  flex-shrink: 0;
-  max-width: 86px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.model-picker-root .model-popover-item {
-  position: relative;
-}
-.model-picker-root .model-popover-item.active:not(.is-selected) {
-  background: var(--bg-active);
-  border-color: var(--border);
-  color: var(--text);
-}
-.model-picker-root .model-popover-item.is-selected {
-  background: var(--accent-soft);
-  border-color: rgba(var(--accent-rgb), 0.3);
-}
-.model-picker-root .model-popover-item.is-selected:hover,
-.model-picker-root .model-popover-item.is-selected.active {
-  background: var(--accent-soft);
-  border-color: rgba(var(--accent-rgb), 0.44);
-}
-.model-picker-root .model-popover-item.is-selected .model-popover-item-name {
-  color: var(--accent);
-  font-weight: 600;
-}
-.model-picker-root .model-popover-item.is-selected .model-popover-item-provider {
-  color: var(--text-secondary);
-}
-.model-picker-root .model-popover-item-badges .model-cap-badge {
-  gap: 3px;
-}
-.model-picker-root .model-popover-item-badges .model-cap-badge svg {
-  flex-shrink: 0;
-}
-.model-picker-root .model-popover-check {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--accent-light);
-  color: var(--accent);
-  flex-shrink: 0;
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.24);
-}
-.model-picker-root .model-popover-thinking {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--border);
-  background: var(--overlay-1);
-  flex-shrink: 0;
-}
-.model-picker-root .model-popover-thinking-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--text-secondary);
-  white-space: nowrap;
-}
-.model-picker-root .model-popover-thinking-label svg {
-  color: var(--violet);
-  flex-shrink: 0;
-}
-.model-picker-root .model-popover-thinking-seg {
-  position: relative;
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  align-items: center;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  background: var(--bg);
-  min-width: 164px;
-}
-.model-picker-root .model-popover-thinking-thumb {
-  position: absolute;
-  top: 2px;
-  bottom: 2px;
-  left: 2px;
-  width: calc((100% - 4px) / 4);
-  border-radius: var(--radius-pill);
-  background: rgba(var(--accent-rgb), 0.16);
-  border: 1px solid rgba(var(--accent-rgb), 0.42);
-  box-shadow: 0 1px 6px rgba(var(--accent-rgb), 0.16);
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    background 200ms ease,
-    border-color 200ms ease;
-  pointer-events: none;
-}
-.model-picker-root .model-popover-thinking-btn {
-  position: relative;
-  z-index: 1;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 22px;
-  padding: 0 8px;
-  border: none;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 10.5px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: color 180ms ease;
-}
-.model-picker-root .model-popover-thinking-btn:hover {
-  color: var(--text);
-}
-.model-picker-root .model-popover-thinking-btn.is-active {
-  color: var(--accent);
-  font-weight: 650;
-}
-.model-picker-root .model-popover-thinking-btn:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
-}
-.model-picker-root .model-popover-manage {
-  gap: 4px;
-}
-@media (prefers-reduced-motion: reduce) {
-  .model-picker-root .model-popover-thinking-btn,
-  .model-picker-root .model-popover-thinking-thumb {
-    transition: none !important;
-  }
-}
-`;
-
-function modelKey(m: { provider: string; id: string }): string {
-	return `${m.provider}/${m.id}`;
-}
-
-function formatContextTokens(n: number): string {
-	if (!n || n <= 0) return "";
-	if (n >= 1_000_000) {
-		const m = n / 1_000_000;
-		return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
-	}
-	return `${Math.round(n / 1000)}k`;
-}
-
-function hasVision(m: ModelInfo): boolean {
-	return Array.isArray(m.input) && m.input.includes("image");
-}
-
-function providerLabel(providerId: string): string {
-	return PROVIDER_LABELS[providerId] || providerId;
-}
-
-function buildFlatItems(all: ModelInfo[], pinnedSet: Set<string>): ModelInfo[] {
-	const pinned: ModelInfo[] = [];
-	const groups = new Map<string, ModelInfo[]>();
-	for (const m of all) {
-		if (pinnedSet.has(modelKey(m))) {
-			pinned.push(m);
-			continue;
-		}
-		const list = groups.get(m.provider);
-		if (list) list.push(m);
-		else groups.set(m.provider, [m]);
-	}
-	const out: ModelInfo[] = [...pinned];
-	for (const list of groups.values()) out.push(...list);
-	return out;
-}
-
-export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactElement {
-	const {
-		models,
-		currentProvider,
-		currentModelId,
-		onSelect,
-		onManageProviders,
-		thinkingLevel,
-		onSelectThinking,
-	} = props;
-
-	// Pinned models & live provider display names from the global workbench store.
-	const pinnedModels = useWorkbenchStore((s) => s.pinnedModels);
-	const togglePinnedModel = useWorkbenchStore((s) => s.togglePinnedModel);
+export const ModelPickerPopover = forwardRef<ModelPickerHandle, ModelPickerPopoverProps>(function ModelPickerPopover(
+	{ models, currentProvider, currentModelId, onSelect, onManageProviders, thinkingLevel, onSelectThinking },
+	ref,
+) {
 	const providers = useWorkbenchStore((s) => s.providers);
-
 	const providerNameMap = useMemo(() => {
 		const map = new Map<string, string>();
-		for (const p of providers) {
-			if (p.id && p.displayName) map.set(p.id, p.displayName);
-		}
+		for (const provider of providers) if (provider.id && provider.displayName) map.set(provider.id, provider.displayName);
 		return map;
 	}, [providers]);
-
-	const resolveProviderLabel = (providerId: string): string =>
-		providerNameMap.get(providerId) || providerLabel(providerId);
+	const availableModels = useMemo(() => models.filter((m) => m.hasAuth === true), [models]);
+	const currentModel = useMemo(
+		() =>
+			(currentProvider &&
+				currentModelId &&
+				(models.find((m) => m.provider === currentProvider && m.id === currentModelId) ||
+					availableModels.find((m) => m.provider === currentProvider && m.id === currentModelId))) ||
+			null,
+		[models, availableModels, currentProvider, currentModelId],
+	);
+	const hasSelection = Boolean(currentProvider && currentModelId);
+	const canEffort = currentModel?.reasoning === true && typeof onSelectThinking === "function";
+	const activeEffort = normalizeEffortLevel(thinkingLevel);
+	const effortIndex = Math.max(0, THINKING_EFFORT_OPTIONS.findIndex((item) => item.value === activeEffort));
+	const showSearch = shouldShowModelSearch(availableModels.length);
+	const triggerName = currentModel ? currentModel.name || currentModel.id : hasSelection ? `${currentProvider}/${currentModelId}` : "请选择模型";
+	const allGroups = useMemo(() => buildModelGroups(availableModels, providerNameMap, ""), [availableModels, providerNameMap]);
+	const allFlat = useMemo(() => flattenGroups(allGroups), [allGroups]);
+	const selectedIndex = useMemo(() => allFlat.findIndex((m) => m.provider === currentProvider && m.id === currentModelId), [allFlat, currentProvider, currentModelId]);
 
 	const [open, setOpen] = useState(false);
+	const [pane, setPane] = useState<ModelPickerPane>("root");
 	const [query, setQuery] = useState("");
 	const [activeIndex, setActiveIndex] = useState(0);
-
+	const [activeEffortIndex, setActiveEffortIndex] = useState(effortIndex);
 	const containerRef = useRef<HTMLDivElement | null>(null);
 	const triggerRef = useRef<HTMLButtonElement | null>(null);
-	const searchInputRef = useRef<HTMLInputElement | null>(null);
+	const searchRef = useRef<HTMLInputElement | null>(null);
 	const listRef = useRef<HTMLDivElement | null>(null);
+	const highlightSourceRef = useRef<"keyboard" | "mouse" | "open">("open");
+	const returnFocusRef = useRef<"model" | "effort">("model");
 
-	const availableModels = useMemo(() => models.filter((m) => m.hasAuth === true), [models]);
-
-	const currentModel = useMemo(() => {
-		if (!currentProvider || !currentModelId) return null;
-		return (
-			models.find((m) => m.provider === currentProvider && m.id === currentModelId) ||
-			availableModels.find((m) => m.provider === currentProvider && m.id === currentModelId) ||
-			null
-		);
-	}, [models, availableModels, currentProvider, currentModelId]);
-
-	const hasSelection = Boolean(currentProvider && currentModelId);
-	const noAvailableModels = availableModels.length === 0;
-
-	const triggerLabel = currentModel
-		? currentModel.name || currentModel.id
-		: hasSelection
-			? "选择模型"
-			: noAvailableModels
-				? "未配置模型"
-				: "选择模型";
-
-	const triggerTitle = currentModel
-		? `${currentModel.name || currentModel.id}（${resolveProviderLabel(currentModel.provider)}）`
-		: noAvailableModels
-			? "尚未配置可用模型，点击前往配置"
-			: hasSelection
-				? `当前模型不可用（${currentProvider}/${currentModelId}），点击重新选择`
-				: "选择模型";
-
-	const filteredModels = useMemo(() => {
-		const q = query.trim().toLowerCase();
-		if (!q) return availableModels;
-		return availableModels.filter((m) => {
-			const name = (m.name || "").toLowerCase();
-			return (
-				m.id.toLowerCase().includes(q) ||
-				name.includes(q) ||
-				m.provider.toLowerCase().includes(q) ||
-				resolveProviderLabel(m.provider).toLowerCase().includes(q)
-			);
-		});
-	}, [availableModels, query, providerNameMap]);
-
-	const pinnedSet = useMemo(
-		() => new Set(Array.isArray(pinnedModels) ? pinnedModels : []),
-		[pinnedModels],
-	);
-
-	const pinnedList = useMemo(
-		() => filteredModels.filter((m) => pinnedSet.has(modelKey(m))),
-		[filteredModels, pinnedSet],
-	);
-
-	const providerGroups = useMemo<ModelGroup[]>(() => {
-		const map = new Map<string, ModelInfo[]>();
-		for (const m of filteredModels) {
-			if (pinnedSet.has(modelKey(m))) continue;
-			const list = map.get(m.provider);
-			if (list) list.push(m);
-			else map.set(m.provider, [m]);
-		}
-		return Array.from(map.entries()).map(([provider, list]) => ({ provider, models: list }));
-	}, [filteredModels, pinnedSet]);
-
-	const flatItems = useMemo(() => {
-		const out: ModelInfo[] = [...pinnedList];
-		for (const group of providerGroups) out.push(...group.models);
-		return out;
-	}, [pinnedList, providerGroups]);
-
-	const indexByKey = useMemo(() => {
-		const map = new Map<string, number>();
-		flatItems.forEach((m, idx) => map.set(modelKey(m), idx));
-		return map;
-	}, [flatItems]);
-
-	const hasThinkingControl = typeof onSelectThinking === "function";
-	const showThinkingBar = Boolean(
-		thinkingLevel !== undefined &&
-			hasThinkingControl &&
-			currentModel?.reasoning === true,
-	);
-	const activeThinking: ThinkingSegmentValue = normalizeThinkingLevel(thinkingLevel);
-	const activeThinkingIdx = Math.max(
-		0,
-		THINKING_OPTIONS.findIndex((seg) => seg.value === activeThinking),
-	);
-	const activeThinkingOpt = THINKING_OPTIONS[activeThinkingIdx] ?? THINKING_OPTIONS[2];
-
-	// Focus search + outside click / Esc listeners while open.
-	useEffect(() => {
-		if (!open) return;
-		searchInputRef.current?.focus();
-		const handleDocMouseDown = (ev: MouseEvent) => {
-			if (containerRef.current && !containerRef.current.contains(ev.target as Node)) {
-				setOpen(false);
-				setQuery("");
-			}
-		};
-		const handleDocKeyDown = (ev: KeyboardEvent) => {
-			if (ev.key === "Escape") {
-				setOpen(false);
-				setQuery("");
-				triggerRef.current?.focus();
-			}
-		};
-		document.addEventListener("mousedown", handleDocMouseDown);
-		document.addEventListener("keydown", handleDocKeyDown);
-		return () => {
-			document.removeEventListener("mousedown", handleDocMouseDown);
-			document.removeEventListener("keydown", handleDocKeyDown);
-		};
-	}, [open]);
-
-	useEffect(() => {
-		setActiveIndex((idx) => {
-			if (flatItems.length === 0) return 0;
-			return Math.min(Math.max(idx, 0), flatItems.length - 1);
-		});
-	}, [flatItems.length]);
-
-	// Keep the keyboard-active item visible.
-	useEffect(() => {
-		if (!open) return;
-		const listEl = listRef.current;
-		if (!listEl) return;
-		const activeEl = listEl.querySelector<HTMLElement>(`[data-model-index="${activeIndex}"]`);
-		if (activeEl && typeof activeEl.scrollIntoView === "function") {
-			activeEl.scrollIntoView({ block: "nearest" });
-		}
-	}, [open, activeIndex]);
-
-	function handleTriggerClick() {
-		if (open) {
-			setOpen(false);
-			setQuery("");
-			return;
-		}
-		// Compute the exact flat order for an empty query so the highlight
-		// lands on the model that is actually selected — never a stale row.
-		const baseItems = buildFlatItems(availableModels, pinnedSet);
-		const selectedIdx =
-			currentProvider && currentModelId
-				? baseItems.findIndex(
-						(m) => m.provider === currentProvider && m.id === currentModelId,
-					)
-				: -1;
-		setQuery("");
-		setActiveIndex(selectedIdx >= 0 ? selectedIdx : 0);
-		setOpen(true);
-	}
-
-	function handleQueryChange(value: string) {
-		setQuery(value);
-		setActiveIndex(0);
-	}
+	const groups = useMemo(() => buildModelGroups(availableModels, providerNameMap, query), [availableModels, providerNameMap, query]);
+	const flatModels = useMemo(() => flattenGroups(groups), [groups]);
+	const indexByKey = useMemo(() => new Map(flatModels.map((m, idx) => [modelKey(m), idx])), [flatModels]);
 
 	function closePopover(restoreFocus: boolean) {
 		setOpen(false);
 		setQuery("");
 		if (restoreFocus) triggerRef.current?.focus();
 	}
+	function focusIn(selector: string) {
+		window.setTimeout(() => containerRef.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true }), 0);
+	}
+	function scrollActiveIntoView() {
+		const list = listRef.current;
+		if (!list) return;
+		list.querySelector<HTMLElement>(`.model-picker-option[data-model-index="${activeIndex}"]`)?.scrollIntoView({ block: "nearest" });
+	}
+	function enterPane(target: ModelPickerPane) {
+		setQuery("");
+		highlightSourceRef.current = "open";
+		setPane(target);
+		if (target === "model") setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0);
+		if (target === "effort") setActiveEffortIndex(effortIndex);
+	}
+	function openPane(next?: ModelPickerPane) {
+		enterPane(next ?? (hasSelection ? "root" : "model"));
+		setOpen(true);
+	}
+	useImperativeHandle(ref, () => ({ open: (next) => openPane(next), close: () => closePopover(true) }));
 
-	function chooseModel(m: ModelInfo) {
-		onSelect(m.provider, m.id);
+	useEffect(() => {
+		if (!open) return;
+		const onOutside = (ev: MouseEvent) => {
+			if (containerRef.current && !containerRef.current.contains(ev.target as Node)) closePopover(false);
+		};
+		document.addEventListener("mousedown", onOutside);
+		return () => document.removeEventListener("mousedown", onOutside);
+	}, [open]);
+	useEffect(() => {
+		if (open) setActiveIndex((idx) => (flatModels.length === 0 ? 0 : Math.min(Math.max(idx, 0), flatModels.length - 1)));
+	}, [open, flatModels.length]);
+	useEffect(() => {
+		if (open && pane === "model" && highlightSourceRef.current !== "mouse") scrollActiveIntoView();
+	}, [open, pane, activeIndex, query, showSearch]);
+	useEffect(() => {
+		if (!open) return;
+		if (pane === "model") {
+			if (showSearch) searchRef.current?.focus();
+			else focusIn(".model-picker-option.is-active");
+		} else if (pane === "effort") focusIn(`[data-effort-index="${effortIndex}"]`);
+		else triggerRef.current?.focus();
+	}, [open, pane, showSearch, effortIndex]);
+
+	function returnToRoot() {
+		setQuery("");
+		highlightSourceRef.current = "open";
+		setPane("root");
+		focusIn(`[data-root-row="${returnFocusRef.current}"]`);
+	}
+	function chooseModel(model: ModelInfo) {
+		onSelect(model.provider, model.id);
 		closePopover(true);
 	}
-
-	function handleTogglePin(key: string) {
-		if (typeof togglePinnedModel !== "function") return;
-		const activeModel = flatItems[activeIndex];
-		togglePinnedModel(key);
-		// Keep the keyboard cursor on the same model after the list reorders.
-		if (activeModel) {
-			const nextPinnedSet = new Set(pinnedSet);
-			if (nextPinnedSet.has(key)) nextPinnedSet.delete(key);
-			else nextPinnedSet.add(key);
-			const nextItems = buildFlatItems(filteredModels, nextPinnedSet);
-			const nextIdx = nextItems.findIndex(
-				(m) => modelKey(m) === modelKey(activeModel),
-			);
-			if (nextIdx >= 0) setActiveIndex(nextIdx);
-		}
+	function chooseEffort(level: (typeof THINKING_EFFORT_OPTIONS)[number]["value"]) {
+		onSelectThinking?.(level);
+		closePopover(true);
 	}
-
-	function handlePopoverKeyDown(ev: React.KeyboardEvent<HTMLDivElement>) {
-		if (ev.key === "ArrowDown") {
-			ev.preventDefault();
-			if (flatItems.length === 0) return;
-			setActiveIndex((idx) => (idx + 1) % flatItems.length);
-		} else if (ev.key === "ArrowUp") {
-			ev.preventDefault();
-			if (flatItems.length === 0) return;
-			setActiveIndex((idx) => (idx - 1 + flatItems.length) % flatItems.length);
-		} else if (ev.key === "Home") {
-			if (flatItems.length === 0) return;
-			ev.preventDefault();
-			setActiveIndex(0);
-		} else if (ev.key === "End") {
-			if (flatItems.length === 0) return;
-			ev.preventDefault();
-			setActiveIndex(flatItems.length - 1);
-		} else if (ev.key === "Enter") {
-			const target = ev.target as HTMLElement | null;
-			if (target && target !== searchInputRef.current && target.closest("button")) {
-				// Let focused child buttons (thinking segment, star, manage) activate.
-				return;
+	function handleManage() {
+		closePopover(false);
+		onManageProviders();
+	}
+	function handleKeyDown(ev: ReactKeyboardEvent<HTMLDivElement>) {
+		if (!open) return;
+		const key = ev.key;
+		const back = key === "Escape" || (key === "Tab" && ev.shiftKey);
+		if (pane === "root") {
+			if (key === "ArrowDown" || key === "ArrowUp") {
+				ev.preventDefault();
+				const rows = [...(containerRef.current?.querySelectorAll<HTMLElement>("[data-root-row]") ?? [])];
+				if (!rows.length) return;
+				const current = rows.indexOf(document.activeElement as HTMLElement);
+				rows[key === "ArrowDown" ? (current + 1) % rows.length : (current - 1 + rows.length) % rows.length]?.focus();
+			} else if (back) {
+				ev.preventDefault();
+				closePopover(true);
 			}
+			return;
+		}
+		if (pane === "effort") {
+			if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") {
+				ev.preventDefault();
+				const len = THINKING_EFFORT_OPTIONS.length;
+				const next = key === "Home" ? 0 : key === "End" ? len - 1 : key === "ArrowDown" ? (activeEffortIndex + 1) % len : (activeEffortIndex - 1 + len) % len;
+				setActiveEffortIndex(next);
+				focusIn(`[data-effort-index="${next}"]`);
+			} else if (key === "Enter" || (key === "Tab" && !ev.shiftKey)) {
+				ev.preventDefault();
+				const option = THINKING_EFFORT_OPTIONS[activeEffortIndex];
+				if (option) chooseEffort(option.value);
+			} else if (back) {
+				ev.preventDefault();
+				returnToRoot();
+			}
+			return;
+		}
+		if (key === "ArrowDown" || key === "ArrowUp" || key === "Home" || key === "End") {
 			ev.preventDefault();
-			const chosen = flatItems[activeIndex];
+			if (!flatModels.length) return;
+			highlightSourceRef.current = "keyboard";
+			setActiveIndex((idx) => (key === "Home" ? 0 : key === "End" ? flatModels.length - 1 : key === "ArrowDown" ? (idx + 1) % flatModels.length : (idx - 1 + flatModels.length) % flatModels.length));
+		} else if (key === "Enter" || (key === "Tab" && !ev.shiftKey)) {
+			ev.preventDefault();
+			const chosen = flatModels[activeIndex];
 			if (chosen) chooseModel(chosen);
-		} else if (ev.key === "Escape") {
+		} else if (back) {
 			ev.preventDefault();
-			closePopover(true);
+			returnToRoot();
 		}
 	}
 
-	function renderModelItem(m: ModelInfo) {
-		const key = modelKey(m);
-		const idx = indexByKey.get(key) ?? -1;
-		const pinned = pinnedSet.has(key);
-		const isSelected = currentProvider === m.provider && currentModelId === m.id;
-		const isActive = idx >= 0 && idx === activeIndex;
-		const contextLabel = formatContextTokens(m.contextWindow);
-		const displayName = m.name || m.id;
-		return (
-			<div
-				key={key}
-				id={`model-option-${idx}`}
-				data-model-index={idx}
-				data-active={isActive ? "true" : undefined}
-				role="option"
-				aria-selected={isSelected}
-				className={`model-popover-item${isActive ? " active" : ""}${
-					isSelected ? " is-selected" : ""
-				}`}
-				onMouseEnter={() => {
-					if (idx >= 0) setActiveIndex(idx);
-				}}
-				onClick={() => chooseModel(m)}
-			>
+	const modelRows = (group: ModelPickerGroup) =>
+		group.models.map((model) => {
+			const key = modelKey(model);
+			const idx = indexByKey.get(key) ?? 0;
+			const selected = currentProvider === model.provider && currentModelId === model.id;
+			const activate = () => {
+				if (activeIndex === idx) return;
+				highlightSourceRef.current = "mouse";
+				setActiveIndex(idx);
+			};
+			return (
 				<button
+					key={key}
+					id={`model-option-${idx}`}
 					type="button"
-					className={`model-popover-star${pinned ? " is-starred" : ""}`}
-					aria-pressed={pinned}
-					aria-label={pinned ? `取消置顶 ${displayName}` : `置顶 ${displayName}`}
-					title={pinned ? "取消置顶" : "置顶到模型选择器"}
-					onClick={(ev) => {
-						ev.stopPropagation();
-						handleTogglePin(key);
-					}}
+					role="option"
+					aria-selected={selected}
+					title={`${model.provider}/${model.id}`}
+					data-model-index={idx}
+					data-model-key={key}
+					className={`model-picker-option${idx === activeIndex ? " is-active" : ""}${selected ? " is-selected" : ""}`}
+					onMouseMove={activate}
+					onMouseEnter={activate}
+					onClick={() => chooseModel(model)}
 				>
-					<Star
-						size={14}
-						strokeWidth={1.65}
-						fill={pinned ? "currentColor" : "none"}
-						aria-hidden="true"
-					/>
+					<span className="model-picker-option-name">{model.name || model.id}</span>
+					{selected && <Check className="model-picker-check" size={14} strokeWidth={2} aria-hidden="true" />}
 				</button>
-				<span className="model-popover-item-main">
-					<span className="model-popover-item-name">{displayName}</span>
-					<span className="model-popover-item-provider">
-						{resolveProviderLabel(m.provider)} · {m.id}
-					</span>
-				</span>
-				<span className="model-popover-item-badges">
-					{m.reasoning && (
-						<span className="model-cap-badge is-reasoning" title="支持深度推理">
-							<Sparkles size={10} strokeWidth={1.65} aria-hidden="true" />
-							推理
-						</span>
-					)}
-					{hasVision(m) && (
-						<span className="model-cap-badge is-vision" title="支持图片视觉">
-							<Eye size={10} strokeWidth={1.65} aria-hidden="true" />
-							视觉
-						</span>
-					)}
-					{contextLabel && (
-						<span className="model-cap-badge is-context" title="上下文窗口">
-							{contextLabel}
-						</span>
-					)}
-				</span>
-				{isSelected && (
-					<span
-						className="model-popover-check"
-						aria-label="当前生效模型"
-						title="当前生效模型"
-					>
-						<Check size={13} strokeWidth={2.2} aria-hidden="true" />
-					</span>
-				)}
-			</div>
-		);
-	}
+			);
+		});
 
 	return (
-		<div ref={containerRef} className="model-picker-root">
-			<style>{POPOVER_STYLES}</style>
-			<div className="model-picker-trigger-group">
-				<button
-					ref={triggerRef}
-					type="button"
-					className="model-trigger-btn"
-					aria-haspopup="listbox"
-					aria-expanded={open}
-					title={triggerTitle}
-					onClick={handleTriggerClick}
-				>
-					<span
-						aria-hidden="true"
-						style={{
-							width: "7px",
-							height: "7px",
-							borderRadius: "50%",
-							background: currentModel ? "var(--green)" : "var(--amber)",
-							boxShadow: currentModel
-								? "0 0 0 3px rgba(var(--green-rgb), 0.14)"
-								: "0 0 0 3px rgba(var(--amber-rgb), 0.14)",
-							flexShrink: 0,
-						}}
-					/>
-					<span
-						className="model-trigger-name"
-						style={currentModel ? undefined : { color: "var(--amber)" }}
-					>
-						{triggerLabel}
-					</span>
-					{currentModel && (
-						<span className="model-trigger-provider">
-							{resolveProviderLabel(currentModel.provider)}
-						</span>
-					)}
-					<ChevronsUpDown
-						className="model-trigger-caret"
-						size={13}
-						strokeWidth={1.65}
-						aria-hidden="true"
-					/>
-				</button>
-
-				{hasThinkingControl && currentModel && (
-					<ThinkingEffortPopover
-						value={thinkingLevel}
-						supported={currentModel.reasoning === true}
-						onChange={onSelectThinking}
-					/>
-				)}
-			</div>
-
+		<div ref={containerRef} className="model-picker-root" onKeyDown={handleKeyDown}>
+			<button
+				ref={triggerRef}
+				id="btnModelPickerTrigger"
+				type="button"
+				className="model-trigger-btn"
+				aria-haspopup="menu"
+				aria-expanded={open}
+				title={`${triggerName}${currentModel ? `（${currentModel.provider}/${currentModel.id}）` : ""}`}
+				onClick={() => (open ? closePopover(true) : openPane(hasSelection ? "root" : "model"))}
+			>
+				<span className="model-trigger-name">{triggerName}</span>
+				{currentModel?.reasoning === true && <span className="model-trigger-effort">{effortOption(activeEffort).short}</span>}
+				<ChevronDown className="model-trigger-caret" size={12} strokeWidth={1.8} aria-hidden="true" />
+			</button>
 			{open && (
 				<div
-					className="model-popover"
-					role="listbox"
-					aria-label="选择模型"
-					onKeyDown={handlePopoverKeyDown}
+					id="modelPickerPopover"
+					className="model-picker-popover"
+					data-pane={pane}
+					role={pane === "model" ? "listbox" : "menu"}
+					aria-label={pane === "model" ? "模型列表" : pane === "effort" ? "推理等级" : "模型菜单"}
 				>
-					<div className="model-popover-search">
-						<Search
-							className="model-popover-search-icon"
-							size={14}
-							strokeWidth={1.65}
-							aria-hidden="true"
-						/>
-						<input
-							ref={searchInputRef}
-							type="search"
-							className="model-popover-input"
-							value={query}
-							onChange={(ev) => handleQueryChange(ev.target.value)}
-							placeholder="搜索模型名 / ID / 供应商..."
-							aria-label="搜索模型"
-							autoComplete="off"
-							spellCheck={false}
-						/>
-					</div>
-
-					{showThinkingBar && (
-						<div
-							className="model-popover-thinking"
-							role="group"
-							aria-label="思考强度"
-						>
-							<span className="model-popover-thinking-label">
-								<ThinkingSignalBars level={activeThinking} bars={activeThinkingOpt.bars} />
-								<span>思考深度</span>
-							</span>
-							<div className="model-popover-thinking-seg">
-								<span
-									className="model-popover-thinking-thumb"
-									style={{ transform: `translateX(${activeThinkingIdx * 100}%)` }}
-									aria-hidden="true"
-								/>
-								{THINKING_OPTIONS.map((seg) => {
-									const active = activeThinking === seg.value;
-									return (
-										<button
-											key={seg.value}
-											type="button"
-											className={`model-popover-thinking-btn${
-												active ? " is-active" : ""
-											}`}
-											aria-pressed={active}
-											title={`${seg.title} · ${seg.desc}`}
-											onClick={() => onSelectThinking?.(seg.value)}
-										>
-											{seg.shortLabel}
-										</button>
-									);
-								})}
-							</div>
+					{pane === "root" && (
+						<div className="model-picker-pane">
+							<button type="button" className="model-picker-root-row" data-root-row="model" onClick={() => { returnFocusRef.current = "model"; enterPane("model"); }}>
+								<span>模型</span><span className="model-picker-root-value">{triggerName}</span><ChevronRight size={14} strokeWidth={1.7} aria-hidden="true" />
+							</button>
+							{canEffort && (
+								<button type="button" className="model-picker-root-row" data-root-row="effort" onClick={() => { returnFocusRef.current = "effort"; enterPane("effort"); }}>
+									<span>推理等级</span><span className="model-picker-root-value">{effortOption(activeEffort).label}</span><ChevronRight size={14} strokeWidth={1.7} aria-hidden="true" />
+								</button>
+							)}
+							<div className="model-picker-sep" />
+							<button type="button" className="model-picker-root-row is-manage" data-root-row="manage" id="modelRootManage" onClick={handleManage}>
+								管理模型提供商…
+							</button>
 						</div>
 					)}
-
-					<div
-						className="model-popover-list"
-						ref={listRef}
-						style={{ scrollPaddingBlock: "12px", paddingBottom: "12px" }}
-					>
-						{flatItems.length === 0 ? (
-							<div className="model-popover-empty">
-								{noAvailableModels
-									? "暂无已认证可用的模型，请先在供应商设置中配置 API Key。"
-									: "未找到匹配的模型"}
-							</div>
-						) : (
-							<>
-								{pinnedList.length > 0 && (
-									<div className="model-popover-group">
-										<div className="model-popover-group-label">
-											<span>已置顶</span>
-											<span>{pinnedList.length}</span>
+					{pane === "effort" && (
+						<div className="model-picker-pane">
+							<button type="button" className="model-picker-back" onClick={returnToRoot}>‹ 推理等级</button>
+							{THINKING_EFFORT_OPTIONS.map((option, idx) => {
+								const selected = activeEffort === option.value;
+								return (
+									<button
+										key={option.value}
+										id={`effort-option-${option.value}`}
+										type="button"
+										role="menuitemradio"
+										aria-checked={selected}
+										data-effort-index={idx}
+										data-effort-value={option.value}
+										className={`model-picker-option model-picker-effort-option${idx === activeEffortIndex ? " is-active" : ""}${selected ? " is-selected" : ""}`}
+										onMouseMove={() => { highlightSourceRef.current = "mouse"; setActiveEffortIndex(idx); }}
+										onClick={() => chooseEffort(option.value)}
+									>
+										<span className="model-picker-option-name">{option.label}</span>
+										{selected && <Check className="model-picker-check" size={14} strokeWidth={2} aria-hidden="true" />}
+									</button>
+								);
+							})}
+						</div>
+					)}
+					{pane === "model" && (
+						<div className="model-picker-pane">
+							{showSearch && (
+								<div className="model-picker-search">
+									<input
+										ref={searchRef}
+										id="modelPickerSearch"
+										type="search"
+										value={query}
+										placeholder="搜索模型"
+										aria-label="搜索模型"
+										autoComplete="off"
+										spellCheck={false}
+										onChange={(ev) => {
+											highlightSourceRef.current = "keyboard";
+											setQuery(ev.target.value);
+											setActiveIndex(0);
+										}}
+									/>
+									{query && (
+										<button
+											type="button"
+											id="modelPickerSearchClear"
+											className="model-picker-search-clear"
+											aria-label="清空搜索"
+											onClick={() => {
+												highlightSourceRef.current = "keyboard";
+												setQuery("");
+												setActiveIndex(0);
+												searchRef.current?.focus();
+											}}
+										>
+											<X size={12} strokeWidth={1.9} aria-hidden="true" />
+										</button>
+									)}
+								</div>
+							)}
+							<div ref={listRef} id="modelPickerList" className="model-picker-list" role="presentation">
+								{groups.length === 0 ? (
+									<div className="model-picker-empty">{availableModels.length === 0 ? "暂无可用模型，请先在模型提供商中配置。" : "未找到匹配的模型"}</div>
+								) : (
+									groups.map((group) => (
+										<div key={group.provider} className="model-picker-group">
+											<div className="model-picker-group-label">{group.label}</div>
+											{modelRows(group)}
 										</div>
-										{pinnedList.map(renderModelItem)}
-									</div>
+									))
 								)}
-								{providerGroups.map((group) => (
-									<div key={group.provider} className="model-popover-group">
-										<div className="model-popover-group-label">
-											<span>{resolveProviderLabel(group.provider)}</span>
-											<span>{group.models.length}</span>
-										</div>
-										{group.models.map(renderModelItem)}
-									</div>
-								))}
-							</>
-						)}
-					</div>
-
-					<div className="model-popover-footer">
-						<span>{availableModels.length} 个可用模型</span>
-						<button
-							type="button"
-							className="model-popover-manage"
-							onClick={() => {
-								closePopover(false);
-								onManageProviders();
-							}}
-						>
-							<Settings2 size={12} strokeWidth={1.65} aria-hidden="true" />
-							<span>管理提供商与密钥</span>
-							<ArrowRight size={12} strokeWidth={1.65} aria-hidden="true" />
-						</button>
-					</div>
+							</div>
+							{availableModels.length === 0 && (
+								<div className="model-picker-footer">
+									<button type="button" className="model-popover-manage" onClick={handleManage}>管理模型提供商…</button>
+								</div>
+							)}
+						</div>
+					)}
 				</div>
 			)}
 		</div>
 	);
-}
+});

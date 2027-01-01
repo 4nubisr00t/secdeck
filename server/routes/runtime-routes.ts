@@ -10,6 +10,7 @@ import {
 	updateSession,
 } from "../db.js";
 import { getEffectiveRoleProfile } from "../role-profiles.js";
+import { normalizeTreeMaxConcurrency, normalizeTreeMaxDepth } from "../agent-tree/tree-quota.js";
 import { listWorkspaceTraces } from "../runtime/trace-recorder.js";
 import {
 	exportSessionBundle,
@@ -124,7 +125,9 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 	app.get("/api/workspaces/:id/sessions", (c) => {
 		const ws = getWorkspaceById(c.req.param("id"));
 		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		return c.json({ sessions: listSessionsByWorkspace(ws.id) });
+		const includeArchivedParam = c.req.query("includeArchived");
+		const includeArchived = includeArchivedParam === "1" || includeArchivedParam === "true";
+		return c.json({ sessions: listSessionsByWorkspace(ws.id, includeArchived) });
 	});
 
 	app.post("/api/workspaces/:id/sessions", async (c) => {
@@ -134,8 +137,20 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 			title?: string;
 			roleProfile?: string;
 			enableRecommendedToolpacks?: boolean;
+			treeMaxDepth?: number;
+			tree_max_depth?: number;
+			treeMaxConcurrency?: number;
+			tree_max_concurrency?: number;
 		};
-		const session = runtime.createSessionRecord(ws, body.title, body.roleProfile || "worker");
+		let session = runtime.createSessionRecord(ws, body.title, body.roleProfile || "worker");
+		const rawDepth = body.treeMaxDepth ?? body.tree_max_depth;
+		const rawConcurrency = body.treeMaxConcurrency ?? body.tree_max_concurrency;
+		if (rawDepth !== undefined || rawConcurrency !== undefined) {
+			session = updateSession(session.id, {
+				...(rawDepth !== undefined ? { tree_max_depth: normalizeTreeMaxDepth(rawDepth) } : {}),
+				...(rawConcurrency !== undefined ? { tree_max_concurrency: normalizeTreeMaxConcurrency(rawConcurrency) } : {}),
+			}) ?? session;
+		}
 		let toolpacks;
 		if (body.enableRecommendedToolpacks) {
 			const eff = getEffectiveRoleProfile(session.role_profile);
@@ -167,8 +182,19 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 			autonomous_patrol?: boolean | number;
 			patrolIntervalMs?: number;
 			patrol_interval_ms?: number;
+			treeMaxDepth?: number;
+			tree_max_depth?: number;
+			treeMaxConcurrency?: number;
+			tree_max_concurrency?: number;
 		};
-		const patch: { title?: string; archived?: number } = {};
+		const patch: {
+			title?: string;
+			archived?: number;
+			autonomous_patrol?: number;
+			patrol_interval_ms?: number;
+			tree_max_depth?: number;
+			tree_max_concurrency?: number;
+		} = {};
 		if (body.title !== undefined) {
 			if (typeof body.title !== "string") return c.json({ error: "title must be a string" }, 400);
 			const trimmed = body.title.trim();
@@ -178,19 +204,26 @@ export function registerRuntimeRoutes(app: Hono, ctx: RouteContext): void {
 		if (body.archived !== undefined) {
 			patch.archived = body.archived ? 1 : 0;
 		}
+		const rawDepth = body.treeMaxDepth ?? body.tree_max_depth;
+		const rawConcurrency = body.treeMaxConcurrency ?? body.tree_max_concurrency;
+		if (rawDepth !== undefined) patch.tree_max_depth = normalizeTreeMaxDepth(rawDepth);
+		if (rawConcurrency !== undefined) patch.tree_max_concurrency = normalizeTreeMaxConcurrency(rawConcurrency);
 		const patrolEnabled = body.autonomousPatrol ?? body.autonomous_patrol;
 		const intervalRaw = body.patrolIntervalMs ?? body.patrol_interval_ms;
 		if (intervalRaw !== undefined && (!Number.isFinite(Number(intervalRaw)) || Number(intervalRaw) < 10_000)) {
 			return c.json({ error: "patrolIntervalMs must be >= 10000" }, 400);
 		}
-		const updated =
-			patrolEnabled !== undefined || intervalRaw !== undefined
-				? runtime.updateSessionPatrol(id, {
-						...(patrolEnabled !== undefined ? { autonomousPatrol: Boolean(patrolEnabled) } : {}),
-						...(intervalRaw !== undefined ? { patrolIntervalMs: Number(intervalRaw) } : {}),
-					})
-				: updateSession(id, patch);
+		const touchesPatrol = patrolEnabled !== undefined || intervalRaw !== undefined;
+		if (patrolEnabled !== undefined) patch.autonomous_patrol = patrolEnabled ? 1 : 0;
+		if (intervalRaw !== undefined) patch.patrol_interval_ms = Number(intervalRaw);
+		let updated = updateSession(id, patch);
 		if (!updated) return c.json({ error: "Session not found" }, 404);
+		if (touchesPatrol) {
+			updated = runtime.updateSessionPatrol(id, {
+				...(patrolEnabled !== undefined ? { autonomousPatrol: Boolean(patrolEnabled) } : {}),
+				...(intervalRaw !== undefined ? { patrolIntervalMs: Number(intervalRaw) } : {}),
+			}) ?? updated;
+		}
 		return c.json({ session: updated });
 	});
 

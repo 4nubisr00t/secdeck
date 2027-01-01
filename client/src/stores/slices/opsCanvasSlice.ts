@@ -191,7 +191,23 @@ export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set,
 	applyOpsDelta: (patch) =>
 		set((s) => {
 			if (!s.opsGraph) return {};
-			const nextGraph = applyOpsGraphDelta(s.opsGraph, patch);
+			let effectivePatch = patch;
+			if (s.opsGraphScope === "session" && s.activeSessionId) {
+				const active = s.activeSessionId;
+				const upsertNodes = (patch.upsertNodes ?? []).filter(
+					(n) => n.session_id === active || (n.node_type === "scope" && !n.parent_scope_id),
+				);
+				const knownIds = new Set(s.opsGraph.nodes.map((n) => n.id));
+				for (const n of upsertNodes) knownIds.add(n.id);
+				effectivePatch = {
+					...patch,
+					...(patch.upsertNodes ? { upsertNodes } : {}),
+					...(patch.upsertEdges
+						? { upsertEdges: patch.upsertEdges.filter((e) => knownIds.has(e.source_id) && knownIds.has(e.target_id)) }
+						: {}),
+				};
+			}
+			const nextGraph = applyOpsGraphDelta(s.opsGraph, effectivePatch);
 			const key = s.opsGraphOwnerKey ?? makeOpsGraphKey(s.activeWsId, s.opsGraphScope, s.activeSessionId);
 			return {
 				opsGraph: nextGraph,

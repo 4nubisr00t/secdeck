@@ -37,6 +37,8 @@ db.exec(`
     thinking_level TEXT DEFAULT 'medium',
     autonomous_patrol INTEGER NOT NULL DEFAULT 0,
     patrol_interval_ms INTEGER NOT NULL DEFAULT 180000,
+    tree_max_depth INTEGER NOT NULL DEFAULT 3,
+    tree_max_concurrency INTEGER NOT NULL DEFAULT 3,
     archived INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
@@ -328,6 +330,8 @@ export function applySchemaMigrations(): void {
 	ensureColumn("sessions", "role_profile", "TEXT NOT NULL DEFAULT 'general'");
 	ensureColumn("sessions", "autonomous_patrol", "INTEGER NOT NULL DEFAULT 0");
 	ensureColumn("sessions", "patrol_interval_ms", "INTEGER NOT NULL DEFAULT 180000");
+	ensureColumn("sessions", "tree_max_depth", "INTEGER NOT NULL DEFAULT 3");
+	ensureColumn("sessions", "tree_max_concurrency", "INTEGER NOT NULL DEFAULT 3");
 	ensureColumn("provider_configs", "headers_json", "TEXT NOT NULL DEFAULT '{}'");
 	ensureColumn("enabled_models", "max_tokens", "INTEGER NOT NULL DEFAULT 8192");
 	ensureColumn("enabled_models", "vision", "INTEGER NOT NULL DEFAULT 0");

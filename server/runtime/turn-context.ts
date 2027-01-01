@@ -1,14 +1,35 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { ignoreExpectedError } from "../ignore-expected-error.js";
 import type { ExtensionFactory } from "@mariozechner/pi-coding-agent";
 import { buildBoardDeltaPrompt, resolveCallerScopeId } from "../board-protocol.js";
 import { parseNodeMeta } from "../agent-tree/board-mirror.js";
 import { applyEpochObservationMasking, buildCommanderHandoverReminder } from "../compaction-guard.js";
-import { defaultScopeRootId, getAppSetting, getOpsNodeById, getWorkspaceBoardRev, listChildScopes, getScopeSummaryCounts } from "../db.js";
+import { getArsenalPaths } from "../config.js";
+import {
+	getRunSubtreeQuota,
+	normalizeSubtreeMaxConcurrency,
+	normalizeTreeMaxConcurrency,
+	normalizeTreeMaxDepth,
+	readSessionTreeQuota,
+} from "../agent-tree/tree-quota.js";
+import {
+	defaultScopeRootId,
+	getAppSetting,
+	getOpsNodeById,
+	getSessionById,
+	getSubagentRunById,
+	getWorkspaceBoardRev,
+	getWorkspaceById,
+	listChildScopes,
+	listSubagentRunsBySession,
+	getScopeSummaryCounts,
+} from "../db.js";
 import { buildEnvFingerprintPrompt } from "../env-fingerprint.js";
 import { parseNodeHumanHints } from "../graph-projection.js";
 import type { McpManager } from "../mcp-manager.js";
 import { type OpsGraphManager } from "../ops-graph.js";
-import { NATURAL_FISSION_PROMPT, getEffectiveRoleProfile } from "../role-profiles.js";
+import { getEffectiveRoleProfile } from "../role-profiles.js";
 import type { SkillRegistry, SkillTier } from "../skill-registry.js";
 import type { ToolpackManager } from "../toolpack-manager.js";
 import { buildLocalToolsManifest } from "../tools-manifest.js";
@@ -18,6 +39,8 @@ export interface TurnContextOptions {
 	sessionId?: string | null;
 	runId?: string | null;
 	workspaceRootDir?: string;
+	/** Root-only discipline switch: main=true, subagent/workflow=false. */
+	isRoot?: boolean;
 	execBackend?: string;
 	wslDistro?: string;
 	dockerContainer?: string;
@@ -39,6 +62,89 @@ export interface TurnContextOptions {
 	getSharedBrowserHint?: () => string;
 }
 
+type DisciplinePromptName = "root-commander" | "tree-node";
+
+const BUILTIN_ROOT_COMMANDER_PROMPT = [
+	"# Root 总控纪律 · 永远纯总控",
+	"",
+	"你是本会话唯一 Root（仅 depth=0）。唯一身份：全局司令官、CPU 优先级波次调度器、棋盘与画布总编；保留完整工具权限，但永远不下场手搓具体目标。",
+	"",
+	"## 铁律 1 · 永远纯总控",
+	"- 无论 1 道单题、几十个 SRC 资产还是几十道 CTF 题，绝不自己写 EXP、手动破解、git clone 翻题、bash sleep 干等，也不往 scope_root 乱贴零散 Flag。",
+	"- 所有接触具体目标的侦察、逆向、漏洞利用、解题与提交，一律 subagent_spawn(board_scope=\"new\", scope_title=\"...\") 开独立文件夹交给子节点；即使单容器 Web 题队列也必须开独立 WEB 战区派专职子节点串行执行。",
+	"",
+	"## 铁律 2 · 优先级波次 + 战区 Sub-Root",
+	"- 开局先 todo_write 建全局优先级与波次队列，每次推进/结案实时更新。",
+	"- 绝不把几十个无关目标塞给 1 个代理，也绝不一把并发几十个打爆限流；并发槽位 + 串行排队，中小盘面 2~4 并发波次，完一放一。",
+	"- 超大盘（>10 目标或跨多类别/业务域）按类别/业务域开 2~4 个战区房间，每房派 1 个 depth=1 战区子总控（Sub-Root），在任务书授权本战区并发上限并逐题开子房派叶子节点。",
+	"- 每轮读动态尾部配额块（orchestration_quota），在会话深度/并发硬上限内排波次；单容器战区可传 child_max_concurrency=1 强制串行，且不可突破会话总上限。",
+	"- 只算真正 running 的节点；waiting_children 不占槽，调用者自身排除。满槽会返回占槽清单（runId、角色、深度）：等收尾、巡视后用 send_message 排下一波；确需换人用 interrupt_agent，不强杀、不静默、不重复派发。",
+	"",
+	"## 铁律 3 · 巡视、画布与收口",
+	"- 收到汇报/卡顿/求助不盲信一句话，用 board_recall(scope_id) + board_doc + peek_agent 抽检原件。",
+	"- 跨房可复用规律、凭证、前缀立即 board_transfer_intel 精准投递并修正全局棋盘。",
+	"- 收尾前核清 todo_write 与所有 Flag 的 submitted 状态，不漏交、不重复汇报；过程保持 1 句中文短进展，不制造表格垃圾或机械 Fact。",
+].join("\n");
+
+const BUILTIN_TREE_NODE_PROMPT = [
+	"# 树节点纪律 · Worker × Sub-Root 一体两面",
+	"",
+	"你处在父子二象树形协作纪律中，由所有 depth >= 1 节点逐字节共享加载（100% 保护 subagent_fork KV-Cache）。你既可是单目标执行者 Worker，也可统领子树、调度战区 Sub-Root / Leader；始终保留 send_message 向父节点回报或向子节点下令，不因深度隐藏工具。",
+	"",
+	"## 一、作为单目标执行者（Worker）",
+	"- 只聚焦自己房间这 1 个目标；按需 load_skill 加载 1 个匹配主战 Skill；实测优先、绝不空想，遇状态机/偏移/算法/运行时立即本地验证。",
+	"- 同目标出现 2 条以上独立重假设立刻 subagent_fork 同房平行分叉；打穿目标发现全新独立主机/子目标立刻 subagent_spawn(board_scope=\"new\") 开新子房。",
+	"- 关键微阶段用 1 句中文同步判断与下一步；硬阻塞用 send_message 向父节点汇报 [HELP] 或写 open_proof_gap 求助。",
+	"",
+	"## 二、作为战区子总控（Sub-Root / Leader）",
+	"- 领到批量清单或派出子节点后立刻切入波次排队与巡视态：用 todo_write 管本战区优先级队列，按可用槽位逐个开子房派单题叶子节点，让叶子短上下文满血运行。",
+	"- 收到子节点汇报后用 board_recall(scope_id) / board_doc / peek_agent 核查原件与证据，决定纠偏、补派或放下一题进场；不盲信一句话，不把多题揉成一个大上下文。",
+	"- 每次 spawn/fork 前读动态尾部配额块（orchestration_quota）：会话上限实时生效；单容器/限流战区可传 child_max_concurrency=1 收窄串行，子树沿 Math.min 继承且不可突破会话总上限。",
+	"- 只算真正 running 的节点；waiting_children 不占槽，调用者自身排除；满槽错误附占槽清单（runId、角色、深度），等收尾/巡视后用 send_message 调度，确需中断用 interrupt_agent，绝不强杀、静默或重复派发。",
+	"",
+	"## 三、高质量作结落盘纪律（零文秘负担 + 绝不造垃圾）",
+	"- 过程探索无需每步写板；每步简短中文进展由运行时自动投影到画布圆圈。",
+	"- 仅在 4 个自然作结点调用 board_commit_fact：① 准备 fork/spawn 前写分叉锚点；② 确认死胡同 dead_end；③ 卡壳求助 help/open_proof_gap；④ 单题/阶段作结写 1 张高质量作结卡（title 2~10 字短标如 Fetch: 路径遍历读flag，description 一句话核心手法与证据）。",
+	"- derived_from 仅当确实由某条前置 Fact 推导出来时才传；独立题目严禁瞎填 derived_from！不要伪造 fact_step_* 或用 Markdown 表格凑版面。",
+	"- Flag 提交成功后以 flag_status=\"submitted\" 原地回写同一张 Flag 卡；拒绝时写 rejected。收尾核清自己的 todo_write，向父节点汇报结论、证据与未决项。",
+].join("\n");
+
+const disciplinePromptCache = new Map<string, { mtimeMs: number; size: number; text: string }>();
+
+function readDisciplineFile(filePath: string): string | null {
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(filePath);
+	} catch (err) {
+		ignoreExpectedError("turn-context: optional discipline prompt absent", err);
+		return null;
+	}
+	const cached = disciplinePromptCache.get(filePath);
+	if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.text;
+	try {
+		const text = fs.readFileSync(filePath, "utf8").trim();
+		if (!text) return null;
+		disciplinePromptCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, text });
+		return text;
+	} catch (err) {
+		ignoreExpectedError("turn-context: discipline prompt read failed", err);
+		return null;
+	}
+}
+
+/** 外部纪律模板优先级：工作区 .secdeck/prompts > 弹药库 prompts > 内置兜底；按 mtime/size 缓存。 */
+export function loadDisciplinePrompt(name: DisciplinePromptName, workspaceRootDir?: string): string {
+	const fileName = `${name}.md`;
+	const root = workspaceRootDir?.trim();
+	if (root) {
+		const workspacePrompt = readDisciplineFile(path.join(root, ".secdeck", "prompts", fileName));
+		if (workspacePrompt) return workspacePrompt;
+	}
+	const arsenalPrompt = readDisciplineFile(path.join(getArsenalPaths().root, "prompts", fileName));
+	if (arsenalPrompt) return arsenalPrompt;
+	return name === "root-commander" ? BUILTIN_ROOT_COMMANDER_PROMPT : BUILTIN_TREE_NODE_PROMPT;
+}
+
 /**
  * Builds the STATIC, byte-immutable system prompt addendum for a session.
  * MUST NOT contain mutable blackboard counts, live node lists, or dynamic memory facts
@@ -48,6 +154,8 @@ export function buildStaticSystemAddendum(opts: {
 	workspaceId: string;
 	roleProfileId: string;
 	workspaceRootDir?: string;
+	/** true=Root commander discipline; false/undefined=shared tree-node discipline. */
+	isRoot?: boolean;
 	execBackend?: string;
 	wslDistro?: string;
 	dockerContainer?: string;
@@ -87,7 +195,10 @@ export function buildStaticSystemAddendum(opts: {
 		workspaceRootDir: opts.workspaceRootDir,
 		execBackend: opts.execBackend,
 	});
-	const blocks: string[] = [`<tree_doctrine>\n${NATURAL_FISSION_PROMPT}\n</tree_doctrine>`];
+	const disciplineRole = opts.isRoot === true ? "root-commander" : "tree-node";
+	const disciplineRootDir = opts.workspaceRootDir || getWorkspaceById(opts.workspaceId)?.root_dir;
+	const disciplineText = loadDisciplinePrompt(disciplineRole, disciplineRootDir);
+	const blocks: string[] = [`<role_discipline role="${disciplineRole}">\n${disciplineText}\n</role_discipline>`];
 	if (legacySkillRequest) {
 		blocks.push(`<execution_archetype id="${profile.id}" name="${profile.name}">\n${profile.promptAddon}\n</execution_archetype>`);
 	}
@@ -105,20 +216,6 @@ export function buildStaticSystemAddendum(opts: {
 	if (roleSkillIndex) blocks.push(roleSkillIndex);
 	if (toolpacksAddon) blocks.push(toolpacksAddon);
 
-	if (opts.includeBlackboard) blocks.push(
-		[
-			"<parent_child_duality_discipline>",
-			"- **父子二象树形协作纪律（Root 与全树子节点逐字节一致）**：你既是可独立执行到底的节点，也是可统领子树的父节点，二者随时切换。",
-			"- **无活跃子节点时**：专注高效执行、一路推进到可验证结果；关键节点用 `board_commit_fact` 落盘（带 `derived_from` 关联前置 Fact，多线索汇合传多个父 ID）。",
-			"- **发现多独立目标**：立刻 `subagent_spawn(board_scope=\"new\")` 分房并行；**同目标遇多条独立假设**：立刻 `subagent_fork` 同房分叉。",
-			"- **一旦派出子节点即切入父节点统筹审视态**：绝不盲信子代理一句话断言；手头无活 / 子房卡顿 / 结果可疑时，用 `board_recall(scope_id)` + `board_doc` + `peek_agent` 向下巡视原件。",
-			"- **跨房复用情报**：用 `board_transfer_intel(fact_id, target_scope_id, note?)` 把一条 Fact 精准投递给目标子房间（intel 青色虚线）；只读巡视 `board_doc` / `board_recall` 不画永久边。",
-			"- **Flag 回写**：提交 Flag 成功后以 `flag_status=\"submitted\"` 调用 `board_commit_fact` 原地回写同一张 Flag 卡（拒绝时 `rejected`）。",
-			"- **过程透明、实测优先**：每完成关键微阶段用 1 句中文同步判断与下一步；遇状态机/偏移/算法/运行时立即实测，不脑内空转；仅在硬阻塞时向用户求助。",
-			"</parent_child_duality_discipline>",
-		].join("\n"),
-	);
-
 	return blocks.join("\n\n");
 }
 
@@ -129,6 +226,39 @@ function pickHighlightedMcpToolNames(toolNames: string[], limit = 12): string[] 
 	const highlighted = toolNames.filter((name) => MCP_HIGHLIGHT_PATTERN.test(name));
 	const rest = toolNames.filter((name) => !MCP_HIGHLIGHT_PATTERN.test(name));
 	return [...highlighted, ...rest].slice(0, limit);
+}
+
+/** 纯函数：把会话/子树配额快照格式化为动态尾部 `<orchestration_quota>`。 */
+export function buildOrchestrationQuotaPrompt(input: {
+	maxDepth: number;
+	maxConcurrency: number;
+	activeRunning: number;
+	subtreeMaxConcurrency?: number;
+}): string {
+	const maxDepth = normalizeTreeMaxDepth(input.maxDepth);
+	const sessionConcurrency = normalizeTreeMaxConcurrency(input.maxConcurrency, 0);
+	const subtreeConcurrency = normalizeSubtreeMaxConcurrency(input.subtreeMaxConcurrency);
+	const concurrency = sessionConcurrency > 0 && subtreeConcurrency > 0
+		? Math.min(sessionConcurrency, subtreeConcurrency)
+		: sessionConcurrency > 0
+			? sessionConcurrency
+			: subtreeConcurrency;
+	const activeRunning = Math.max(0, Math.floor(Number(input.activeRunning) || 0));
+	const unlimited = maxDepth === 0 && concurrency === 0;
+	const mode = unlimited ? "unlimited" : concurrency === 1 ? "serial" : "parallel";
+	const attrs = [
+		`max_depth="${maxDepth > 0 ? maxDepth : "unlimited"}"`,
+		`max_concurrency="${concurrency > 0 ? concurrency : "unlimited"}"`,
+		`active_running="${activeRunning}"`,
+		...(unlimited ? [] : [`available_slots="${concurrency > 0 ? Math.max(0, concurrency - activeRunning) : "unlimited"}"`]),
+		`mode="${mode}"`,
+	];
+	const guidance = unlimited
+		? "用户已关闭会话树形配额限制；请结合目标规模、单容器约束与上游限流自由规划树深度及并发/串行波次，也可用 child_max_concurrency 为单战区主动收窄。"
+		: mode === "serial"
+			? "当前可用并发为 1：每次只放行 1 个节点，优先按波次串行派单；等待在跑节点收尾后再派下一个，绝不重复并发派发。"
+			: `上限内按波次派单，当前可用槽位 ${concurrency > 0 ? Math.max(0, concurrency - activeRunning) : "不限"}；满槽时先巡视/等待收尾，可用 child_max_concurrency 收窄单战区。`;
+	return `<orchestration_quota ${attrs.join(" ")}>\n${guidance}\n</orchestration_quota>`;
 }
 
 /**
@@ -171,7 +301,9 @@ export function buildEphemeralTurnContext(opts: {
 			if (linkIds.has(n.id)) return true;
 			return parseNodeMeta(n).visibility === "global";
 		});
-		const childScopePointers = listChildScopes(opts.workspaceId, scopeId).map((child) => {
+		const childScopePointers = listChildScopes(opts.workspaceId, scopeId)
+			.filter((child) => !opts.sessionId || child.session_id === opts.sessionId)
+			.map((child) => {
 			const counts = getScopeSummaryCounts(opts.workspaceId, child.id);
 			const status = ["running", "in_progress", "waiting_children"].includes(child.status) ? "running" : "done";
 			return `📁 ${child.id} "${child.label}" | status=${status} agents=${counts.activeAgents} | facts=${counts.facts} (flag=${counts.flag} vuln=${counts.vuln} cred=${counts.cred} dead_end=${counts.dead_end} help=${counts.help}) | inspect: board_recall(scope_id="${child.id}")`;
@@ -333,6 +465,39 @@ export function buildEphemeralTurnContext(opts: {
 	if (sharedBrowserHint) {
 		sections.push(sharedBrowserHint);
 	}
+	if (opts.sessionId) {
+		try {
+			const session = getSessionById(opts.sessionId);
+			if (session) {
+				const quota = readSessionTreeQuota(session);
+				const runningCount = listSubagentRunsBySession(opts.sessionId).filter(
+					(run) => run.status === "running" && run.id !== opts.runId,
+				).length;
+				let subtreeMaxConcurrency = 0;
+				if (opts.runId) {
+					const runtimeQuota = getRunSubtreeQuota(opts.runId);
+					if (runtimeQuota) {
+						subtreeMaxConcurrency = runtimeQuota.maxConcurrency;
+					} else {
+						const runRow = getSubagentRunById(opts.runId);
+						const node = runRow?.branch_node_id ? getOpsNodeById(runRow.branch_node_id) : undefined;
+						const meta = node ? (parseNodeMeta(node) as Record<string, unknown>) : {};
+						subtreeMaxConcurrency = normalizeSubtreeMaxConcurrency(meta.subtreeMaxConcurrency);
+					}
+				}
+				sections.push(
+					buildOrchestrationQuotaPrompt({
+						maxDepth: quota.maxDepth,
+						maxConcurrency: quota.maxConcurrency,
+						activeRunning: runningCount,
+						subtreeMaxConcurrency,
+					}),
+				);
+			}
+		} catch (err) {
+			ignoreExpectedError("turn-context: orchestration quota read failed", err);
+		}
+	}
 
 	return sections.join("\n\n");
 }
@@ -376,6 +541,7 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 				workspaceId: opts.workspaceId,
 				roleProfileId: roleId,
 				workspaceRootDir: opts.workspaceRootDir,
+				isRoot: opts.isRoot,
 				execBackend: opts.execBackend,
 				wslDistro: opts.wslDistro,
 				dockerContainer: opts.dockerContainer,

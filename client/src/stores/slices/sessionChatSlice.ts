@@ -6,6 +6,7 @@ import type {
 	ContextUsageInfo,
 	DeferredTask,
 	OpsGraphSnapshot,
+	SessionLiveStatus,
 	SessionUsageStats,
 	SubagentRun,
 	ThinkingLevel,
@@ -16,6 +17,77 @@ import type { OpsGraphDeltaPatch } from "../ops-delta";
 import type { SessionChatSlice, WorkbenchSliceCreator } from "./types";
 
 const CHAT_RETRY_FALLBACK_REASON = "流式响应中断，正在重试";
+let opsGraphRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+const EMPTY_LIVE_STATUS: SessionLiveStatus = {
+	streaming: false,
+	activeSubagents: 0,
+	pendingApprovals: 0,
+	unreadDone: false,
+};
+const ACTIVE_RUN_STATUSES: ReadonlySet<string> = new Set(["running", "waiting_children"]);
+/** runId → 父会话 id（只登记活跃子代理运行，用于按会话精确计数）。 */
+const activeRunSessionIds = new Map<string, string>();
+const completedRunSeen = new Set<string>();
+/** approvalId → 会话 id（把 approval_resolved 归位到对应会话）。 */
+const approvalOwnerSessionIds = new Map<string, string>();
+
+function isActiveRunStatus(status: unknown): boolean {
+	return typeof status === "string" && ACTIVE_RUN_STATUSES.has(status);
+}
+
+function countActiveRunsForSession(sessionId: string): number {
+	let count = 0;
+	for (const sid of activeRunSessionIds.values()) {
+		if (sid === sessionId) count += 1;
+	}
+	return count;
+}
+
+function syncActiveRunsFromSnapshot(sessionId: string, runs: SubagentRun[]): void {
+	for (const [runId, sid] of [...activeRunSessionIds.entries()]) {
+		if (sid === sessionId) activeRunSessionIds.delete(runId);
+	}
+	for (const run of runs) {
+		if (run && run.id && isActiveRunStatus(run.status)) activeRunSessionIds.set(run.id, sessionId);
+	}
+}
+
+function withLiveStatus(
+	prev: Record<string, SessionLiveStatus>,
+	sessionId: string,
+	patch: Partial<SessionLiveStatus>,
+): Record<string, SessionLiveStatus> {
+	if (!sessionId) return prev;
+	return { ...prev, [sessionId]: { ...(prev[sessionId] ?? EMPTY_LIVE_STATUS), ...patch } };
+}
+
+function scheduleOpsGraphRefresh(get: () => { refreshActiveOpsGraph: () => Promise<void> }): void {
+	if (opsGraphRefreshTimer) clearTimeout(opsGraphRefreshTimer);
+	opsGraphRefreshTimer = setTimeout(() => {
+		opsGraphRefreshTimer = null;
+		void get().refreshActiveOpsGraph();
+	}, 120);
+}
+
+function filterSessionDeltaPatch(
+	patch: OpsGraphDeltaPatch,
+	activeSessionId: string | null,
+	currentNodes: Array<{ id: string; session_id?: string | null; node_type: string; parent_scope_id?: string | null }>,
+): OpsGraphDeltaPatch {
+	if (!activeSessionId) return patch;
+	const allowed = (n: { session_id?: string | null; node_type: string; parent_scope_id?: string | null }) =>
+		n.session_id === activeSessionId || (n.node_type === "scope" && !n.parent_scope_id);
+	const upsertNodes = (patch.upsertNodes ?? []).filter(allowed);
+	const knownIds = new Set(currentNodes.map((n) => n.id));
+	for (const n of upsertNodes) knownIds.add(n.id);
+	const upsertEdges = (patch.upsertEdges ?? []).filter((e) => knownIds.has(e.source_id) && knownIds.has(e.target_id));
+	return {
+		...patch,
+		...(patch.upsertNodes ? { upsertNodes } : {}),
+		...(patch.upsertEdges ? { upsertEdges } : {}),
+	};
+}
 
 function normalizeContextUsage(raw: unknown): ContextUsageInfo | null {
 	if (!raw || typeof raw !== "object") return null;
@@ -65,6 +137,7 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 	subagentProgress: {},
 	deferredTasks: [],
 	streamRetryNotice: null,
+	sessionLiveStatus: {},
 
 	setWsConnected: (connected) => set({ wsConnected: connected }),
 	resetSessionRuntimeState: (nextSessionId) =>
@@ -81,6 +154,10 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 				}
 			}
 			const cached = targetId ? nextCache[targetId] : undefined;
+			const liveCleared =
+				targetId && s.sessionLiveStatus[targetId]?.unreadDone
+					? withLiveStatus(s.sessionLiveStatus, targetId, { unreadDone: false })
+					: s.sessionLiveStatus;
 			return {
 				turns: cached ?? [],
 				turnsCache: nextCache,
@@ -97,6 +174,7 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 				streamingTurnId: null,
 				isStreaming: false,
 				streamRetryNotice: null,
+				sessionLiveStatus: liveCleared,
 			};
 		}),
 
@@ -172,6 +250,8 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 					streamingTurnId = ensured.streamingTurnId;
 				}
 				const wsSeq = typeof msg.workspaceEventSeq === "number" ? msg.workspaceEventSeq : undefined;
+				const snapshotApprovals = (msg.pendingApprovals as ApprovalRequest[]) || [];
+				const snapshotSubagents = (msg.subagents as SubagentRun[]) || [];
 				set((s) => {
 					// If we already rendered identical turns (from cache or fast JSONL preview),
 					// preserve the existing array reference to avoid re-mounting or flickering.
@@ -199,6 +279,18 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 						snapSessionId && resolvedTurns.length > 0
 							? { ...s.turnsCache, [snapSessionId]: resolvedTurns }
 							: s.turnsCache;
+					if (snapSessionId) {
+						syncActiveRunsFromSnapshot(snapSessionId, snapshotSubagents);
+						for (const apr of snapshotApprovals) {
+							if (apr?.approvalId) approvalOwnerSessionIds.set(apr.approvalId, snapSessionId);
+						}
+					}
+					const snapshotLive: SessionLiveStatus = {
+						streaming: isStreaming,
+						activeSubagents: snapSessionId ? countActiveRunsForSession(snapSessionId) : 0,
+						pendingApprovals: snapshotApprovals.length,
+						unreadDone: false,
+					};
 					return {
 						sessionLoading: false,
 						turnsLoadedSessionId: snapSessionId,
@@ -212,11 +304,12 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 						todos: Array.isArray(st.todos) ? st.todos : [],
 						contextUsage: st.contextUsage !== undefined ? normalizeContextUsage(st.contextUsage) : null,
 						sessionStats: st.stats ?? null,
-						pendingApprovals: (msg.pendingApprovals as ApprovalRequest[]) || [],
-						subagents: (msg.subagents as SubagentRun[]) || [],
+						pendingApprovals: snapshotApprovals,
+						subagents: snapshotSubagents,
 						deferredTasks: (msg.deferredTasks as DeferredTask[]) || [],
 						streamRetryNotice: null,
 						workspaceEventSeq: wsSeq !== undefined ? Math.max(s.workspaceEventSeq, wsSeq) : s.workspaceEventSeq,
+						...(snapSessionId ? { sessionLiveStatus: { ...s.sessionLiveStatus, [snapSessionId]: snapshotLive } } : {}),
 					};
 				});
 				break;
@@ -229,11 +322,21 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 			case "tool_execution_end": {
 				set((s) => {
 					const next = applyStreamEventToTurns(s.turns, msg, s.streamingTurnId);
+					const nextStreaming = next.isStreaming !== undefined ? next.isStreaming : s.isStreaming;
+					const sid = s.activeSessionId;
 					return {
 						turns: next.turns,
 						streamingTurnId: next.streamingTurnId,
-						isStreaming: next.isStreaming !== undefined ? next.isStreaming : s.isStreaming,
+						isStreaming: nextStreaming,
 						...(msg.type === "message_update" ? { streamRetryNotice: null } : {}),
+						...(sid
+							? {
+									sessionLiveStatus: withLiveStatus(s.sessionLiveStatus, sid, {
+										streaming: nextStreaming,
+										...(nextStreaming ? { unreadDone: false } : {}),
+									}),
+								}
+							: {}),
 					};
 				});
 				break;
@@ -248,6 +351,9 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 						streamingTurnId: null,
 						isStreaming: false,
 						streamRetryNotice: null,
+						...(sid
+							? { sessionLiveStatus: withLiveStatus(s.sessionLiveStatus, sid, { streaming: false, unreadDone: false }) }
+							: {}),
 					};
 				});
 				const wsId = get().activeWsId;
@@ -261,12 +367,34 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 			}
 			case "approval_request": {
 				const apr = msg.approval as ApprovalRequest;
-				set((s) => ({ pendingApprovals: [...s.pendingApprovals, apr] }));
+				const ownerSessionId = apr?.sessionId || get().activeSessionId || "";
+				if (apr?.approvalId && ownerSessionId) approvalOwnerSessionIds.set(apr.approvalId, ownerSessionId);
+				set((s) => ({
+					pendingApprovals: [...s.pendingApprovals, apr],
+					...(ownerSessionId
+						? {
+								sessionLiveStatus: withLiveStatus(s.sessionLiveStatus, ownerSessionId, {
+									pendingApprovals: (s.sessionLiveStatus[ownerSessionId]?.pendingApprovals ?? 0) + 1,
+								}),
+							}
+						: {}),
+				}));
 				break;
 			}
 			case "approval_resolved": {
 				const id = String(msg.approvalId);
-				set((s) => ({ pendingApprovals: s.pendingApprovals.filter((a) => a.approvalId !== id) }));
+				const ownerSessionId = approvalOwnerSessionIds.get(id) ?? get().activeSessionId ?? "";
+				approvalOwnerSessionIds.delete(id);
+				set((s) => ({
+					pendingApprovals: s.pendingApprovals.filter((a) => a.approvalId !== id),
+					...(ownerSessionId
+						? {
+								sessionLiveStatus: withLiveStatus(s.sessionLiveStatus, ownerSessionId, {
+									pendingApprovals: Math.max(0, (s.sessionLiveStatus[ownerSessionId]?.pendingApprovals ?? 1) - 1),
+								}),
+							}
+						: {}),
+				}));
 				break;
 			}
 			case "checkpoint_created": {
@@ -284,6 +412,9 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 							role: String(msg.role || "subagent"),
 							toolName: String(msg.toolName || ""),
 							eventType: String(msg.eventType || ""),
+							...(msg.livePulse && typeof msg.livePulse === "object"
+								? { livePulse: msg.livePulse as NonNullable<SessionChatSlice["subagentProgress"][string]["livePulse"]> }
+								: {}),
 						},
 					},
 				}));
@@ -292,16 +423,39 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 			case "subagent_event": {
 				const run = msg.run as SubagentRun | undefined;
 				if (!run) break;
+				const runSessionId = run.parent_session_id || get().activeSessionId || "";
+				const activeNow = isActiveRunStatus(run.status);
+				if (activeNow) activeRunSessionIds.set(run.id, runSessionId);
+				else activeRunSessionIds.delete(run.id);
+				const freshCompletion = !activeNow && !completedRunSeen.has(run.id);
+				if (freshCompletion) {
+					completedRunSeen.add(run.id);
+					if (completedRunSeen.size > 200) {
+						const oldest = completedRunSeen.values().next().value;
+						if (oldest !== undefined) completedRunSeen.delete(oldest);
+					}
+				}
+				const markUnread = freshCompletion && Boolean(runSessionId) && runSessionId !== get().activeSessionId;
 				set((s) => {
 					const idx = s.subagents.findIndex((r) => r.id === run.id);
 					const nextProgress = { ...s.subagentProgress };
 					if (run.status !== "running") delete nextProgress[run.id];
+					let nextSubagents: SubagentRun[];
 					if (idx >= 0) {
-						const copy = [...s.subagents];
-						copy[idx] = run;
-						return { subagents: copy, subagentProgress: nextProgress };
+						nextSubagents = [...s.subagents];
+						nextSubagents[idx] = run;
+					} else {
+						nextSubagents = [run, ...s.subagents];
 					}
-					return { subagents: [run, ...s.subagents] };
+					if (!runSessionId) return { subagents: nextSubagents, subagentProgress: nextProgress };
+					return {
+						subagents: nextSubagents,
+						subagentProgress: nextProgress,
+						sessionLiveStatus: withLiveStatus(s.sessionLiveStatus, runSessionId, {
+							activeSubagents: countActiveRunsForSession(runSessionId),
+							...(markUnread ? { unreadDone: true } : {}),
+						}),
+					};
 				});
 				break;
 			}
@@ -428,8 +582,17 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 				if (msg.workspaceId === get().activeWsId && msg.patch && typeof msg.patch === "object") {
 					const evSessionId = typeof msg.sessionId === "string" ? msg.sessionId : null;
 					if (get().opsGraphScope === "session") {
-						if (evSessionId && get().activeSessionId && evSessionId !== get().activeSessionId) break;
-						void get().refreshActiveOpsGraph();
+						const activeSessionId = get().activeSessionId;
+						if (evSessionId && activeSessionId && evSessionId !== activeSessionId) break;
+						if (get().opsGraph && activeSessionId) {
+							const filtered = filterSessionDeltaPatch(
+								msg.patch as OpsGraphDeltaPatch,
+								activeSessionId,
+								get().opsGraph!.nodes,
+							);
+							get().applyOpsDelta(filtered);
+						}
+						scheduleOpsGraphRefresh(get);
 					} else if (get().opsGraph) {
 						get().applyOpsDelta(msg.patch as OpsGraphDeltaPatch);
 					} else {
@@ -442,8 +605,21 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 				if (msg.workspaceId === get().activeWsId) {
 					const evSessionId = typeof msg.sessionId === "string" ? msg.sessionId : null;
 					if (get().opsGraphScope === "session") {
-						if (evSessionId && get().activeSessionId && evSessionId !== get().activeSessionId) break;
-						void get().refreshActiveOpsGraph();
+						const activeSessionId = get().activeSessionId;
+						if (evSessionId && activeSessionId && evSessionId !== activeSessionId) break;
+						const graph = msg.graph as OpsGraphSnapshot | undefined;
+						const isThisSessionSlice =
+							Boolean(evSessionId && activeSessionId && evSessionId === activeSessionId) &&
+							Boolean(graph) &&
+							graph!.nodes.every(
+								(n) => n.session_id === activeSessionId || (n.node_type === "scope" && !n.parent_scope_id),
+							);
+						if (isThisSessionSlice) {
+							get().setOpsGraph(graph!);
+						} else {
+							// Never overwrite the session canvas with a workspace-wide snapshot.
+							scheduleOpsGraphRefresh(get);
+						}
 					} else if (msg.graph) {
 						get().setOpsGraph(msg.graph as OpsGraphSnapshot);
 					}
@@ -518,4 +694,11 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 	setSubagents: (fn) => set((s) => ({ subagents: fn(s.subagents) })),
 	setActiveSubagentRunId: (activeSubagentRunId) => set({ activeSubagentRunId }),
 	setCurrentRoleProfile: (currentRoleProfile) => set({ currentRoleProfile }),
+	markSessionOpened: (sessionId) =>
+		set((s) => {
+			if (!sessionId) return {};
+			const live = s.sessionLiveStatus[sessionId];
+			if (!live || !live.unreadDone) return {};
+			return { sessionLiveStatus: { ...s.sessionLiveStatus, [sessionId]: { ...live, unreadDone: false } } };
+		}),
 });

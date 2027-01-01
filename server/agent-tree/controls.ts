@@ -28,7 +28,6 @@ import {
 	getActiveNode,
 	getPendingDeferredTask,
 	listActiveNodes,
-	MAX_ORCHESTRATION_DEPTH,
 	unregisterActiveNode,
 } from "./node-registry.js";
 import { runSubagentSession } from "./run-session.js";
@@ -193,15 +192,14 @@ async function startContinuedRun(
 	}, true);
 	updateOpsNodeRow(opts.node.id, { status: "in_progress", subagent_run_id: runRow.id, branch_session_id: runRow.id });
 	deps.emitToParent({ type: "subagent_event", action: "updated", run: runRow });
-	const recursiveTools =
-		(runRow.depth || 1) < MAX_ORCHESTRATION_DEPTH
-			? buildRegisteredChildTools<SubagentRunnerDeps>({
-					...deps,
-					parentRunId: runRow.id,
-					depth: runRow.depth || 1,
-					ownerLeaderId: opts.node.owner_leader_id || opts.node.id,
-				})
-			: [];
+	// M6A: the tool-definition set never changes with depth (KV-cache identity + leaf nodes keep
+	// send_message). Depth/quota enforcement lives precisely in launchNodeBranchSubagent.
+	const recursiveTools = buildRegisteredChildTools<SubagentRunnerDeps>({
+		...deps,
+		parentRunId: runRow.id,
+		depth: runRow.depth || 1,
+		ownerLeaderId: opts.node.owner_leader_id || opts.node.id,
+	});
 	emitGraphUpdated(deps, ws.id);
 	emitWorkspaceEvent(deps, ws.id, {
 		type: "branch_event",
@@ -218,6 +216,7 @@ async function startContinuedRun(
 		: renderBranchProjectionPrompt(
 				buildBranchProjection(ws.id, opts.node.id, {
 					scopeId: runRow.board_scope_id || opts.node.scope_id || undefined,
+					sessionId: runRow.parent_session_id,
 				}),
 			);
 	const prompt = [

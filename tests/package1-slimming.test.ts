@@ -70,7 +70,7 @@ test("Execution archetypes & 3-tier routing: critic tier persists and legacy ali
 	assert.equal(roleMod.getModelTierRouting().criticModel, "anthropic::claude-sonnet-4");
 });
 
-test("Core direct tools: keeps core primitives direct and defers secondary tools behind <= 24 active tool budget", async () => {
+test("Core direct tools: keeps core primitives direct and defers secondary tools behind <= 25 active tool budget", async () => {
 	const makeStub = (name: string, desc: string): ToolDefinition =>
 		defineTool({
 			name,
@@ -166,7 +166,7 @@ test("Core direct tools: keeps core primitives direct and defers secondary tools
 	});
 	// 17 core direct tools (+ 2 search/invoke meta-tools); MCP is never injected here.
 	assert.ok(part.directTools.length <= toolSearchMod.MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS);
-	assert.equal(toolSearchMod.MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS, 24);
+	assert.equal(toolSearchMod.MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS, 25);
 	assert.equal(part.deferredCount, 12);
 	for (const directName of ["write", "edit", "kb_search", "kb_show", "kb_add", "board_recall", "board_doc", "load_skill"]) {
 		assert.equal(part.deferredNames.includes(directName), false, `${directName} must stay direct`);

@@ -1,5 +1,12 @@
 import { api } from "../../api";
-import type { UiTheme, WorkspaceMode } from "../../types";
+import {
+	normalizeTreeQuotaPresets,
+	readSessionTreeQuota,
+	type Session,
+	type TreeQuotaPreset,
+	type UiTheme,
+	type WorkspaceMode,
+} from "../../types";
 import { makeOpsGraphKey } from "./opsCanvasSlice";
 import type { WorkbenchSliceCreator, WorkspaceSlice } from "./types";
 
@@ -35,6 +42,7 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 	modelRouting: { reasoningModel: "", fastModel: "" },
 	execEnv: null,
 	workspaceExecStatus: null,
+	treeQuotaPresets: normalizeTreeQuotaPresets(undefined),
 
 	initLoad: async () => {
 		const [wsRes, allSesRes, mRes, pRes, mcpPreRes, kbPreRes, rpRes, execEnvRes, prefRes] = await Promise.all([
@@ -74,6 +82,7 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 			theme: loadedTheme,
 			pinnedModels: Array.isArray(prefs?.pinnedModels) ? prefs.pinnedModels : [],
 			webSearchEnabled: typeof prefs?.webSearchEnabled === "boolean" ? prefs.webSearchEnabled : true,
+			treeQuotaPresets: normalizeTreeQuotaPresets(prefs?.treeQuotaPresets),
 			workspaceMode: loadedMode,
 			opsOpen: loadedMode !== "chat",
 			opsFullscreen: loadedMode === "canvas" || loadedMode === "browser",
@@ -89,7 +98,10 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 		set({
 			activeSessionId: null,
 			activeWsId: wsId,
+			activeSubagentRunId: null,
 			browserState: null,
+			activeScopeId: null,
+			expandedScopeIds: [],
 			...(switched
 				? {
 						openNodeWindows: [],
@@ -176,6 +188,7 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 			const nextCache = { ...s.opsGraphCache };
 			if (wsGraphKey && opsRes.graph) nextCache[wsGraphKey] = opsRes.graph;
 			if (ownerKey && scopedGraph) nextCache[ownerKey] = scopedGraph;
+			const sessionChanged = s.activeSessionId !== nextActiveSessionId;
 			return {
 				sessions: sesRes.sessions,
 				sessionsByWorkspace: { ...s.sessionsByWorkspace, [wsId]: sesRes.sessions },
@@ -200,6 +213,7 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 				execEnv: execRes.env ?? get().execEnv,
 				workspaceExecStatus: execRes.status,
 				selectedOpsNodeId: null,
+				...(sessionChanged ? { activeScopeId: null, expandedScopeIds: [], activeSubagentRunId: null } : {}),
 				selectedFilePath: selectedPath,
 				fileContent,
 				selectedFileReadOnly: false,
@@ -215,11 +229,15 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 		const cached = nextKey ? s.opsGraphCache[nextKey] ?? null : null;
 		set({
 			activeSessionId: sessionId,
+			activeSubagentRunId: null,
 			selectedOpsNodeId: null,
 			openNodeWindows: [],
 			activeNodeWindowId: null,
-			...(cached ? { opsGraph: cached, opsGraphOwnerKey: nextKey } : {}),
+			activeScopeId: null,
+			expandedScopeIds: [],
+			...(cached ? { opsGraph: cached, opsGraphOwnerKey: nextKey } : { opsGraph: null, opsGraphOwnerKey: null }),
 		});
+		get().markSessionOpened(sessionId);
 		void get().refreshActiveOpsGraph();
 	},
 	openWorkspaceSession: async (wsId, sessionId) => {
@@ -234,15 +252,19 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 		set({
 			activeWsId: wsId,
 			activeSessionId: sessionId,
+			activeSubagentRunId: null,
 			...(cachedSessions ? { sessions: cachedSessions } : {}),
 			browserState: null,
 			selectedOpsNodeId: null,
 			openNodeWindows: [],
 			activeNodeWindowId: null,
+			activeScopeId: null,
+			expandedScopeIds: [],
 			branchLiveStreams: {},
 			workspaceEventSeq: 0,
-			...(cached ? { opsGraph: cached, opsGraphOwnerKey: nextKey } : {}),
+			...(cached ? { opsGraph: cached, opsGraphOwnerKey: nextKey } : { opsGraph: null, opsGraphOwnerKey: null }),
 		});
+		get().markSessionOpened(sessionId);
 		try {
 			await get().loadWorkspaceResources(wsId);
 			if (get().activeWsId === wsId) {
@@ -292,6 +314,11 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 					: s.sessionsByWorkspace,
 			};
 		}),
+	replaceWorkspaceSessions: (wsId, list) =>
+		set((s) => ({
+			sessionsByWorkspace: { ...s.sessionsByWorkspace, [wsId]: list },
+			...(s.activeWsId === wsId ? { sessions: list } : {}),
+		})),
 	setMcpServers: (fn) => set((s) => ({ mcpServers: fn(s.mcpServers) })),
 	setProvidersAndModels: (providers, models) => set({ providers, models }),
 	setSkillBundlePayload: (payload) =>
@@ -313,6 +340,41 @@ export const createWorkspaceSlice: WorkbenchSliceCreator<WorkspaceSlice> = (set,
 	},
 	setModelRouting: (modelRouting) => set({ modelRouting }),
 	setRoleProfiles: (roleProfiles) => set({ roleProfiles }),
+	setTreeQuotaPresets: (presets: TreeQuotaPreset[]) =>
+		set({ treeQuotaPresets: normalizeTreeQuotaPresets(presets) }),
+	updateSessionTreeQuota: async (sessionId, maxDepth, maxConcurrency) => {
+		const snapshot = get().sessions.find((s) => s.id === sessionId);
+		if (!snapshot) throw new Error("Session not found");
+		const applyQuota = (s: Session, depth: number, concurrency: number): Session => ({
+			...s,
+			treeMaxDepth: depth,
+			treeMaxConcurrency: concurrency,
+			tree_max_depth: depth,
+			tree_max_concurrency: concurrency,
+		});
+		get().setSessions((prev) =>
+			prev.map((s) => (s.id === sessionId ? applyQuota(s, maxDepth, maxConcurrency) : s)),
+		);
+		try {
+			const res = await api.setSessionTreeQuota(sessionId, maxDepth, maxConcurrency);
+			const rawDepth = res.session.tree_max_depth ?? res.session.treeMaxDepth;
+			const rawConcurrency = res.session.tree_max_concurrency ?? res.session.treeMaxConcurrency;
+			if (rawDepth == null || rawConcurrency == null) {
+				throw new Error("服务端尚未支持会话树形配额字段");
+			}
+			const serverQuota = readSessionTreeQuota(res.session);
+			const merged = applyQuota(
+				{ ...snapshot, ...res.session },
+				serverQuota.maxDepth,
+				serverQuota.maxConcurrency,
+			);
+			get().setSessions((prev) => prev.map((s) => (s.id === sessionId ? merged : s)));
+			return merged;
+		} catch (err) {
+			get().setSessions((prev) => prev.map((s) => (s.id === sessionId ? snapshot : s)));
+			throw err;
+		}
+	},
 	refreshRoleProfiles: async (wsId) => {
 		const id = wsId ?? get().activeWsId ?? undefined;
 		const res = await api.listRoleProfiles(id).catch(() => null);

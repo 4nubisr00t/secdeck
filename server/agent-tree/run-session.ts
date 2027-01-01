@@ -6,7 +6,6 @@ import {
 	type SubagentRunRow,
 	type WorkspaceRow,
 	type OpsNodeRow,
-	defaultScopeRootId,
 	getOpsNodeById,
 	getSubagentRunById,
 	listActiveChildRuns,
@@ -23,8 +22,10 @@ import { sharedRunScheduler } from "../runtime/run-scheduler.js";
 import { RunTraceRecorder } from "../runtime/trace-recorder.js";
 import type { SkillTier } from "../skill-registry.js";
 import { parseNodeMeta } from "./board-mirror.js";
+import { buildToolBrief, cleanSettlementSummary, sanitizePulseText } from "./live-pulse.js";
 import {
 	type ActiveNodeHandle,
+	type LivePulse,
 	emptyUsage,
 	ensureRuntimeStats,
 	findNearestActiveAncestor,
@@ -40,13 +41,13 @@ import {
 	buildBranchStreamEvent,
 	emitGraphUpdated,
 	emitWorkspaceEvent,
+	extractPlainAssistantText,
 	extractLastAssistantOutcome,
 	extractOrange,
 	finalizeBoundNode,
 	truncateSingleLine,
 } from "./shared.js";
 import { scheduleParentWake } from "./parent-wake.js";
-import { runSettlementBackfill } from "./settlement-backfill.js";
 import type { SubagentRunnerDeps } from "./types.js";
 
 interface RunChildSessionOptions {
@@ -271,11 +272,46 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 			const runStartedAt = Date.now();
 			let turnsCompleted = 0;
 			let toolCallsCompleted = 0;
+			const taskSnippet = sanitizePulseText(runRow.task || role, 36) || role;
+			let currentTool = "";
+			let currentToolBrief = "";
+			let latestText = "";
+
+			const persistNodeMeta = (patch: Record<string, unknown>) => {
+				if (!nodeId) return;
+				const currentNode = getOpsNodeById(nodeId);
+				if (!currentNode || currentNode.workspace_id !== ws.id) return;
+				const merged = { ...parseNodeMeta(currentNode), ...patch };
+				updateOpsNodeRow(nodeId, { meta_json: JSON.stringify(merged) });
+			};
+			const buildPulse = (): LivePulse => ({
+				taskSnippet,
+				...(currentTool ? { toolName: currentTool } : {}),
+				...(currentToolBrief ? { toolBrief: currentToolBrief } : {}),
+				...(latestText ? { latestText } : {}),
+				turns: turnsCompleted,
+				startedAt: runStartedAt,
+			});
+			const pushLivePulse = (eventType: string) => {
+				const pulse = buildPulse();
+				updateActiveNode(runRow.id, { livePulse: pulse });
+				persistNodeMeta({ taskSnippet, livePulse: pulse, ...(latestText ? { latestText } : {}) });
+				deps.emitToParent({ type: "subagent_progress", runId: runRow.id, role, eventType, toolName: pulse.toolName || "", livePulse: pulse });
+				if (nodeId) {
+					emitWorkspace({ type: "branch_event", action: "progress", workspaceId: ws.id, nodeId, runId: runRow.id, role, livePulse: pulse });
+				}
+			};
+			// Seed taskSnippet + initial pulse on the freshly created ● Agent node.
+			updateActiveNode(runRow.id, { livePulse: buildPulse() });
+			persistNodeMeta({ taskSnippet, livePulse: buildPulse() });
 
 			const unsubProgress = childSession.subscribe((ev) => {
 				if (ev.type === "turn_end") {
 					turnsCompleted += 1;
+					const turnText = extractPlainAssistantText((ev as { message?: { content?: unknown } }).message?.content);
+					if (turnText) latestText = sanitizePulseText(turnText, 48);
 					updateActiveNode(runRow.id, { turns: turnsCompleted, lastActivityAt: Date.now() });
+					pushLivePulse("turn_end");
 					if (turnsCompleted > 0 && turnsCompleted % 25 === 0) {
 						const milestone = {
 							type: "subagent_milestone",
@@ -290,13 +326,26 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 						deps.emitToParent(milestone);
 						emitWorkspace(milestone);
 					}
+				} else if (ev.type === "message_end") {
+					const msg = (ev as { message?: { role?: string; content?: unknown } }).message;
+					if (msg?.role === "assistant") {
+						const text = extractPlainAssistantText(msg.content);
+						const nextText = text ? sanitizePulseText(text, 48) : "";
+						if (nextText) {
+							latestText = nextText;
+							pushLivePulse("message_end");
+						}
+					}
 				} else if (ev.type === "tool_execution_start") {
 					const tcId = String((ev as { toolCallId?: string }).toolCallId || "");
 					const toolName = (ev as { toolName?: string }).toolName || "";
+					const toolArgs = (ev as { args?: unknown }).args;
+					currentTool = toolName;
+					currentToolBrief = buildToolBrief(toolName, toolArgs);
 					updateActiveNode(runRow.id, { lastTool: toolName, lastActivityAt: Date.now() });
 					if (tcId) toolStartTimes.set(tcId, Date.now());
 					trace.append({ kind: "tool_start", toolName });
-					deps.emitToParent({ type: "subagent_progress", runId: runRow.id, role, eventType: ev.type, toolName });
+					pushLivePulse(ev.type);
 				} else if (ev.type === "tool_execution_end") {
 					toolCallsCompleted += 1;
 					const tcId = String((ev as { toolCallId?: string }).toolCallId || "");
@@ -411,22 +460,11 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 				const finalStatus = candidateStatus;
 				settledStatus = finalStatus;
 				const summary = rawSummary;
+				const cleanedSummary = cleanSettlementSummary(summary, 160) || "子代理已结案（详见运行记录）";
 				snapshotUsage();
 				trace.append({ kind: "run_end", isError: finalStatus !== "completed" });
-				// Plan B: deterministic 0-token settlement backfill (● Agent -> ■ Step -> ■ Outcome/Flag).
-				if (finalStatus === "completed") {
-					try {
-						runSettlementBackfill({
-							workspaceId: ws.id,
-							runId: runRow.id,
-							nodeId,
-							scopeId: runRow.board_scope_id || defaultScopeRootId(ws.id),
-							summary,
-						});
-					} catch (err) {
-						console.warn("[run-session] settlement backfill failed", err instanceof Error ? err.message : String(err));
-					}
-				}
+				latestText = cleanedSummary;
+				persistNodeMeta({ latestText: cleanedSummary });
 				const updated = updateSubagentRun(runRow.id, {
 					status: finalStatus,
 					summary,
@@ -435,7 +473,7 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 					session_file: childSession.sessionFile ?? runRow.session_file,
 					ended_at: Date.now(),
 				});
-				finalizeBoundNode(ws.id, nodeId, finalStatus, summary);
+				finalizeBoundNode(ws.id, nodeId, finalStatus, cleanedSummary);
 				settleScopeNodeStatus(ws.id, runRow.board_scope_id, finalStatus);
 				if (nodeId) {
 					releaseOpsIntentClaim({ workspaceId: ws.id, nodeId, runId: runRow.id });

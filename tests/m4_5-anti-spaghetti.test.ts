@@ -52,6 +52,8 @@ test("m4.5 guard 2: retired zombie files are deleted", () => {
 	const removed = [
 		"client/src/components/settings/PacksRolesSettingsTab.tsx",
 		"server/runtime/tool-output-parsers.ts",
+		"server/agent-tree/settlement-backfill.ts",
+		"client/src/components/chat/ThinkingEffortPopover.tsx",
 		"client/src/components/ops/subwin/SubWinDualTrackTab.tsx",
 		"client/src/components/ops/subwin/SubWinProjectionTab.tsx",
 		"client/src/components/ops/subwin/SubWinSessionTab.tsx",
@@ -113,6 +115,10 @@ test("m4.5 guard 4: god-file line-count guardrails hold", () => {
 		["client/src/components/settings/providers/AddProviderCard.tsx", 250],
 		["client/src/components/settings/providers/ModelListEditor.tsx", 260],
 		["client/src/components/ops/NodeSubSessionWindow.tsx", 360],
+		["client/src/components/chat/ModelPickerPopover.tsx", 360],
+		["client/src/components/app/ChatSidebar.tsx", 420],
+		["client/src/components/app/SidebarWorkspaceGroup.tsx", 260],
+		["client/src/components/app/SidebarSessionRow.tsx", 240],
 	];
 	for (const [rel, limit] of limits) {
 		const abs = path.join(REPO_ROOT, rel);
@@ -125,7 +131,7 @@ test("m4.5 guard 4: god-file line-count guardrails hold", () => {
 	assert.ok(cssTotal <= 15800, `CSS total LOC ${cssTotal} must stay <= 15800 (baseline 18309)`);
 });
 
-test("m4.5 guard 6: agent-factory keeps 18 lean direct tools + lazy MCP + tool_search/tool_invoke (<=24, zero preloaded MCP schemas)", () => {
+test("m4.5 guard 6: agent-factory keeps 19 lean direct tools + lazy MCP + tool_search/tool_invoke (<=25, zero preloaded MCP schemas)", () => {
 	const factorySrc = fs.readFileSync(path.join(REPO_ROOT, "server", "agent-factory.ts"), "utf8");
 	const setMatch = /const LEAN_RUNTIME_DIRECT_NAMES = new Set<string>\(\[([\s\S]*?)\]\);/.exec(factorySrc);
 	assert.ok(setMatch, "LEAN_RUNTIME_DIRECT_NAMES set must exist");
@@ -136,8 +142,9 @@ test("m4.5 guard 6: agent-factory keeps 18 lean direct tools + lazy MCP + tool_s
 		"board_commit_fact", "board_recall", "board_doc",
 		"board_transfer_intel",
 		"load_skill", "kb_search", "kb_show", "kb_add",
+		"todo_write",
 	];
-	assert.equal(directNames.length, 18, `lean direct tool table must have exactly 18 names, got ${directNames.length}`);
+	assert.equal(directNames.length, 19, `lean direct tool table must have exactly 19 names, got ${directNames.length}`);
 	assert.deepEqual([...directNames].sort(), [...expected].sort());
 	assert.ok(factorySrc.includes("createLazyMcpTools("), "agent-factory must wire lazy MCP tools");
 	assert.ok(factorySrc.includes("...directCoreTools, ...lazyMcpTools"), "lazy MCP primitives must be merged into coreTools");
@@ -148,8 +155,8 @@ test("m4.5 guard 6: agent-factory keeps 18 lean direct tools + lazy MCP + tool_s
 	const maxMatch = /MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS\s*=\s*(\d+)/.exec(toolSearchSrc);
 	assert.ok(maxMatch, "tool-search direct budget constant must exist");
 	const maxDirect = Number(maxMatch![1]);
-	assert.equal(maxDirect, 24);
-	assert.ok(18 + 2 + 4 <= maxDirect, "18 core + 2 search meta + 4 lazy MCP primitives must fit <= 24");
+	assert.equal(maxDirect, 25);
+	assert.ok(19 + 2 + 4 <= maxDirect, "19 core + 2 search meta + 4 lazy MCP primitives must fit <= 25");
 });
 
 test("m4.5 guard 5: server/**/*.ts has zero circular import cycles", () => {

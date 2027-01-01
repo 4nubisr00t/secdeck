@@ -23,7 +23,7 @@ import { RuntimeTelemetryTab } from "./RuntimeTelemetryTab";
 import { SecuritySettingsTab } from "./SecuritySettingsTab";
 import { WorkspaceSettingsTab } from "./WorkspaceSettingsTab";
 
-type CanonicalSettingsTab = "providers" | "assistants" | "workspace" | "security" | "general";
+type CanonicalSettingsTab = "providers" | "runtime" | "assistants" | "workspace" | "security" | "general";
 
 interface NavItemDef {
 	id: CanonicalSettingsTab;
@@ -36,8 +36,14 @@ const NAV_ITEMS: NavItemDef[] = [
 	{
 		id: "providers",
 		label: "模型供应商",
-		keywords: "provider model runtime scheduler concurrency budget trace cache 模型 供应商 api key deepseek anthropic ollama 中转站 并发 调度 评测",
+		keywords: "provider model api key deepseek anthropic ollama 模型 供应商 中转站 密钥",
 		icon: Plug,
+	},
+	{
+		id: "runtime",
+		label: "运行与调度",
+		keywords: "runtime scheduler concurrency budget trace cache telemetry 并发 调度 评测 运行 预算 缓存",
+		icon: Cpu,
 	},
 	{
 		id: "assistants",
@@ -65,10 +71,10 @@ const NAV_ITEMS: NavItemDef[] = [
 	},
 ];
 
-const GLOBAL_SETTINGS_TABS: CanonicalSettingsTab[] = ["providers", "assistants", "general"];
+const GLOBAL_SETTINGS_TABS: CanonicalSettingsTab[] = ["providers", "runtime", "assistants", "general"];
 
 function mapToCanonicalTab(tab: SettingsTab): CanonicalSettingsTab {
-	if (tab === "runtime") return "providers";
+	if (tab === "runtime") return "runtime";
 	if (tab === "mcp" || tab === "kb" || tab === "assistants") return "assistants";
 	if (tab === "browser" || tab === "workspace") return "workspace";
 	if (tab === "security") return "security";
@@ -97,15 +103,12 @@ export function SettingsModalShell() {
 	const [searchQuery, setSearchQuery] = useState("");
 	const [isDirty, setIsDirty] = useState(false);
 	const [dirtyPromptOpen, setDirtyPromptOpen] = useState(false);
-	const [providersSubTab, setProvidersSubTab] = useState<"models" | "runtime">("models");
 	const [workspaceSubTab, setWorkspaceSubTab] = useState<"folder" | "browser">("folder");
 	const activeWorkspace = workspaces.find((w) => w.id === activeWsId) || null;
 	const canonicalTab = mapToCanonicalTab(settingsTab);
 
-	// Sync sub-tab automatically when opened via legacy tab keys (e.g. openSettings("mcp"), openSettings("runtime"))
+	// Sync sub-tab automatically when opened via legacy tab keys (e.g. openSettings("mcp"))
 	useEffect(() => {
-		if (settingsTab === "runtime") setProvidersSubTab("runtime");
-		else if (settingsTab === "providers") setProvidersSubTab("models");
 		if (settingsTab === "browser") setWorkspaceSubTab("browser");
 		else if (settingsTab === "workspace") setWorkspaceSubTab("folder");
 	}, [settingsTab]);
@@ -356,38 +359,15 @@ export function SettingsModalShell() {
 
 					<div className="settings-main-body">
 						{canonicalTab === "providers" && (
-							<div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-								<div className="canvas-scope-seg" style={{ alignSelf: "flex-start" }}>
-									<button
-										type="button"
-										className={`canvas-scope-btn${providersSubTab === "models" ? " is-active" : ""}`}
-										style={{ height: 27, padding: "0 10px" }}
-										onClick={() => setProvidersSubTab("models")}
-									>
-										供应商与模型
-									</button>
-									<button
-										type="button"
-										className={`canvas-scope-btn${providersSubTab === "runtime" ? " is-active" : ""}`}
-										style={{ display: "inline-flex", alignItems: "center", gap: 4, height: 27, padding: "0 10px" }}
-										onClick={() => setProvidersSubTab("runtime")}
-									>
-										<Cpu size={12} strokeWidth={1.7} />
-										<span>并发调度与评测</span>
-									</button>
-								</div>
-								{providersSubTab === "models" ? (
-									<ProvidersSettingsPanel
-										providers={providers}
-										setProvidersAndModels={setProvidersAndModels}
-										showToast={showToast}
-										onDirtyChange={handleDirtyChange}
-									/>
-								) : (
-									<RuntimeTelemetryTab />
-								)}
-							</div>
+							<ProvidersSettingsPanel
+								providers={providers}
+								setProvidersAndModels={setProvidersAndModels}
+								showToast={showToast}
+								onDirtyChange={handleDirtyChange}
+							/>
 						)}
+
+						{canonicalTab === "runtime" && <RuntimeTelemetryTab />}
 
 						{canonicalTab === "assistants" && (
 							<CapabilitiesSettingsTab key={settingsTab} initialMode={capabilitiesInitialMode} />

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../../api";
 import type { ProviderModelSaveInput, ProviderSummary } from "../../../types";
 export interface ModelDraft {
+	_uid?: string; // 仅客户端稳定行 key，不落库（toModelSaveInputs 显式剔除）
 	modelId: string;
 	displayName?: string;
 	contextWindow?: number;
@@ -10,20 +11,15 @@ export interface ModelDraft {
 	vision?: boolean;
 	enabled?: boolean;
 }
-export interface ProbeTarget {
-	id?: string;
-	baseUrl?: string;
-	api?: string;
-	apiKey?: string;
-	headers?: Record<string, string>;
+export interface ProbeTarget { id?: string; baseUrl?: string; api?: string; apiKey?: string; headers?: Record<string, string>; }
+interface Candidate { id: string; name: string; contextWindow?: number; maxTokens?: number; reasoning?: boolean; vision?: boolean; }
+let modelUidSeq = 0;
+export function newModelUid(): string {
+	return `mdl-${++modelUidSeq}`;
 }
-interface Candidate {
-	id: string;
-	name: string;
-	contextWindow?: number;
-	maxTokens?: number;
-	reasoning?: boolean;
-	vision?: boolean;
+/** 容错补齐缺失 _uid 的草稿行（不修改传入对象；已有 _uid 保持原引用）。 */
+export function ensureModelUids(models: ModelDraft[]): Array<ModelDraft & { _uid: string }> {
+	return models.map((m) => (m._uid ? (m as ModelDraft & { _uid: string }) : { ...m, _uid: newModelUid() }));
 }
 interface Props {
 	models: ModelDraft[];
@@ -37,6 +33,7 @@ interface Props {
 export function modelsFromProvider(provider: ProviderSummary | undefined): ModelDraft[] {
 	if (!provider) return [];
 	return provider.models.map((m) => ({
+		_uid: newModelUid(),
 		modelId: m.id,
 		displayName: m.name && m.name !== m.id ? m.name : "",
 		contextWindow: m.contextWindow,
@@ -47,6 +44,7 @@ export function modelsFromProvider(provider: ProviderSummary | undefined): Model
 	}));
 }
 export function toModelSaveInputs(models: ModelDraft[]): ProviderModelSaveInput[] {
+	// 显式字段映射：客户端 `_uid` 不会进入保存载荷。
 	return models.map((m) => ({
 		modelId: m.modelId.trim(),
 		displayName: m.displayName?.trim() || undefined,
@@ -82,7 +80,11 @@ export function ModelListEditor({ models, onChange, probe, isPreset, onReset, di
 	useEffect(() => {
 		onBusyChange?.(loading);
 	}, [loading, onBusyChange]);
-	const addedIds = useMemo(() => new Set(models.map((m) => m.modelId.trim()).filter(Boolean)), [models]);
+	const rows = useMemo(() => ensureModelUids(models), [models]);
+	useEffect(() => {
+		if (rows.some((r, i) => r !== models[i])) onChange(rows);
+	}, [rows, models, onChange]);
+	const addedIds = useMemo(() => new Set(rows.map((m) => m.modelId.trim()).filter(Boolean)), [rows]);
 	const visible = useMemo(() => {
 		const q = search.trim().toLowerCase();
 		if (!candidates) return [];
@@ -91,7 +93,7 @@ export function ModelListEditor({ models, onChange, probe, isPreset, onReset, di
 	}, [candidates, search]);
 	const locked = Boolean(disabled || loading);
 	function patchAt(index: number, patch: Partial<ModelDraft>) {
-		onChange(models.map((m, i) => (i === index ? { ...m, ...patch } : m)));
+		onChange(rows.map((m, i) => (i === index ? { ...m, ...patch } : m)));
 	}
 	async function handleFetch() {
 		if (locked) return;
@@ -144,10 +146,11 @@ export function ModelListEditor({ models, onChange, probe, isPreset, onReset, di
 	}
 	function addSelected() {
 		if (!candidates) return;
-		const next = [...models];
+		const next = [...rows];
 		for (const c of candidates) {
 			if (!selected.has(c.id) || addedIds.has(c.id)) continue;
 			next.push({
+				_uid: newModelUid(),
 				modelId: c.id,
 				displayName: c.name && c.name !== c.id ? c.name : "",
 				contextWindow: c.contextWindow,
@@ -167,18 +170,18 @@ export function ModelListEditor({ models, onChange, probe, isPreset, onReset, di
 		<div className="dsh-models-editor" id="dshModelsEditor">
 			<div className="dsh-models-head">
 				<span className="dsh-models-title">模型列表</span>
-				<span className="dsh-models-count">{models.length} 个模型</span>
+				<span className="dsh-models-count">{rows.length} 个模型</span>
 			</div>
-			{models.length === 0 ? (
+			{rows.length === 0 ? (
 				<div className="dsh-models-empty">尚未添加模型。可点击「获取可用模型」勾选，或手动添加。</div>
 			) : (
 				<div className="dsh-models-list">
-					{models.map((m, index) => (
-						<div className="dsh-model-row" key={`${index}-${m.modelId}`} data-model-id={m.modelId}>
+					{rows.map((m, index) => (
+						<div className="dsh-model-row" key={m._uid} data-model-id={m.modelId}>
 							<div className="dsh-model-grid">
 								<label className="dsh-model-field">
 									<span>模型 ID</span>
-									<input className="input-control dsh-mono" value={m.modelId} placeholder="例如 deepseek-chat" disabled={locked} onChange={(e) => patchAt(index, { modelId: e.target.value })} />
+									<input className="input-control dsh-mono" data-model-field="modelId" value={m.modelId} placeholder="例如 deepseek-chat" disabled={locked} onChange={(e) => patchAt(index, { modelId: e.target.value })} />
 								</label>
 								<label className="dsh-model-field">
 									<span>显示名（可选）</span>
@@ -198,15 +201,16 @@ export function ModelListEditor({ models, onChange, probe, isPreset, onReset, di
 									<span className="dsh-model-inputs-label">输入类型</span>
 									<label className="dsh-check"><input type="checkbox" checked disabled readOnly /><span>文本</span></label>
 									<label className="dsh-check"><input type="checkbox" checked={Boolean(m.vision)} disabled={locked} onChange={(e) => patchAt(index, { vision: e.target.checked })} /><span>图片</span></label>
+									<label className="dsh-check dsh-model-reasoning"><input type="checkbox" data-model-reasoning={m._uid} checked={Boolean(m.reasoning)} disabled={locked} onChange={(e) => patchAt(index, { reasoning: e.target.checked })} /><span>深度推理 (reasoning)</span></label>
 								</span>
-								<button type="button" className="btn-xs dsh-model-remove" disabled={locked} onClick={() => onChange(models.filter((_, i) => i !== index))}>删除</button>
+								<button type="button" className="btn-xs dsh-model-remove" disabled={locked} onClick={() => onChange(rows.filter((_, i) => i !== index))}>删除</button>
 							</div>
 						</div>
 					))}
 				</div>
 			)}
 			<div className="dsh-models-actions">
-				<button type="button" className="btn-xs" disabled={locked} onClick={() => onChange([...models, { modelId: "", displayName: "", vision: false, reasoning: false, enabled: true }])}>+ 手动添加模型</button>
+				<button type="button" className="btn-xs" disabled={locked} onClick={() => onChange([...rows, { _uid: newModelUid(), modelId: "", displayName: "", vision: false, reasoning: false, enabled: true }])}>+ 手动添加模型</button>
 				<button type="button" className="btn-xs dsh-fetch-btn" disabled={locked} onClick={() => void handleFetch()}>{loading ? "获取中…" : "获取可用模型"}</button>
 				{isPreset && onReset && (
 					<button type="button" className="btn-xs" disabled={locked} onClick={() => void onReset()}>恢复默认模型</button>

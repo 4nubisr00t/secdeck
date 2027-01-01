@@ -1,7 +1,7 @@
 import { ignoreExpectedError } from "../ignore-expected-error.js";
 import * as fs from "node:fs";
 import { type OpsNodeRow, type SubagentRunRow, getOpsNodeById, getSubagentRunById, listSubagentRunsBySession } from "../db.js";
-import { extractOrange } from "./shared.js";
+import { extractPlainAssistantText } from "./shared.js";
 import { findActiveNodeByNodeId, isSubagentActive } from "./node-registry.js";
 
 function parseSessionFile(file: string): Array<Record<string, unknown>> {
@@ -20,7 +20,7 @@ function parseSessionFile(file: string): Array<Record<string, unknown>> {
 				const m = entry.message as Record<string, unknown>;
 				messages.push({ ...m, timestamp: m.timestamp ?? entry.timestamp ?? null });
 			} else if (entry.type === "custom_message") {
-				messages.push({ role: "system", content: extractOrange(entry.content), timestamp: entry.timestamp ?? null, entryType: "custom_message" });
+				messages.push({ role: "system", content: extractPlainAssistantText(entry.content), timestamp: entry.timestamp ?? null, entryType: "custom_message" });
 			}
 		} catch (err) {
 			ignoreExpectedError("transcript: skip malformed JSONL line", err);
@@ -47,6 +47,10 @@ function toTranscriptMessage(raw: Record<string, unknown>): {
 	const toolCalls: Array<{ id?: string; name: string; argsText: string }> = [];
 	if (Array.isArray(contentRaw)) {
 		for (const rawPart of contentRaw) {
+			if (typeof rawPart === "string") {
+				text.push(rawPart);
+				continue;
+			}
 			if (!rawPart || typeof rawPart !== "object") continue;
 			const p = rawPart as Record<string, unknown>;
 			if (p.type === "text" && typeof p.text === "string") text.push(p.text);
@@ -64,7 +68,8 @@ function toTranscriptMessage(raw: Record<string, unknown>): {
 	} else if (typeof contentRaw === "string") text.push(contentRaw);
 	const item: ReturnType<typeof toTranscriptMessage> = {
 		role,
-		content: extractOrange(contentRaw) || text.join("\n").trim(),
+		// Strictly plain text only: [thinking] / toolCall blocks stay in their dedicated fields below.
+		content: text.join("\n").trim(),
 		timestamp: (raw.timestamp as number | string | null | undefined) ?? null,
 	};
 	if (thinking.length) item.thinking = thinking.join("\n\n");

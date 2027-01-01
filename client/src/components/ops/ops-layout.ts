@@ -5,10 +5,10 @@ import type { OpsEdge, OpsGraphSnapshot, OpsNode, OpsNodeType } from "../../type
 
 export const NODE_WIDTH = 296;
 export const MIN_NODE_GAP = 18;
-export const AGENT_CIRCLE_WIDTH = 128;
-export const AGENT_CIRCLE_HEIGHT = 116;
-export const SCOPE_FOLDER_WIDTH = 276;
-export const SCOPE_FOLDER_HEIGHT = 138;
+export const AGENT_CIRCLE_WIDTH = 196;
+export const AGENT_CIRCLE_HEIGHT = 148;
+export const SCOPE_FOLDER_WIDTH = 296;
+export const SCOPE_FOLDER_HEIGHT = 188;
 export type FlowRankDir = "LR" | "TB";
 export type FlowNodeKind = "opsCard" | "agentCircle" | "scopeFolder";
 
@@ -215,6 +215,80 @@ export function computeScopeStatsById(snapshot: Pick<OpsGraphSnapshot, "nodes"> 
 	return out;
 }
 
+export type ScopeChecklistItem =
+	| { kind: "running"; role: string; tool?: string; startedAt?: number }
+	| { kind: "waiting"; role: string }
+	| { kind: "done"; title: string }
+	| { kind: "help"; title: string }
+	| { kind: "dead"; title: string };
+
+/** Deterministic per-room progress checklist folded from the current snapshot only (0 new tables / APIs). */
+export function computeScopeChecklists(
+	snapshot: Pick<OpsGraphSnapshot, "nodes"> | null | undefined,
+): Record<string, ScopeChecklistItem[]> {
+	const out: Record<string, ScopeChecklistItem[]> = {};
+	if (!snapshot) return out;
+	const scopes = snapshot.nodes.filter((n) => n.node_type === "scope");
+	for (const scope of scopes) {
+		const subtree = new Set<string>([scope.id]);
+		let grew = true;
+		while (grew) {
+			grew = false;
+			for (const s of scopes) {
+				if (s.parent_scope_id && subtree.has(s.parent_scope_id) && !subtree.has(s.id)) {
+					subtree.add(s.id);
+					grew = true;
+				}
+			}
+		}
+		const running: Array<{ role: string; tool?: string; startedAt?: number }> = [];
+		const waiting: Array<{ role: string }> = [];
+		const done: Array<{ title: string; at: number }> = [];
+		const help: Array<{ title: string; at: number }> = [];
+		const dead: Array<{ title: string; at: number }> = [];
+		for (const n of snapshot.nodes) {
+			if (!n.scope_id || !subtree.has(n.scope_id)) continue;
+			const meta = readOpsNodeMeta(n);
+			const isAgent = n.node_type === "agent" || meta.branch === true;
+			if (isAgent) {
+				const role = (typeof meta.role === "string" && meta.role) || n.label || n.id;
+				const pulseRaw = meta.livePulse as { toolName?: unknown; startedAt?: unknown } | undefined;
+				if (["running", "in_progress"].includes(n.status)) {
+					running.push({
+						role,
+						...(typeof pulseRaw?.toolName === "string" && pulseRaw.toolName ? { tool: pulseRaw.toolName } : {}),
+						startedAt:
+							typeof pulseRaw?.startedAt === "number" && Number.isFinite(pulseRaw.startedAt)
+								? pulseRaw.startedAt
+								: n.created_at || n.updated_at,
+					});
+				} else if (n.status === "waiting_children") {
+					waiting.push({ role });
+				}
+				continue;
+			}
+			if (meta.fact !== true) continue;
+			const title = n.label || n.id;
+			const at = n.updated_at || n.created_at || 0;
+			const kind = String(meta.kind || n.subtype || "");
+			if (kind === "help" || meta.closure_state === "open_proof_gap") help.push({ title, at });
+			else if (kind === "dead_end" || meta.closure_state === "ruled_out" || n.status === "dead_end" || n.status === "false_positive") {
+				dead.push({ title, at });
+			} else done.push({ title, at });
+		}
+		running.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0));
+		const byRecency = <T extends { at: number }>(list: T[]) => list.sort((a, b) => b.at - a.at);
+		out[scope.id] = [
+			...running.map((r) => ({ kind: "running" as const, ...r })),
+			...waiting.map((w) => ({ kind: "waiting" as const, ...w })),
+			...byRecency(done).map((d) => ({ kind: "done" as const, title: d.title })),
+			...byRecency(help).map((h) => ({ kind: "help" as const, title: h.title })),
+			...byRecency(dead).map((d) => ({ kind: "dead" as const, title: d.title })),
+		];
+	}
+	return out;
+}
+
 /**
  * Deterministic visible slice for the bipartite scoped canvas:
  * - active scope + expanded descendant scopes' contents;
@@ -257,8 +331,16 @@ export function selectVisibleScopedGraph(
 	const nodeById = new Map(snapshot.nodes.map((n) => [n.id, n]));
 	const visibleIds = new Set(visibleNodes.map((n) => n.id));
 	const visibleFolders = new Set(visibleNodes.filter((n) => n.node_type === "scope").map((n) => n.id));
+	const visibleRootAgent = visibleNodes.find((n) => {
+		if (n.node_type !== "agent" && !isAgentCircleNode(n)) return false;
+		const meta = readOpsNodeMeta(n);
+		return meta.depth === 0 || meta.role === "root";
+	});
 	const proxyFor = (nodeId: string): string | null => {
 		if (visibleIds.has(nodeId)) return nodeId;
+		// The workspace scope_root is hidden in the root canvas view; historical/seed graphs that
+		// still anchor opens_scope edges to it must resolve onto the visible ● Root circle.
+		if (nodeId === active && active === rootId && visibleRootAgent) return visibleRootAgent.id;
 		const node = nodeById.get(nodeId);
 		if (!node) return null;
 		let scopeId = node.node_type === "scope" ? node.parent_scope_id || "" : node.scope_id || "";
@@ -438,11 +520,11 @@ export function computeFlowLayout(
 	const isVertical = rankdir === "TB";
 	g.setGraph({
 		rankdir,
-		nodesep: isVertical ? 28 : 34,
+		nodesep: isVertical ? 32 : 34,
 		// Wider LR rank gap keeps `消息 ×N` / intel capsules clear of neighbouring node borders/badges.
-		ranksep: isVertical ? 68 : 124,
-		marginx: isVertical ? 16 : 20,
-		marginy: isVertical ? 16 : 20,
+		ranksep: isVertical ? 92 : 124,
+		marginx: isVertical ? 24 : 20,
+		marginy: isVertical ? 24 : 20,
 	});
 
 	const visibleIds = new Set(rawNodes.map((n) => n.id));
@@ -472,43 +554,6 @@ export function computeFlowLayout(
 			height: size.height,
 		};
 	});
-
-	// In narrow Split TB mode, wrap any wide sibling row (> 2 nodes) into clean 2-column sub-rows
-	// so 10-node graphs fit inside ~520px width at high readable zoom (~0.72–0.85) instead of 0.42!
-	if (rankdir === "TB" && boxes.length > 3) {
-		const sortedByY = [...boxes].sort((a, b) => a.y - b.y || a.x - b.x);
-		const ranks: LayoutBox[][] = [];
-		for (const box of sortedByY) {
-			const last = ranks[ranks.length - 1];
-			if (!last || Math.abs(box.y - last[0].y) > 70) {
-				ranks.push([box]);
-			} else {
-				last.push(box);
-			}
-		}
-		const colGap = 24;
-		const rowGap = 24;
-		const twoColSpan = NODE_WIDTH * 2 + colGap;
-		let cursorY = 56;
-		for (const rank of ranks) {
-			rank.sort((a, b) => a.x - b.x);
-			for (let offset = 0; offset < rank.length; offset += 2) {
-				const slice = rank.slice(offset, offset + 2);
-				const rowWidth =
-					slice.reduce((sum, box) => sum + box.width, 0) + Math.max(0, slice.length - 1) * colGap;
-				const startX = 16 + (twoColSpan - rowWidth) / 2;
-				let maxH = 0;
-				let cursorX = startX;
-				for (const box of slice) {
-					box.x = cursorX;
-					cursorX += box.width + colGap;
-					box.y = cursorY;
-					maxH = Math.max(maxH, box.height);
-				}
-				cursorY += maxH + rowGap;
-			}
-		}
-	}
 
 	resolveNodeOverlaps(boxes);
 
@@ -594,9 +639,12 @@ export function buildFlowElements(
 		onToggleExpandScope?: (scopeId: string) => void;
 		onEnterScope?: (scopeId: string) => void;
 		scopeStats?: Record<string, ScopeStatsSummary>;
+		rankdir?: FlowRankDir;
+		scopeChecklists?: Record<string, ScopeChecklistItem[]>;
 	},
 ): { nodes: Node[]; edges: Edge[] } {
 	const expandedSet = new Set(extra?.expandedScopeIds ?? []);
+	const flowRankdir: FlowRankDir = extra?.rankdir ?? "LR";
 	const nodes: Node[] = rawNodes.map((n) => {
 		const pos = layout.positions.get(n.id) ?? { x: 0, y: 0 };
 		const size = resolveNodeBoxSize(n);
@@ -610,11 +658,13 @@ export function buildFlowElements(
 			data: {
 				raw: n,
 				isSelected: false,
+				rankdir: flowRankdir,
 				...(onToggleGroupCollapse ? { onToggleGroupCollapse } : {}),
 				...(size.kind === "scopeFolder"
 					? {
 							expanded: expandedSet.has(n.id),
 							active: extra?.activeScopeId === n.id,
+							checklist: extra?.scopeChecklists?.[n.id] ?? [],
 							scopeStats: extra?.scopeStats?.[n.id] ?? {
 								agents: 0,
 								runningAgents: 0,
@@ -632,7 +682,13 @@ export function buildFlowElements(
 							...(extra?.onEnterScope ? { onEnterScope: extra.onEnterScope } : {}),
 						}
 					: {}),
-				...(size.kind === "agentCircle" ? { depth: meta.depth ?? null, role: meta.role ?? null } : {}),
+				...(size.kind === "agentCircle"
+					? {
+							depth: meta.depth ?? null,
+							role: meta.role ?? null,
+							...(meta.livePulse ? { livePulse: meta.livePulse } : {}),
+						}
+					: {}),
 			},
 		};
 	});

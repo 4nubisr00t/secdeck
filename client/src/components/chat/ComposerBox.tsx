@@ -28,10 +28,11 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import { api } from "../../api";
-import type { PromptImageAttachment, RoleProfileDef, ThinkingLevel } from "../../types";
+import type { PromptImageAttachment, ThinkingLevel } from "../../types";
 import { SelectPopover } from "../common/SelectPopover";
-import { IconSendVector, IconSolo, IconSwarm } from "../icons/SecDeckIcons";
-import { ModelPickerPopover } from "./ModelPickerPopover";
+import { IconSendVector } from "../icons/SecDeckIcons";
+import { ModelPickerPopover, type ModelPickerHandle } from "./ModelPickerPopover";
+import { TreeQuotaPopover } from "./TreeQuotaPopover";
 
 const ARCHETYPE_ICONS: Record<string, LucideIcon> = {
 	general: Cpu,
@@ -65,16 +66,6 @@ interface SlashCommandItem {
 const DRAFT_STORAGE_PREFIX = "workbench.draft.";
 const MAX_IMAGE_ATTACHMENTS = 4;
 
-const FALLBACK_ROLE_PROFILE: RoleProfileDef = {
-	id: "general",
-	name: "通用指挥官",
-	shortLabel: "通用指挥",
-	description: "",
-	defaultTier: "inherit",
-	recommendedToolpacks: [],
-	activeSkillCount: 0,
-};
-
 function formatCompactTokens(n: number | null | undefined): string {
 	if (n == null || !Number.isFinite(n)) return "-";
 	if (n >= 1_000_000) {
@@ -93,7 +84,6 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 		onNewSession,
 		onSelectModel,
 		onSelectThinking,
-		onSelectRoleProfile,
 	},
 	ref,
 ) {
@@ -105,8 +95,6 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 	const models = useWorkbenchStore((s) => s.models);
 	const currentModel = useWorkbenchStore((s) => s.currentModel);
 	const thinkingLevel = useWorkbenchStore((s) => s.thinkingLevel);
-	const roleProfiles = useWorkbenchStore((s) => s.roleProfiles);
-	const currentRoleProfile = useWorkbenchStore((s) => s.currentRoleProfile);
 	const isStreaming = useWorkbenchStore((s) => s.isStreaming);
 	const files = useWorkbenchStore((s) => s.files);
 	const contextUsage = useWorkbenchStore((s) => s.contextUsage);
@@ -139,6 +127,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 	const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 	const fileInputRef = useRef<HTMLInputElement | null>(null);
 	const skipPersistRef = useRef(false);
+	const modelPickerRef = useRef<ModelPickerHandle | null>(null);
 
 	// Restore per-session draft when switching sessions.
 	useEffect(() => {
@@ -222,6 +211,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 	const slashCommands: SlashCommandItem[] = [
 		{ command: "/compact", label: "/compact", desc: "压缩当前会话上下文窗口", action: onCompactSession },
 		{ command: "/new", label: "/new", desc: "在当前工作区新建对话会话", action: onNewSession },
+		{ command: "/model", label: "/model", desc: "切换本会话使用的模型", action: () => modelPickerRef.current?.open("model") },
 		{
 			command: "/toolpacks",
 			label: "/toolpacks",
@@ -522,18 +512,6 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 	const completedTodoCount = todos.filter((t) => t.status === "completed").length;
 	const currentTodo = todos.find((t) => t.status === "in_progress") || todos.find((t) => t.status === "pending");
 
-	const roleOptions = roleProfiles.length > 0 ? roleProfiles : [FALLBACK_ROLE_PROFILE];
-	const isSoloMode = currentRoleProfile === "worker";
-	const roleSelectValue = isSoloMode
-		? "worker"
-		: roleOptions.some((r) => r.id === currentRoleProfile)
-			? currentRoleProfile
-			: roleOptions[0].id;
-	const currentRole = roleOptions.find((r) => r.id === roleSelectValue) || roleOptions[0];
-	const roleTitle = `切换当前会话的统一助手预设 · ${currentRole.name}${
-		currentRole.activeSkillCount != null ? `（约 ${currentRole.activeSkillCount} 项技能）` : ""
-	}${currentRole.description ? ` · ${currentRole.description}` : ""}`;
-
 	const execBackendLabel =
 		workspace?.exec_backend === "wsl" ? "WSL" : workspace?.exec_backend === "docker" ? "Docker" : "Host";
 	const execTone = workspaceExecStatus && !workspaceExecStatus.ready ? " warn" : " ok";
@@ -744,6 +722,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 				<div className="composer-toolbar">
 					<div className="composer-toolbar-left">
 						<ModelPickerPopover
+							ref={modelPickerRef}
 							models={models}
 							currentProvider={currentModel?.provider ?? null}
 							currentModelId={currentModel?.id ?? null}
@@ -753,47 +732,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							onSelectThinking={onSelectThinking}
 						/>
 
-						<div
-							id="roleProfileSelect"
-							className="canvas-scope-seg has-slider"
-							role="group"
-							aria-label="指挥拓扑：自动执刀或严格总控"
-							title={roleTitle}
-						>
-							<span
-								className="canvas-scope-slider"
-								aria-hidden="true"
-								style={{ transform: `translateX(${isSoloMode ? 0 : 100}%)` }}
-							/>
-							<button
-								type="button"
-								className={`canvas-scope-btn${isSoloMode ? " is-active" : ""}`}
-								aria-pressed={isSoloMode}
-								disabled={!session || isStreaming}
-								title="自动执刀（Scale-From-One 默认）：单点直接执刀零多余指挥开销，遇到并行探索/多分支假设时自动调用 subagent_spawn / subagent_fork 动态扩编"
-								style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "0 9px" }}
-								onClick={() => {
-									if (!isSoloMode) onSelectRoleProfile("worker");
-								}}
-							>
-								<IconSolo size={12} strokeWidth={1.7} aria-hidden="true" />
-								<span>执刀</span>
-							</button>
-							<button
-								type="button"
-								className={`canvas-scope-btn${!isSoloMode ? " is-active" : ""}`}
-								aria-pressed={!isSoloMode}
-								disabled={!session || isStreaming}
-								title="大管家总控（可选严格编排）：适合同时丢入 3+ 独立目标的比赛/SRC，主控仅统筹监控、拉起多 Leader 与并行 Worker 舰队，不占前台执行"
-								style={{ display: "inline-flex", alignItems: "center", gap: 4, padding: "0 9px" }}
-								onClick={() => {
-									if (isSoloMode) onSelectRoleProfile("general");
-								}}
-							>
-								<IconSwarm size={12} strokeWidth={1.7} aria-hidden="true" />
-								<span>总控</span>
-							</button>
-						</div>
+						<TreeQuotaPopover session={session} />
 
 						<button
 							type="button"

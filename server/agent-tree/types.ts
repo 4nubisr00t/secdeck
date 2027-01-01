@@ -10,6 +10,8 @@ export interface SubagentRunnerDeps {
 	parentSessionId: string;
 	parentRunId?: string | null;
 	depth?: number;
+	/** Effective narrowed concurrency limit inherited by this caller's subtree (0 = no subtree narrowing). */
+	subtreeMaxConcurrency?: number;
 	ownerLeaderId?: string | null;
 	agentFactory: AgentSessionFactory;
 	deferredCoordinator: DeferredResultCoordinator;
@@ -52,6 +54,8 @@ export interface LaunchNodeBranchParams {
 	extraNodeMeta?: Record<string, unknown>;
 	roleProfile?: string;
 	readOnly?: boolean;
+	/** Optional per-spawn subtree cap; inherited via Math.min and clamped by session cap. */
+	child_max_concurrency?: number;
 	timeoutSeconds?: number;
 	maxTurns?: number;
 	maxTokens?: number;

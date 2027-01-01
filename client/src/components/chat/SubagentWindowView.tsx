@@ -18,7 +18,6 @@ import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type {
 	ChatTurnItem,
-	SubagentRun,
 	SubagentRunTranscript,
 	SubagentTranscriptMessage,
 	ToolCallItem,
@@ -62,8 +61,9 @@ function formatClock(ts: number | string | null | undefined): string {
 		.join(":");
 }
 
-function statusLabel(status: SubagentRun["status"]): string {
+function statusLabel(status: string): string {
 	if (status === "running") return "运行中";
+	if (status === "waiting_children") return "等待子节点";
 	if (status === "completed") return "已完成";
 	if (status === "failed") return "失败";
 	if (status === "aborted") return "已中止";
@@ -283,10 +283,15 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 		[subagents, runId],
 	);
 	const run = liveStoreRun ?? data?.run ?? null;
-	const isLive = Boolean(data?.isLive) || run?.status === "running";
+	const runStatus: string = run?.status ?? "";
+	const isActivelyRunning = Boolean(data?.isLive) || runStatus === "running";
+	// waiting_children is suspended (no active handle, 0-token sleep), but still alive: keep polling so
+	// the window picks up its cold-wake/resume, while live-only controls stay limited to running.
+	const isWaitingChildren = !isActivelyRunning && runStatus === "waiting_children";
+	const isLive = isActivelyRunning || isWaitingChildren;
 	const liveProg = subagentProgress[runId];
 
-	// Poll transcript & live timer while subagent is running
+	// Poll transcript & live timer while subagent is running or waiting for its children
 	useEffect(() => {
 		if (!isLive) return;
 		const pollTimer = window.setInterval(() => {
@@ -356,8 +361,8 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 	const roleMeta = resolveRoleMeta(run?.role || "subagent");
 	const RoleIcon = roleMeta.Icon;
 	const { dispatchPrompt, turns: subagentTurns } = useMemo(
-		() => buildSubagentTurnGroups(runId, data?.messages ?? [], isLive),
-		[runId, data?.messages, isLive],
+		() => buildSubagentTurnGroups(runId, data?.messages ?? [], isActivelyRunning),
+		[runId, data?.messages, isActivelyRunning],
 	);
 
 	return (
@@ -374,9 +379,11 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 							<span>{run.role}</span>
 						</span>
 						<span className={`subagent-status-chip is-${run.status}`}>
-							{run.status === "running" ? (
+							{runStatus === "running" ? (
 								<Loader2 size={11} className="spin-icon" aria-hidden="true" />
-							) : run.status === "completed" ? (
+							) : isWaitingChildren ? (
+								<Loader2 size={11} aria-hidden="true" />
+							) : runStatus === "completed" ? (
 								<CheckCircle2 size={11} aria-hidden="true" />
 							) : (
 								<XCircle size={11} aria-hidden="true" />
@@ -430,7 +437,7 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 							>
 								<RefreshCw size={12} strokeWidth={1.8} aria-hidden="true" />
 							</button>
-							{isLive && (
+							{isActivelyRunning && (
 								<button
 									type="button"
 									className="btn-danger"
@@ -463,7 +470,7 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 						</div>
 					) : (
 						<>
-							{(data?.messages ?? []).length === 0 && isLive && (
+							{(data?.messages ?? []).length === 0 && isActivelyRunning && (
 								<div className="subagent-live-card">
 									<Loader2 size={14} className="spin-icon" aria-hidden="true" />
 									<span>
@@ -486,10 +493,20 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 							)}
 
 							{subagentTurns.map((turn) => (
-								<TurnCard key={turn.id} turn={turn} defaultCollapsedTools={!isLive} />
+								<TurnCard key={turn.id} turn={turn} defaultCollapsedTools={!isActivelyRunning} />
 							))}
 
-							{isLive && (
+							{isWaitingChildren && (
+								<div className="subagent-live-card">
+									<Loader2 size={13} aria-hidden="true" />
+									<span>
+										子代理正在等待子节点完成
+										{liveProg?.toolName ? ` · 最近工具：${liveProg.toolName}` : "（0 Token 挂起，子节点结案后自动续跑）"}
+									</span>
+								</div>
+							)}
+
+							{isActivelyRunning && (
 								<div className="subagent-live-card">
 									<Loader2 size={13} className="spin-icon" aria-hidden="true" />
 									<span>
@@ -530,15 +547,17 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 					<div className="subagent-steer-bar">
 						<input
 							type="text"
-							id={isLive ? "subagentSteerInput" : "subagentColdWakeInput"}
+							id={isActivelyRunning ? "subagentSteerInput" : "subagentColdWakeInput"}
 							className="input-control"
 							style={{ flex: 1 }}
 							value={steerDraft}
 							disabled={steerBusy}
 							placeholder={
-								isLive
+								isActivelyRunning
 									? "发现方向偏移？输入纠偏指令直接注入给这个子代理（Enter 发送）..."
-									: "该子代理已停稳：输入后续消息冷唤醒其持久化会话（保留历史，不重做已完成工作）..."
+									: isWaitingChildren
+										? "输入后续指令可立即冷唤醒续跑…"
+										: "该子代理已停稳：输入后续消息冷唤醒其持久化会话（保留历史，不重做已完成工作）..."
 							}
 							onChange={(e) => setSteerDraft(e.target.value)}
 							onKeyDown={(e) => {
@@ -556,7 +575,7 @@ export function SubagentWindowView({ runId }: SubagentWindowViewProps) {
 							onClick={() => void handleSteerSubmit()}
 						>
 							<Send size={12} strokeWidth={1.9} aria-hidden="true" />
-							<span>{isLive ? "发送纠偏" : "冷唤醒续跑"}</span>
+							<span>{isActivelyRunning ? "发送纠偏" : "冷唤醒续跑"}</span>
 						</button>
 					</div>
 				) : (

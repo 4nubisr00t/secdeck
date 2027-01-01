@@ -4,6 +4,18 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
 export type WorkspaceMode = "chat" | "split" | "canvas" | "browser";
 export type UiTheme = "dark" | "light";
 
+export interface TreeQuotaPreset {
+	id?: string;
+	name: string;
+	maxDepth: number;
+	maxConcurrency: number;
+}
+
+export interface SessionTreeQuota {
+	maxDepth: number;
+	maxConcurrency: number;
+}
+
 export interface UserPreferences {
 	theme: UiTheme;
 	defaultLayoutMode: WorkspaceMode;
@@ -11,6 +23,7 @@ export interface UserPreferences {
 	pinnedModels: string[];
 	compactThresholdPct: number;
 	webSearchEnabled?: boolean;
+	treeQuotaPresets?: TreeQuotaPreset[];
 }
 
 export interface StreamRetryNotice {
@@ -25,6 +38,16 @@ export interface SessionSearchHit {
 	title: string;
 	updatedAt: number;
 	snippet: string;
+	/** 服务端搜索命中会带回归档标记；旧响应缺省时按未归档处理。 */
+	archived?: boolean;
+}
+
+/** 侧栏等跨会话 UI 使用的会话级实时状态（仅保存在客户端内存，不落库）。 */
+export interface SessionLiveStatus {
+	streaming: boolean;
+	activeSubagents: number;
+	pendingApprovals: number;
+	unreadDone: boolean;
 }
 
 export interface ExecBackendConfig {
@@ -94,6 +117,11 @@ export interface Session {
 	role_profile?: string;
 	autonomous_patrol?: number;
 	patrol_interval_ms?: number;
+	/** 会话级树形配额（snake_case 为服务端持久化字段；camelCase 为兼容接口返回）。 */
+	tree_max_depth?: number;
+	tree_max_concurrency?: number;
+	treeMaxDepth?: number;
+	treeMaxConcurrency?: number;
 	archived: number;
 	created_at: number;
 	updated_at: number;
@@ -120,7 +148,7 @@ export interface SubagentRun {
 	task: string;
 	provider: string | null;
 	model: string | null;
-	status: "running" | "completed" | "failed" | "aborted" | "interrupted";
+	status: "running" | "waiting_children" | "completed" | "failed" | "aborted" | "interrupted";
 	spawn_mode?: string;
 	forked_from_run_id?: string | null;
 	working_dir?: string | null;
@@ -705,6 +733,7 @@ export type SubagentSpawnMode = "spawn" | "fork" | "deep_dive" | "verify" | "par
 export interface OpsNode {
 	id: string;
 	workspace_id: string;
+	session_id?: string | null;
 	node_type: OpsNodeType;
 	subtype: string;
 	label: string;
@@ -902,3 +931,67 @@ export interface LogExportResponse {
 export type ExportModalTarget =
 	| { kind: "session"; sessionId: string; title?: string }
 	| { kind: "subagent"; runId: string; role?: string; parentSessionId?: string | null };
+
+// ── 子代理树形配额纯逻辑（客户端与服务端 tree-quota.ts 语义保持一致） ──
+
+export const DEFAULT_TREE_QUOTA_PRESETS: ReadonlyArray<TreeQuotaPreset> = [
+	{ id: "serial", name: "串行省流", maxDepth: 2, maxConcurrency: 1 },
+	{ id: "standard", name: "标准波次", maxDepth: 3, maxConcurrency: 3 },
+	{ id: "fleet", name: "大舰队", maxDepth: 4, maxConcurrency: 6 },
+];
+
+function clampTreeQuotaNumber(value: unknown, min: number, max: number, fallback: number): number {
+	if (value === undefined || value === null || value === "") return fallback;
+	const n = Number(value);
+	if (!Number.isFinite(n)) return fallback;
+	return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+/** 归一化三档预设：固定 3 项，名称回退默认，深度钳制 1..8，并发钳制 1..16。 */
+export function normalizeTreeQuotaPresets(raw: unknown): TreeQuotaPreset[] {
+	const source = Array.isArray(raw) ? raw : [];
+	return DEFAULT_TREE_QUOTA_PRESETS.map((def, index) => {
+		const item = source[index];
+		const rec = item && typeof item === "object" ? (item as Record<string, unknown>) : {};
+		const rawName = typeof rec.name === "string" ? rec.name.trim() : "";
+		const rawId = typeof rec.id === "string" ? rec.id.trim() : "";
+		return {
+			id: rawId || def.id,
+			name: (rawName || def.name).slice(0, 24),
+			maxDepth: clampTreeQuotaNumber(rec.maxDepth ?? rec.max_depth, 1, 8, def.maxDepth),
+			maxConcurrency: clampTreeQuotaNumber(
+				rec.maxConcurrency ?? rec.max_concurrency,
+				1,
+				16,
+				def.maxConcurrency,
+			),
+		};
+	});
+}
+
+/** 读取会话配额：兼容 snake_case/camelCase，缺省回退新会话默认 3/3，0 表示不限。 */
+export function readSessionTreeQuota(session: Session | null | undefined): SessionTreeQuota {
+	const rawDepth = session?.tree_max_depth ?? session?.treeMaxDepth;
+	const rawConcurrency = session?.tree_max_concurrency ?? session?.treeMaxConcurrency;
+	return {
+		maxDepth: clampTreeQuotaNumber(rawDepth, 0, 8, 3),
+		maxConcurrency: clampTreeQuotaNumber(rawConcurrency, 0, 16, 3),
+	};
+}
+
+/** Composer 胶囊文案：0=不限，并发 1=串行，其余并 M。 */
+export function formatTreeQuotaLabel(maxDepth: number, maxConcurrency: number): string {
+	const depth = Math.max(0, Math.round(maxDepth));
+	const concurrency = Math.max(0, Math.round(maxConcurrency));
+	if (depth === 0 && concurrency === 0) return "树 不限";
+	const depthLabel = depth === 0 ? "不限" : String(depth);
+	const concurrencyLabel = concurrency === 0 ? "不限" : concurrency === 1 ? "串行" : `并${concurrency}`;
+	return `树 深${depthLabel}·${concurrencyLabel}`;
+}
+
+/** 预设档位文案：`名称 · 深N·串行/并M`。 */
+export function formatTreeQuotaPresetLabel(preset: TreeQuotaPreset, index: number): string {
+	const name = preset.name.trim() || DEFAULT_TREE_QUOTA_PRESETS[index]?.name || `预设 ${index + 1}`;
+	const concurrencyLabel = preset.maxConcurrency === 1 ? "串行" : `并${preset.maxConcurrency}`;
+	return `${name} · 深${preset.maxDepth}·${concurrencyLabel}`;
+}

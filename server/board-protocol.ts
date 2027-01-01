@@ -83,6 +83,7 @@ function findExistingFlagFact(
 	scopeId: string,
 	title: string,
 	description: string,
+	sessionId?: string | null,
 ): OpsNodeRow | undefined {
 	const wanted = extractFlagTokens(title);
 	const wantedDesc = extractFlagTokens(description);
@@ -90,6 +91,7 @@ function findExistingFlagFact(
 	const titleNorm = title.trim().toLowerCase();
 	for (const node of listOpsBoardFacts(workspaceId)) {
 		if ((node.scope_id || defaultScopeRootId(workspaceId)) !== scopeId) continue;
+		if (sessionId && node.session_id !== sessionId) continue;
 		const meta = parseNodeMeta(node);
 		if (meta.kind !== "flag") continue;
 		if (node.label.trim().toLowerCase() === titleNorm) return node;
@@ -219,6 +221,7 @@ function factRelation(kind: BoardFactKind): string {
 export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitResult {
 	const ws = getWorkspaceById(opts.workspaceId);
 	if (!ws) throw new Error(`Workspace not found: ${opts.workspaceId}`);
+	const sessionId = typeof opts.sessionId === "string" && opts.sessionId.trim() ? opts.sessionId.trim() : null;
 	const kind = normalizeBoardFactKind(opts.kind);
 	const title = compactSingleLine(opts.title, 120) || `${kind} fact`;
 	const description = compactSingleLine(opts.description ?? opts.value ?? opts.title, 800);
@@ -229,7 +232,7 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 	const callerScopeId = opts.scopeId?.trim() || resolveCallerScopeId(opts.workspaceId, opts.runId);
 	const nodeType = factNodeType(kind);
 	const tags = Array.from(new Set((opts.tags ?? []).map((t) => compactSingleLine(t, 48)).filter(Boolean))).slice(0, 16);
-	const seed = `${opts.workspaceId}:${opts.sessionId || ""}:${opts.runId || opts.role || "root"}:${kind}:${title.toLowerCase()}`;
+	const seed = `${opts.workspaceId}:${sessionId || ""}:${opts.runId || opts.role || "root"}:${kind}:${title.toLowerCase()}`;
 	const nodeId = makeBoardNodeId("fact", opts.workspaceId, seed);
 	const existing = getOpsNodeById(nodeId);
 	const effectiveStatus =
@@ -239,7 +242,7 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 
 	// ── Bug 4b fix: flag_status submitted/rejected writes back to the existing flag card in place ──
 	if (kind === "flag" && (flagStatus === "submitted" || flagStatus === "rejected")) {
-		const sameFlag = findExistingFlagFact(opts.workspaceId, callerScopeId, title, description);
+		const sameFlag = findExistingFlagFact(opts.workspaceId, callerScopeId, title, description, sessionId);
 		if (sameFlag) {
 			const prevMeta = parseNodeMeta(sameFlag);
 			const nextMeta = {
@@ -253,7 +256,7 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 			const updatedNode = upsertOpsNode({
 				id: sameFlag.id,
 				workspace_id: opts.workspaceId,
-				session_id: opts.sessionId ?? sameFlag.session_id ?? null,
+				session_id: sessionId ?? sameFlag.session_id ?? null,
 				owner_leader_id: opts.ownerLeaderId ?? sameFlag.owner_leader_id ?? null,
 				subagent_run_id: sameFlag.subagent_run_id ?? opts.runId ?? null,
 				node_type: "finding",
@@ -280,7 +283,7 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 				opts.broadcast({
 					type: "board_fact_committed",
 					workspaceId: opts.workspaceId,
-					sessionId: opts.sessionId ?? updatedNode.session_id ?? null,
+					sessionId: sessionId ?? updatedNode.session_id ?? null,
 					nodeId: sameFlag.id,
 					kind,
 					title: updatedNode.label,
@@ -323,7 +326,7 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 	const node = upsertOpsNode({
 		id: nodeId,
 		workspace_id: opts.workspaceId,
-		session_id: opts.sessionId ?? existing?.session_id ?? null,
+		session_id: sessionId ?? existing?.session_id ?? null,
 		owner_leader_id: opts.ownerLeaderId ?? existing?.owner_leader_id ?? null,
 		subagent_run_id: opts.runId ?? existing?.subagent_run_id ?? null,
 		node_type: nodeType,
@@ -341,7 +344,8 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 		}),
 	});
 
-	// ── Strict 3-kind edges (causal / intel): explicit derived_from DAG or honest same-scope default anchor ──
+	// ── Strict 3-kind edges (causal / intel): explicit derived_from DAG or the caller's own Agent circle /
+	// current scope node. Never auto-chain to a previous unrelated Fact. ──
 	const writtenEdges: OpsEdgeRow[] = [];
 	const linkIds = scopeLinkIds(opts.workspaceId, callerScopeId);
 	const validSources: OpsNodeRow[] = [];
@@ -349,6 +353,7 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 		if (srcId === nodeId) continue;
 		const src = getOpsNodeById(srcId);
 		if (!src || src.workspace_id !== opts.workspaceId) continue;
+		if (sessionId && src.session_id !== sessionId) continue;
 		const srcScope = src.scope_id || defaultScopeRootId(opts.workspaceId);
 		const srcMeta = parseNodeMeta(src);
 		const visible = srcScope === callerScopeId || linkIds.has(src.id) || srcMeta.visibility === "global";
@@ -380,26 +385,41 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 				if (intel) writtenEdges.push(intel);
 			}
 		}
-	} else {
-		let anchorId = opts.parentNodeId?.trim() || "";
-		if (anchorId) {
-			const anchor = getOpsNodeById(anchorId);
-			if (!anchor || anchor.workspace_id !== opts.workspaceId || anchor.id === nodeId) anchorId = "";
-		}
-		if (!anchorId) {
-			const scopedFacts = listOpsBoardFacts(opts.workspaceId)
-				.filter((n) => (n.scope_id || defaultScopeRootId(opts.workspaceId)) === callerScopeId && n.id !== nodeId)
-				.sort((a, b) => b.updated_at - a.updated_at);
-			anchorId = scopedFacts[0]?.id || "";
-		}
-		if (!anchorId && opts.runId) {
+	} else if (derivedFrom.length === 0) {
+		let anchorId = "";
+		if (opts.runId) {
 			const run = getSubagentRunById(opts.runId);
-			const branch = run?.branch_node_id ? getOpsNodeById(run.branch_node_id) : undefined;
-			if (branch && branch.workspace_id === opts.workspaceId && branch.id !== nodeId) anchorId = branch.id;
+			const runInSession = Boolean(run && (!sessionId || run.parent_session_id === sessionId));
+			const branch = runInSession && run?.branch_node_id ? getOpsNodeById(run.branch_node_id) : undefined;
+			const branchInSession =
+				!sessionId ||
+				!branch?.session_id ||
+				branch.session_id === sessionId;
+			if (
+				branch &&
+				branch.workspace_id === opts.workspaceId &&
+				branch.id !== nodeId &&
+				branch.node_type === "agent" &&
+				branchInSession
+			) {
+				anchorId = branch.id;
+			}
 		}
 		if (!anchorId) {
-			const rootNode = getOpsNodeById(defaultScopeRootId(opts.workspaceId));
-			if (rootNode && rootNode.workspace_id === opts.workspaceId && rootNode.id !== nodeId) anchorId = rootNode.id;
+			const scopeAnchor = getOpsNodeById(callerScopeId);
+			const scopeInSession =
+				!sessionId ||
+				!scopeAnchor?.session_id ||
+				scopeAnchor.session_id === sessionId;
+			if (
+				scopeAnchor &&
+				scopeAnchor.workspace_id === opts.workspaceId &&
+				scopeAnchor.id !== nodeId &&
+				scopeAnchor.node_type === "scope" &&
+				scopeInSession
+			) {
+				anchorId = scopeAnchor.id;
+			}
 		}
 		if (anchorId) {
 			const edge = upsertOpsEdge({
@@ -433,7 +453,7 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 		opts.broadcast({
 			type: "board_fact_committed",
 			workspaceId: opts.workspaceId,
-			sessionId: opts.sessionId ?? node.session_id ?? null,
+			sessionId: sessionId ?? node.session_id ?? null,
 			nodeId,
 			kind,
 			title,
@@ -462,6 +482,8 @@ export interface BoardRecallOptions {
 	callerScopeId?: string | null;
 	/** Explicit target scope to inspect downward (must be caller scope or a descendant). */
 	scopeId?: string | null;
+	/** When present, only facts belonging to this session are returned. */
+	sessionId?: string | null;
 }
 
 export function resolveRecallScope(
@@ -485,12 +507,16 @@ function visibleRecallScopeFilter(
 	workspaceId: string,
 	callerScopeId: string,
 	targetScopeId: string | null,
+	sessionId: string | null,
 ): (node: OpsNodeRow, meta: Record<string, unknown>) => boolean {
 	if (targetScopeId) {
-		return (node) => (node.scope_id || defaultScopeRootId(workspaceId)) === targetScopeId;
+		return (node) =>
+			(!sessionId || node.session_id === sessionId) &&
+			(node.scope_id || defaultScopeRootId(workspaceId)) === targetScopeId;
 	}
 	const links = scopeLinkIds(workspaceId, callerScopeId);
 	return (node, meta) => {
+		if (sessionId && node.session_id !== sessionId) return false;
 		const scope = node.scope_id || defaultScopeRootId(workspaceId);
 		return scope === callerScopeId || links.has(node.id) || meta.visibility === "global";
 	};
@@ -517,7 +543,9 @@ export function recallBoardFacts(
 	}
 	const needle = compactSingleLine(query, 200).toLowerCase();
 	const tokens = needle ? Array.from(new Set(needle.split(/\s+/).filter((t) => t.length > 0))) : [];
-	const allow = visibleRecallScopeFilter(workspaceId, callerScopeId, targetScopeId);
+	const sessionId =
+		typeof opts?.sessionId === "string" && opts.sessionId.trim() ? opts.sessionId.trim() : null;
+	const allow = visibleRecallScopeFilter(workspaceId, callerScopeId, targetScopeId, sessionId);
 	const scored: Array<{ node: OpsNodeRow; score: number }> = [];
 	for (const node of listOpsBoardFacts(workspaceId)) {
 		const meta = parseNodeMeta(node);
@@ -590,7 +618,12 @@ export function buildBoardDeltaPrompt(
 		maxChars?: number;
 	},
 ): { latestRev: number; text: string } {
-	const delta = listBoardDeltaSince(workspaceId, sinceRev, { sessionId: opts?.sessionId });
+	const sessionId =
+		typeof opts?.sessionId === "string" && opts.sessionId.trim() ? opts.sessionId.trim() : null;
+	const deltaRaw = listBoardDeltaSince(workspaceId, sinceRev, sessionId ? { sessionId } : undefined);
+	const delta = sessionId
+		? { ...deltaRaw, nodes: deltaRaw.nodes.filter((node) => node.session_id === sessionId) }
+		: deltaRaw;
 	if (delta.latestRev <= sinceRev) {
 		return { latestRev: delta.latestRev, text: "" };
 	}
@@ -849,10 +882,11 @@ function resolveBoardToolWorkspace(opts: { workspaceId: string } | string): stri
  * Default searches only the caller's own scope; passing scope_id pierces descendants for inspection.
  */
 export function createBoardRecallTool(
-	opts: { workspaceId: string; runId?: string | null } | string,
+	opts: { workspaceId: string; runId?: string | null; sessionId?: string | null } | string,
 ): ToolDefinition {
 	const workspaceId = resolveBoardToolWorkspace(opts);
 	const runId = typeof opts === "string" ? null : (opts.runId ?? null);
+	const explicitSessionId = typeof opts === "string" ? null : (opts.sessionId ?? null);
 	return defineTool({
 		name: "board_recall",
 		label: "检索共享 Board",
@@ -875,9 +909,16 @@ export function createBoardRecallTool(
 				};
 			}
 			const emptyQuery = !String(params.query ?? "").trim();
+			const sessionId =
+				typeof explicitSessionId === "string" && explicitSessionId.trim()
+					? explicitSessionId.trim()
+					: runId
+						? getSubagentRunById(runId)?.parent_session_id ?? null
+						: null;
 			const hits = recallBoardFacts(workspaceId, params.query ?? "", params.limit ?? (requested || emptyQuery ? 20 : 6), {
 				callerScopeId,
 				scopeId: requested,
+				sessionId,
 			});
 			const lines = hits.map((n) => renderRecallLine(workspaceId, n));
 			const header = requested
@@ -898,8 +939,9 @@ export function createBoardRecallTool(
 	}) as unknown as ToolDefinition;
 }
 
-export function createBoardDocTool(opts?: { workspaceId?: string } | string): ToolDefinition {
+export function createBoardDocTool(opts?: { workspaceId?: string; sessionId?: string | null } | string): ToolDefinition {
 	const workspaceId = typeof opts === "string" ? opts : opts?.workspaceId;
+	const sessionId = typeof opts === "string" ? null : opts?.sessionId ?? null;
 	return defineTool({
 		name: "board_doc",
 		label: "读取 Fact 完整文档",
@@ -909,7 +951,11 @@ export function createBoardDocTool(opts?: { workspaceId?: string } | string): To
 		}),
 		async execute(_id, params): Promise<any> {
 			const res = readBoardFactDoc(params.node_id);
-			if (!res || (workspaceId && res.node.workspace_id !== workspaceId)) {
+			if (
+				!res ||
+				(workspaceId && res.node.workspace_id !== workspaceId) ||
+				(sessionId && res.node.session_id && res.node.session_id !== sessionId)
+			) {
 				return {
 					content: [{ type: "text", text: `Board node not found: ${params.node_id}` }],
 					details: { ok: false, nodeId: params.node_id },
@@ -938,10 +984,12 @@ export function createBoardDocTool(opts?: { workspaceId?: string } | string): To
 export function createBoardTransferIntelTool(opts: {
 	workspaceId: string;
 	runId?: string | null;
+	sessionId?: string | null;
 	opsGraph?: OpsGraphManager;
 	broadcast?: (event: unknown) => void;
 }): ToolDefinition {
 	const workspaceId = opts.workspaceId;
+	const sessionId = typeof opts.sessionId === "string" && opts.sessionId.trim() ? opts.sessionId.trim() : null;
 	return defineTool({
 		name: "board_transfer_intel",
 		label: "跨房投递情报",
@@ -957,6 +1005,10 @@ export function createBoardTransferIntelTool(opts: {
 			const fact = getOpsNodeById(String(params.fact_id || "").trim());
 			if (!fact || fact.workspace_id !== workspaceId) {
 				const msg = `Fact not found: ${params.fact_id}`;
+				return { content: [{ type: "text", text: msg }], details: { ok: false, error: msg }, isError: true };
+			}
+			if (sessionId && fact.session_id && fact.session_id !== sessionId) {
+				const msg = `Fact ${fact.id} 属于其他会话，当前会话不可投递。`;
 				return { content: [{ type: "text", text: msg }], details: { ok: false, error: msg }, isError: true };
 			}
 			const factMeta = parseNodeMeta(fact);
@@ -978,6 +1030,10 @@ export function createBoardTransferIntelTool(opts: {
 			const target = targetId ? getOpsNodeById(targetId) : undefined;
 			if (!target || target.workspace_id !== workspaceId || target.node_type !== "scope") {
 				const msg = `Target scope not found: ${targetId}`;
+				return { content: [{ type: "text", text: msg }], details: { ok: false, error: msg }, isError: true };
+			}
+			if (sessionId && target.session_id && target.session_id !== sessionId) {
+				const msg = `Target scope ${target.id} 属于其他会话，当前会话不可投递。`;
 				return { content: [{ type: "text", text: msg }], details: { ok: false, error: msg }, isError: true };
 			}
 			const deliverable = target.id === callerScopeId || isDescendantScope(workspaceId, callerScopeId, target.id);

@@ -415,6 +415,23 @@ test("War Board <80 lines, event-driven default, zero patrol wake with 0 active 
 		session_file: path.join(ws.root_dir, "war_board.jsonl"),
 		autonomous_patrol: 0,
 	});
+	// M6A: War Board only counts facts that belong to this session (no cross-session legacy mixing).
+	boardMod.commitBoardFact({
+		workspaceId: ws.id,
+		sessionId: session.id,
+		kind: "flag",
+		title: "WB_FLAG",
+		description: "flag{wb}",
+		flagStatus: "submitted",
+	});
+	boardMod.commitBoardFact({
+		workspaceId: ws.id,
+		sessionId: session.id,
+		kind: "cred",
+		title: "WB_GAP",
+		description: "pending evidence",
+		closureState: "open_proof_gap",
+	});
 	for (let i = 0; i < 60; i += 1) {
 		dbMod.insertSubagentRun({
 			workspace_id: ws.id,

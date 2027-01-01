@@ -6,12 +6,10 @@ import {
 	type OpsNodeRow,
 	deleteOpsNodeRow,
 	getOpsNodeById,
-	getPrimaryActivitySessionId,
 	getWorkspaceById,
 	listOpsBoardFacts,
 	listOpsEdgesByWorkspace,
 	listOpsNodesByWorkspace,
-	listSessionsByWorkspace,
 	updateOpsNodeRow,
 	upsertOpsEdge,
 	upsertOpsNode,
@@ -230,14 +228,11 @@ export class OpsGraphManager {
 		let edges = allEdges;
 		if (opts?.scopeMode === "session" && opts.sessionId) {
 			const sid = opts.sessionId;
-			const allSessions = listSessionsByWorkspace(workspaceId, true);
-			const primaryLegacySessionId = this.resolvePrimaryLegacySessionId(workspaceId, allSessions);
-			const isPrimaryLegacySession = Boolean(primaryLegacySessionId && sid === primaryLegacySessionId);
 			nodes = allNodes.filter((n) => {
-				if (n.node_type === "scope") return true;
-				if (n.session_id === sid || n.branch_session_id === sid) return true;
-				if (!n.session_id && isPrimaryLegacySession) return true;
-				return false;
+				// Only the workspace-wide scope_root is shared; every other node (including child
+				// scopes, branches and facts) must belong strictly to the active session.
+				if (n.node_type === "scope" && !n.parent_scope_id) return true;
+				return n.session_id === sid;
 			});
 			const visibleIds = new Set(nodes.map((n) => n.id));
 			edges = allEdges.filter((e) => visibleIds.has(e.source_id) && visibleIds.has(e.target_id));
@@ -282,44 +277,6 @@ export class OpsGraphManager {
 		};
 		const currentPhase = this.getWorkspacePhase(workspaceId);
 		return { scope, currentPhase, nodes, edges, stats };
-	}
-	private resolvePrimaryLegacySessionId(
-		workspaceId: string,
-		allSessions: Array<{ id: string; title: string; session_file: string; created_at: number }>,
-	): string | null {
-		if (allSessions.length === 0) return null;
-		const validIds = new Set(allSessions.map((s) => s.id));
-		// 1. Prefer the session that actually executed tools (audit_logs activity)
-		const auditOwner = getPrimaryActivitySessionId(workspaceId);
-		if (auditOwner && validIds.has(auditOwner)) return auditOwner;
-		// 2. Otherwise prefer sessions that actually have a persisted non-empty transcript file
-		const withTranscript: Array<{ id: string; size: number; createdAt: number }> = [];
-		for (const s of allSessions) {
-			if (!s.session_file) continue;
-			try {
-				const st = fs.statSync(s.session_file);
-				if (st.isFile() && st.size > 0) {
-					withTranscript.push({ id: s.id, size: st.size, createdAt: s.created_at });
-				}
-			} catch (err) {
-				if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
-					console.warn(`[ops-graph] failed to stat session file ${s.session_file}: ${errorMessage(err)}`);
-				}
-			}
-		}
-		if (withTranscript.length > 0) {
-			withTranscript.sort((a, b) => b.size - a.size || a.createdAt - b.createdAt);
-			return withTranscript[0].id;
-		}
-		// 3. Otherwise prefer a named session over auto-created generic empty sessions
-		const genericTitles = new Set(["新会话", "session 1", "new session", ""]);
-		const named = allSessions
-			.filter((s) => !genericTitles.has(s.title.trim().toLowerCase()))
-			.sort((a, b) => a.created_at - b.created_at);
-		if (named.length > 0) return named[0].id;
-		// 4. Only fall back to earliest session when the workspace has a single session
-		if (allSessions.length === 1) return allSessions[0].id;
-		return null;
 	}
 	getWorkspacePhase(workspaceId: string): PentestPhase {
 		const root = getOpsNodeById(this.getScopeRootId(workspaceId));

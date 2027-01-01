@@ -32,6 +32,7 @@ import type {
 export interface OpsFlowNodeData extends Record<string, unknown> {
 	raw: OpsNode;
 	isSelected: boolean;
+	rankdir?: "LR" | "TB";
 	isDimmed?: boolean;
 	isLineageFocus?: boolean;
 	onToggleGroupCollapse?: (groupNodeId: string, collapsed: boolean) => void;
@@ -209,6 +210,7 @@ function statusDotTone(node: OpsNode): string {
 export function OpsNodeCard({ data }: NodeProps) {
 	const typed = data as unknown as OpsFlowNodeData;
 	const raw = typed.raw;
+	const isRankdirTb = typed.rankdir === "TB";
 
 	const liveStream = useWorkbenchStore((s) => s.branchLiveStreams[raw.id]);
 	const openNodeWindow = useWorkbenchStore((s) => s.openNodeWindow);
@@ -289,6 +291,7 @@ export function OpsNodeCard({ data }: NodeProps) {
 		isDimmed ? "is-dimmed" : "",
 		isLineageFocus ? "is-lineage-focus" : "",
 		isCompactZoom ? "is-compact-zoom" : "",
+		isRankdirTb ? "is-rankdir-tb" : "",
 	]
 		.filter(Boolean)
 		.join(" ");
@@ -302,7 +305,11 @@ export function OpsNodeCard({ data }: NodeProps) {
 			onMouseMove={handleCardMouseMove}
 			style={{ "--rf-zoom": String(quantizedZoom) } as CSSProperties}
 		>
-			<Handle type="target" position={Position.Left} className="ops-node-handle ops-pin-in" />
+			<Handle
+				type="target"
+				position={isRankdirTb ? Position.Top : Position.Left}
+				className="ops-node-handle ops-pin-in"
+			/>
 
 			{/* Floating action bar cleanly above the stepped roofline */}
 			<div className="ops-node-quick-actions nodrag nopan">
@@ -477,7 +484,11 @@ export function OpsNodeCard({ data }: NodeProps) {
 				</div>
 			</div>
 
-			<Handle type="source" position={Position.Right} className="ops-node-handle ops-pin-out" />
+			<Handle
+				type="source"
+				position={isRankdirTb ? Position.Bottom : Position.Right}
+				className="ops-node-handle ops-pin-out"
+			/>
 		</div>
 	);
 }

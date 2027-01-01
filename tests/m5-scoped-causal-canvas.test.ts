@@ -23,7 +23,6 @@ const controlsMod = await import("../server/agent-tree/controls.ts");
 const registryMod = await import("../server/agent-tree/node-registry.ts");
 const sharedMod = await import("../server/agent-tree/shared.ts");
 const parentWakeMod = await import("../server/agent-tree/parent-wake.ts");
-const backfillMod = await import("../server/agent-tree/settlement-backfill.ts");
 const deferredMod = await import("../server/deferred-coordinator.ts");
 const turnCtxMod = await import("../server/runtime/turn-context.ts");
 const mcpMod = await import("../server/mcp-manager.ts");
@@ -154,7 +153,11 @@ test("m5-A: recursive scope creation (root default new, depth>=1 default inherit
 	assert.equal(rootAgent.node_type, "agent");
 	assert.equal(rootAgent.scope_id, rootChildRun.board_scope_id);
 	assert.equal(JSON.parse(rootAgent.meta_json).branch, true);
-	const openEdge = edgesFrom(ws.id, rootId, roomNode.id)[0];
+	const rootAgentId = `root_agent_${sess.id}`;
+	const rootAgentNode = dbMod.getOpsNodeById(rootAgentId);
+	assert.ok(rootAgentNode, "Root spawn must materialize a visible Root circle");
+	assert.equal(rootAgentNode!.scope_id, rootId);
+	const openEdge = edgesFrom(ws.id, rootAgentId, roomNode.id)[0];
 	assert.equal(openEdge?.relation, "opens_scope");
 	assert.equal(JSON.parse(openEdge.meta_json).edgeKind, "causal");
 	const agentEdge = edgesFrom(ws.id, roomNode.id, rootChild.branchNodeId!)[0];
@@ -371,6 +374,7 @@ test("m5-B: multi-parent derived_from + intel adoption + flag writeback + transf
 	// Room B private fact + transferred intel from f2 (root scope -> descendant room B).
 	const bFact = boardMod.commitBoardFact({
 		workspaceId: ws.id,
+		sessionId: sessBoard,
 		runId: "run_scope_b",
 		kind: "cred",
 		title: "roomB private admin cookie",
@@ -842,6 +846,7 @@ test("m5-D3: cold-wake fallback projection explicitly uses runRow.board_scope_id
 	dbMod.upsertOpsNode({
 		id: "scope_resume_s",
 		workspace_id: ws.id,
+		session_id: sess,
 		node_type: "scope",
 		label: "Resume Room S",
 		status: "completed",
@@ -851,12 +856,14 @@ test("m5-D3: cold-wake fallback projection explicitly uses runRow.board_scope_id
 	});
 	boardMod.commitBoardFact({
 		workspaceId: ws.id,
+		sessionId: sess,
 		kind: "loot",
 		title: "ROOT_PRIVATE_FACT",
 		description: "root only secret",
 	});
 	boardMod.commitBoardFact({
 		workspaceId: ws.id,
+		sessionId: sess,
 		kind: "loot",
 		title: "SCOPE_S_FACT",
 		description: "visible inside room S",
@@ -865,6 +872,7 @@ test("m5-D3: cold-wake fallback projection explicitly uses runRow.board_scope_id
 	dbMod.upsertOpsNode({
 		id: "agent_resume_s",
 		workspace_id: ws.id,
+		session_id: sess,
 		node_type: "agent",
 		label: "resume agent",
 		status: "completed",
@@ -902,87 +910,11 @@ test("m5-D3: cold-wake fallback projection explicitly uses runRow.board_scope_id
 	}
 });
 
-test("m5-E: Plan B deterministic settlement backfill builds step causal chain only for bare outcomes", () => {
-	const ws = makeWs("backfill");
-	const opsGraph = new opsMod.OpsGraphManager();
-	opsGraph.ensureScopeNodes(ws.id);
-	const sessBf = makeSession(ws.id).id;
-	const rootId = `scope_root_${ws.id.slice(0, 8)}`;
-	const mkAgent = (id: string, runId: string) => {
-		dbMod.insertSubagentRun({
-			id: runId,
-			workspace_id: ws.id,
-			parent_session_id: sessBf,
-			role: "worker",
-			task: "bf",
-			branch_node_id: id,
-		});
-		dbMod.upsertOpsNode({
-			id,
-			workspace_id: ws.id,
-			node_type: "agent",
-			label: "bf agent",
-			status: "completed",
-			scope_id: rootId,
-			meta: { branch: true },
-		});
-	};
-	mkAgent("agent_bf1", "run_bf1");
-	const flag = boardMod.commitBoardFact({
-		workspaceId: ws.id,
-		runId: "run_bf1",
-		kind: "flag",
-		title: "FLAG{backfill}",
-		description: "bare flag outcome",
-	});
-	const report = [
-		"## 第一步：确认入口",
-		"1. 枚举监听端口并锁定 8080 服务",
-		"2. 构造越权请求拿到管理员 Cookie",
-		"3. 提交 FLAG{backfill} 并复核通过",
-	].join("\n");
-	const res = backfillMod.runSettlementBackfill({
-		workspaceId: ws.id,
-		runId: "run_bf1",
-		nodeId: "agent_bf1",
-		summary: report,
-	});
-	assert.equal(res.skipped, false);
-	assert.ok(res.stepIds.length >= 2 && res.stepIds.length <= 3, "must backfill 2~3 step facts");
-	assert.equal(res.outcomeNodeId, flag.nodeId);
-	const stepNodes = res.stepIds.map((id: string) => dbMod.getOpsNodeById(id)!);
-	assert.ok(stepNodes.every((n: { subtype: string; meta_json: string }) => n.subtype === "step" && JSON.parse(n.meta_json).backfilled === true));
-	const edges = dbMod.listOpsEdgesByWorkspace(ws.id);
-	let cursor = "agent_bf1";
-	for (const stepId of [...res.stepIds, flag.nodeId]) {
-		const edge = edges.find((e) => e.source_id === cursor && e.target_id === stepId);
-		assert.ok(edge, `causal chain missing ${cursor} -> ${stepId}`);
-		assert.equal(edge.relation, "leads_to");
-		assert.equal(JSON.parse(edge.meta_json).edgeKind, "causal");
-		cursor = stepId;
-	}
-	const again = backfillMod.runSettlementBackfill({ workspaceId: ws.id, runId: "run_bf1", nodeId: "agent_bf1", summary: report });
-	assert.equal(again.skipped, true, "second settlement must be idempotent/skipped");
-
-	// Node with >= 2 intermediate facts must NOT be overwritten.
-	mkAgent("agent_bf2", "run_bf2");
-	boardMod.commitBoardFact({ workspaceId: ws.id, runId: "run_bf2", kind: "service", title: "intermediate 1", description: "step clue" });
-	boardMod.commitBoardFact({ workspaceId: ws.id, runId: "run_bf2", kind: "loot", title: "intermediate 2", description: "step clue 2" });
-	boardMod.commitBoardFact({ workspaceId: ws.id, runId: "run_bf2", kind: "flag", title: "FLAG{bf2}", description: "flag" });
-	const skipped = backfillMod.runSettlementBackfill({
-		workspaceId: ws.id,
-		runId: "run_bf2",
-		nodeId: "agent_bf2",
-		summary: "## s1\n1. a\n2. b\n3. c " + "x".repeat(140),
-	});
-	assert.equal(skipped.skipped, true);
-	assert.equal(skipped.reason, "has_intermediate_facts");
+test("m5-E: settlement-backfill garbage generator is deleted (M6A)", () => {
 	assert.equal(
-		dbMod.listOpsBoardFacts(ws.id).filter((n) => {
-			const m = JSON.parse(n.meta_json);
-			return m.backfilled === true && m.runId === "run_bf2";
-		}).length,
-		0,
+		fs.existsSync(path.join(REPO_ROOT, "server", "agent-tree", "settlement-backfill.ts")),
+		false,
+		"settlement-backfill.ts must stay deleted; settlement must never fabricate fact_step_* / fact_out_* nodes",
 	);
 });
 
@@ -1064,22 +996,33 @@ test("m5-F: Bug 1/2/3/4/5 unit regressions (busy deferred coalescing, plain text
 	assert.ok(connections.some((c: { name: string }) => c.name === "enabled-mcp"));
 	assert.equal(connections.some((c: { name: string }) => c.name === "disabled-mcp"), false, "disabled MCP must not be listed");
 
-	// Bug 4: static System Prompt is byte-identical between Root and any child (no per-child static blocks).
+	// M6A: Root gets its own pure-commander discipline; every depth>=1 child shares byte-identical tree-node discipline.
 	const tp = new toolpackMod.ToolpackManager();
 	const rootStatic = turnCtxMod.buildStaticSystemAddendum({
 		workspaceId: ws.id,
 		roleProfileId: "general",
 		includeBlackboard: true,
 		toolpackManager: tp,
+		isRoot: true,
 	});
 	const childStatic = turnCtxMod.buildStaticSystemAddendum({
 		workspaceId: ws.id,
 		roleProfileId: "worker",
 		includeBlackboard: true,
 		toolpackManager: tp,
+		isRoot: false,
 	});
-	assert.equal(rootStatic, childStatic, "Root and child static prompts must be byte-identical");
-	assert.ok(rootStatic.includes("父子二象树形协作纪律"));
+	const childStatic2 = turnCtxMod.buildStaticSystemAddendum({
+		workspaceId: ws.id,
+		roleProfileId: "worker",
+		includeBlackboard: true,
+		toolpackManager: tp,
+		isRoot: false,
+	});
+	assert.equal(childStatic, childStatic2, "depth>=1 children must share byte-identical static prompts for fork KV-cache");
+	assert.notEqual(rootStatic, childStatic, "Root uses root-commander discipline; children use tree-node discipline");
+	assert.ok(rootStatic.includes("永远纯总控"));
+	assert.ok(childStatic.includes("Worker × Sub-Root"));
 	assert.equal(rootStatic.includes("默认单点起步直接执刀"), false, "obsolete solo doctrine must be gone");
 	const factorySrc = fs.readFileSync(path.join(REPO_ROOT, "server", "agent-factory.ts"), "utf8");
 	const turnCtxStart = factorySrc.indexOf("createTurnContextExtensionFactory({");
@@ -1223,11 +1166,11 @@ test("m5-G: frontend pure canvas functions — flat inline expand/collapse, brea
 		});
 		const agentBox = boxes.find((b: { id: string }) => b.id === "l_agent_root")!;
 		const folderBox = boxes.find((b: { id: string }) => b.id === "l_folder")!;
-		assert.equal(agentBox.width, 128);
-		assert.equal(agentBox.height, 116);
+		assert.equal(agentBox.width, 196);
+		assert.equal(agentBox.height, 148);
 		assert.equal(agentBox.kind, "agentCircle");
-		assert.equal(folderBox.width, 276);
-		assert.equal(folderBox.height, 138);
+		assert.equal(folderBox.width, 296);
+		assert.equal(folderBox.height, 188);
 		assert.equal(folderBox.kind, "scopeFolder");
 		if (rankdir === "LR") {
 			const ordered = [...boxes].sort((a: { x: number }, b: { x: number }) => a.x - b.x);

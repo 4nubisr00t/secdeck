@@ -17,6 +17,8 @@ export interface BranchProjectionOptions {
 	maxFindings?: number;
 	/** Battle-room scope to project (defaults to anchor node scope, else workspace scope_root). */
 	scopeId?: string | null;
+	/** When present, project only this session's branches/facts (plus the shared workspace scope_root). */
+	sessionId?: string | null;
 }
 
 export interface BranchProjectionHint extends NodeHintItem {
@@ -128,13 +130,19 @@ function summarizeTask(task: string): string {
 	return compact.length > 160 ? `${compact.slice(0, 157)}...` : compact;
 }
 
-function listRunningSubagentRuns(workspaceId: string): SubagentRunRow[] {
+function listRunningSubagentRuns(workspaceId: string, sessionId?: string | null): SubagentRunRow[] {
 	try {
-		const rows = db
-			.prepare(
-				"SELECT * FROM subagent_runs WHERE workspace_id = ? AND status IN ('running', 'waiting_children') ORDER BY started_at DESC",
-			)
-			.all(workspaceId) as unknown as Array<Record<string, unknown>>;
+		const rows = sessionId
+			? (db
+					.prepare(
+						"SELECT * FROM subagent_runs WHERE workspace_id = ? AND parent_session_id = ? AND status IN ('running', 'waiting_children') ORDER BY started_at DESC",
+					)
+					.all(workspaceId, sessionId) as unknown as Array<Record<string, unknown>>)
+			: (db
+					.prepare(
+						"SELECT * FROM subagent_runs WHERE workspace_id = ? AND status IN ('running', 'waiting_children') ORDER BY started_at DESC",
+					)
+					.all(workspaceId) as unknown as Array<Record<string, unknown>>);
 		return rows.map((row) => ({ ...row }) as unknown as SubagentRunRow);
 	} catch {
 		return [];
@@ -148,9 +156,16 @@ export function buildBranchProjection(
 ): BranchProjection {
 	const maxFacts = clampLimit(opts?.maxFacts, DEFAULT_MAX_FACTS);
 	const maxFindings = clampLimit(opts?.maxFindings, DEFAULT_MAX_FINDINGS);
+	const sessionId = typeof opts?.sessionId === "string" && opts.sessionId.trim() ? opts.sessionId.trim() : null;
 
-	const nodes = listOpsNodesByWorkspace(workspaceId);
-	const edges = listOpsEdgesByWorkspace(workspaceId);
+	const allNodes = listOpsNodesByWorkspace(workspaceId);
+	const nodes = sessionId
+		? allNodes.filter((n) => n.session_id === sessionId || (n.node_type === "scope" && !n.parent_scope_id))
+		: allNodes;
+	const visibleNodeIds = new Set(nodes.map((n) => n.id));
+	const edges = listOpsEdgesByWorkspace(workspaceId).filter(
+		(e) => visibleNodeIds.has(e.source_id) && visibleNodeIds.has(e.target_id),
+	);
 	const nodeMap = new Map<string, OpsNodeRow>();
 	for (const node of nodes) nodeMap.set(node.id, node);
 
@@ -263,7 +278,7 @@ export function buildBranchProjection(
 	const findings = allFindings.slice(0, maxFindings).map(toProjectionNode);
 
 	// ── 3. Parallel sibling branches currently running ──
-	const activeSiblingBranches: BranchSiblingRun[] = listRunningSubagentRuns(workspaceId)
+	const activeSiblingBranches: BranchSiblingRun[] = listRunningSubagentRuns(workspaceId, sessionId)
 		.filter((run) => (run.board_scope_id || defaultScopeRootId(workspaceId)) === scopeId)
 		.map((run) => ({
 		runId: run.id,
@@ -287,7 +302,9 @@ export function buildBranchProjection(
 		.map(toProjectionNode);
 
 	// Direct child scopes: 1-line live pointer directory (PUSH pointer, PULL board_recall(scope_id)).
-	const childScopePointers = listChildScopes(workspaceId, scopeId).map((child) => {
+	const childScopePointers = listChildScopes(workspaceId, scopeId)
+		.filter((child) => !sessionId || child.session_id === sessionId)
+		.map((child) => {
 		const counts = getScopeSummaryCounts(workspaceId, child.id);
 		const status = ["running", "in_progress", "waiting_children"].includes(child.status) ? "running" : "done";
 		return `📁 ${child.id} "${child.label}" | status=${status} agents=${counts.activeAgents} | facts=${counts.facts} (flag=${counts.flag} vuln=${counts.vuln} cred=${counts.cred} dead_end=${counts.dead_end} help=${counts.help}) | inspect: board_recall(scope_id="${child.id}")`;

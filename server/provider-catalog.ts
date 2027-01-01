@@ -238,6 +238,16 @@ export function classifyProbeError(status: number, rawError?: string): ProbeErro
 const DEFAULT_ANTHROPIC_PROBE_MODEL = "claude-haiku-4-5-20251001";
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
+	// ── Official DeepSeek (DSH parity: always the first preset) ──
+	{
+		id: "deepseek",
+		displayName: "DeepSeek",
+		group: "api",
+		authType: "api-key",
+		baseUrl: "https://api.deepseek.com",
+		api: "openai-completions",
+	},
+
 	// ── Coding Plan ──
 	{
 		id: "dashscope-coding",
@@ -327,14 +337,6 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
 		authType: "api-key",
 		baseUrl: "https://generativelanguage.googleapis.com/v1beta",
 		api: "google-generative-ai",
-	},
-	{
-		id: "deepseek",
-		displayName: "DeepSeek",
-		group: "api",
-		authType: "api-key",
-		baseUrl: "https://api.deepseek.com",
-		api: "openai-completions",
 	},
 	{
 		id: "deepseek-responses",

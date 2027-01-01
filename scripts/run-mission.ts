@@ -19,6 +19,8 @@ interface Args {
 	patrol: boolean;
 	thinking: string;
 	timeoutMs: number;
+	maxDepth?: number;
+	maxConcurrency?: number;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -34,6 +36,14 @@ function parseArgs(argv: string[]): Args {
 		else if (arg === "--patrol") out.patrol = true;
 		else if (arg === "--thinking") out.thinking = next();
 		else if (arg === "--timeout") out.timeoutMs = Math.max(10_000, Number(next()) * 1000 || out.timeoutMs);
+		else if (arg === "--max-depth") {
+			const raw = Number(next());
+			if (Number.isFinite(raw)) out.maxDepth = raw;
+		}
+		else if (arg === "--max-concurrency") {
+			const raw = Number(next());
+			if (Number.isFinite(raw)) out.maxConcurrency = raw;
+		}
 	}
 	return out;
 }
@@ -43,7 +53,7 @@ if (!args.prompt && args.promptFile) {
 	args.prompt = fs.readFileSync(path.resolve(args.promptFile), "utf8");
 }
 if (!args.workspace || !args.prompt?.trim()) {
-	console.error("Usage: npx tsx scripts/run-mission.ts --workspace <dir> --prompt \"<text>\" [--provider id] [--model id] [--patrol] [--thinking medium] [--timeout seconds]");
+	console.error("Usage: npx tsx scripts/run-mission.ts --workspace <dir> --prompt \"<text>\" [--provider id] [--model id] [--patrol] [--thinking medium] [--timeout seconds] [--max-depth N] [--max-concurrency N] (0 = unlimited)");
 	process.exit(2);
 }
 
@@ -79,6 +89,8 @@ db.updateSession(session.id, {
 	...(args.provider ? { provider: args.provider } : {}),
 	...(args.model ? { model: args.model } : {}),
 	thinking_level: args.thinking,
+	...(args.maxDepth !== undefined ? { tree_max_depth: args.maxDepth } : {}),
+	...(args.maxConcurrency !== undefined ? { tree_max_concurrency: args.maxConcurrency } : {}),
 	...(args.patrol ? { autonomous_patrol: 1, patrol_interval_ms: 180_000 } : {}),
 });
 if (args.patrol) runtime.warBoard.configurePatrolSession(session.id, true, 180_000);
@@ -127,7 +139,7 @@ const unsubSession = await runtime.subscribe(session.id, (ev: any) => {
 		runtime.approvalGateway.resolveApproval(ev.approval.approvalId, true, { rememberForSession: true });
 		logEvent(`[approval] headless auto-approved ${ev.approval.toolName || "tool"}`);
 	}
-	if (ev?.type === "tool_execution_start" && ["subagent_spawn", "subagent_fork", "send_message", "peek_agent", "board_commit_fact", "list_agents", "load_skill", "kb_search", "kb_show", "kb_add", "tool_search", "tool_invoke", "list_mcps", "search_mcp_tools", "get_mcp_tool_schema", "call_mcp", "bash"].includes(ev.toolName)) {
+	if (ev?.type === "tool_execution_start" && ["todo_write", "read", "write", "edit", "bash", "subagent_spawn", "subagent_fork", "send_message", "peek_agent", "board_commit_fact", "board_recall", "board_doc", "list_agents", "load_skill", "kb_search", "kb_show", "kb_add", "tool_search", "tool_invoke", "list_mcps", "search_mcp_tools", "get_mcp_tool_schema", "call_mcp"].includes(ev.toolName)) {
 		logEvent(`[root-tool] ${ev.toolName} ${JSON.stringify(ev.args ?? {}).slice(0, 220)}`);
 	}
 	if (ev?.type === "tool_execution_end") {
@@ -135,7 +147,7 @@ const unsubSession = await runtime.subscribe(session.id, (ev: any) => {
 		if (details.spilled || details.spillFilePath || details.spilledFilePath) {
 			logEvent(`[spill] tool=${ev.toolName} file=${details.spilledFilePath || details.spillFilePath || "?"} omittedBytes=${details.omittedBytes ?? "?"} originalTokens=${details.originalTokens ?? "?"}`);
 		}
-		if (["tool_invoke", "kb_add", "kb_search", "kb_show", "load_skill", "call_mcp", "get_mcp_tool_schema", "search_mcp_tools", "list_mcps", "bash"].includes(ev.toolName)) {
+		if (["todo_write", "tool_invoke", "kb_add", "kb_search", "kb_show", "load_skill", "call_mcp", "get_mcp_tool_schema", "search_mcp_tools", "list_mcps", "bash"].includes(ev.toolName)) {
 			const text = Array.isArray(ev.result?.content)
 				? ev.result.content.map((c: any) => (typeof c?.text === "string" ? c.text : "")).join("\n")
 				: "";

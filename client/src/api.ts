@@ -49,6 +49,7 @@ import type {
 	SubagentRunTranscript,
 	SubagentSpawnMode,
 	ToolpackView,
+	TreeQuotaPreset,
 	UserPreferences,
 	Workspace,
 	WorkspaceExecStatus,
@@ -627,11 +628,23 @@ export const api = {
 			},
 		),
 
-	listSessions: (wsId: string) =>
-		req<{ sessions: Session[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/sessions`),
+	listSessions: (wsId: string, opts?: { includeArchived?: boolean }) =>
+		req<{ sessions: Session[] }>(
+			`/api/workspaces/${encodeURIComponent(wsId)}/sessions${opts?.includeArchived ? "?includeArchived=1" : ""}`,
+		),
 	createSession: (
 		wsId: string,
-		opts?: string | { title?: string; roleProfile?: string; enableRecommendedToolpacks?: boolean },
+		opts?:
+			| string
+			| {
+					title?: string;
+					roleProfile?: string;
+					enableRecommendedToolpacks?: boolean;
+					treeMaxDepth?: number;
+					treeMaxConcurrency?: number;
+					tree_max_depth?: number;
+					tree_max_concurrency?: number;
+			  },
 	) => {
 		const payload = typeof opts === "string" ? { title: opts } : opts || {};
 		return req<{ session: Session; toolpacks?: ToolpackView[] }>(
@@ -656,6 +669,10 @@ export const api = {
 					archived?: boolean;
 					autonomousPatrol?: boolean;
 					patrolIntervalMs?: number;
+					treeMaxDepth?: number;
+					treeMaxConcurrency?: number;
+					tree_max_depth?: number;
+					tree_max_concurrency?: number;
 			  },
 	) => {
 		const payload =
@@ -676,6 +693,11 @@ export const api = {
 				autonomousPatrol,
 				...(patrolIntervalMs !== undefined ? { patrolIntervalMs } : {}),
 			}),
+		}),
+	setSessionTreeQuota: (sessionId: string, treeMaxDepth: number, treeMaxConcurrency: number) =>
+		req<{ session: Session }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+			method: "PATCH",
+			body: JSON.stringify({ treeMaxDepth, treeMaxConcurrency }),
 		}),
 	searchWorkspaceSessions: (workspaceId: string, query: string) =>
 		req<{ results: SessionSearchHit[] }>(
@@ -712,6 +734,11 @@ export const api = {
 		req<{ preferences: UserPreferences }>("/api/preferences", {
 			method: "PUT",
 			body: JSON.stringify({ preferences: patch }),
+		}),
+	saveTreeQuotaPresets: (treeQuotaPresets: TreeQuotaPreset[]) =>
+		req<{ preferences: UserPreferences }>("/api/preferences", {
+			method: "PUT",
+			body: JSON.stringify({ preferences: { treeQuotaPresets } }),
 		}),
 	deleteSession: (sessionId: string) =>
 		req<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),

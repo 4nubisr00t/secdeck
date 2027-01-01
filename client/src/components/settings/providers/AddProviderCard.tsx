@@ -14,8 +14,16 @@ interface Props {
 
 const ID_RE = /^[a-z0-9][a-z0-9-]*$/;
 
+/** 新增下拉可用预设：DeepSeek 恒排第一；未配置的 deepseek-responses 隐藏，其余保持相对顺序。 */
+export function availablePresetChoices(providers: ProviderSummary[]): ProviderSummary[] {
+	return providers
+		.filter((p) => !p.configured && !p.declared && p.id !== "deepseek-responses")
+		.sort((a, b) => Number(b.id === "deepseek") - Number(a.id === "deepseek"));
+}
+
 export function AddProviderCard({ providers, onCancel, onCreated, onDirtyChange, showToast }: Props) {
-	const firstPreset = providers.find((p) => !p.configured && !p.declared);
+	const availablePresets = availablePresetChoices(providers);
+	const firstPreset = availablePresets[0];
 	const [mode, setMode] = useState<"preset" | "custom">(firstPreset ? "preset" : "custom");
 	// Preset draft
 	const [presetId, setPresetId] = useState(firstPreset?.id || "");
@@ -46,7 +54,6 @@ export function AddProviderCard({ providers, onCancel, onCreated, onDirtyChange,
 		onDirtyChange?.(dirty);
 	}, [dirty, onDirtyChange]);
 
-	const availablePresets = providers.filter((p) => !p.configured && !p.declared);
 	const trimmedCustomId = customId.trim();
 	const idFormatError = trimmedCustomId && !ID_RE.test(trimmedCustomId) ? "只能包含小写字母、数字和连字符（-），且以字母或数字开头" : "";
 	const idDupError = trimmedCustomId && providers.some((p) => p.id === trimmedCustomId) ? `Provider ID「${trimmedCustomId}」已存在，请换一个` : "";
@@ -164,7 +171,7 @@ export function AddProviderCard({ providers, onCancel, onCreated, onDirtyChange,
 							<div className="dsh-advanced-body">
 								<label className="dsh-field">
 									<span className="dsh-field-label">端点地址 (Base URL)</span>
-									<input id="dshPresetBaseUrl" className="input-control dsh-mono" value={presetBaseUrl} placeholder={baseUrlPlaceholder(presetApi)} disabled={busy} onChange={(e) => { setPresetBaseUrl(e.target.value); setPresetTouched(true); }} />
+									<input id="dshPresetBaseUrl" className="input-control dsh-mono" value={presetBaseUrl} placeholder={baseUrlPlaceholder(presetApi, presetId)} disabled={busy} onChange={(e) => { setPresetBaseUrl(e.target.value); setPresetTouched(true); }} />
 								</label>
 								<ModelListEditor models={presetModels} onChange={(next) => { setPresetModels(next); setPresetTouched(true); }} probe={{ id: presetId, baseUrl: presetBaseUrl, api: presetApi, apiKey: presetApiKey.trim() || undefined }} isPreset onReset={resetPresetModels} disabled={busy} onBusyChange={setPresetBusy} />
 							</div>

@@ -2326,6 +2326,23 @@ line.glow-edge-animated {
   clip-path: polygon(0 2px, 100% 0, 100% 100%, 0 calc(100% - 2px));
 }
 
+.ops-node-card.is-rankdir-tb .ops-node-handle.ops-pin-in {
+  top: -5px !important;
+  left: 50% !important;
+  right: auto !important;
+  width: 14px !important;
+  height: 4px !important;
+}
+
+.ops-node-card.is-rankdir-tb .ops-node-handle.ops-pin-out {
+  top: auto !important;
+  bottom: -5px !important;
+  left: 50% !important;
+  right: auto !important;
+  width: 14px !important;
+  height: 4px !important;
+}
+
 .ops-node-card:hover .ops-node-handle,
 .ops-node-card.selected .ops-node-handle,
 .ops-node-card.is-lineage-focus .ops-node-handle {
@@ -2697,15 +2714,15 @@ line.glow-edge-animated {
 /* ── Milestone 5: bipartite causal canvas (● circles / 📁 folders / 3 edge kinds) ── */
 .agent-circle-node {
   position: relative;
-  width: 128px;
-  height: 116px;
+  width: 196px;
+  height: 148px;
   border-radius: 58px 58px 18px 18px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 2px;
-  padding: 8px 6px 6px;
+  padding: 8px 8px 8px;
   background: linear-gradient(165deg, rgba(30, 41, 59, 0.96), rgba(15, 23, 42, 0.96));
   border: 1px solid rgba(148, 163, 184, 0.32);
   box-shadow: 0 6px 18px rgba(2, 6, 23, 0.45);
@@ -2785,7 +2802,7 @@ line.glow-edge-animated {
   line-height: 1.2;
 }
 .agent-circle-label {
-  max-width: 116px;
+  max-width: 172px;
   font-size: 10.5px;
   font-weight: 600;
   color: var(--text);
@@ -2798,7 +2815,7 @@ line.glow-edge-animated {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 116px;
+  max-width: 172px;
 }
 .agent-circle-role-pill {
   font-family: var(--font-mono);
@@ -2811,13 +2828,68 @@ line.glow-edge-animated {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 84px;
+  max-width: 120px;
 }
 .agent-circle-children {
   font-family: var(--font-mono);
   font-size: 9px;
   font-weight: 700;
   color: var(--cyan);
+}
+.agent-circle-pulse {
+  width: 100%;
+  min-width: 0;
+  margin-top: 3px;
+  padding: 3px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.agent-circle-task {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-circle-live {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.agent-circle-live-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-circle-tool-badge {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  color: var(--green, #34d399);
+  border: 1px solid rgba(var(--green-rgb), 0.36);
+  background: rgba(var(--green-rgb), 0.12);
+}
+.agent-circle-pulse[data-pulse-tone="waiting"] .agent-circle-live {
+  color: #fbbf24;
+}
+.agent-circle-pulse[data-pulse-tone="done"] .agent-circle-live {
+  color: #6ee7b7;
+}
+.agent-circle-pulse[data-pulse-tone="failed"] .agent-circle-live {
+  color: #f87171;
 }
 .agent-circle-handle,
 .scope-folder-handle {
@@ -2829,13 +2901,13 @@ line.glow-edge-animated {
 
 .scope-folder-node {
   position: relative;
-  width: 276px;
-  height: 138px;
+  width: 296px;
+  height: 188px;
   border-radius: 10px;
   padding: 14px 12px 10px;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 5px;
   background: linear-gradient(170deg, rgba(49, 46, 20, 0.55), rgba(17, 24, 39, 0.96) 55%);
   border: 1px solid rgba(245, 158, 11, 0.42);
   box-shadow: 0 8px 22px rgba(2, 6, 23, 0.48);
@@ -2919,6 +2991,35 @@ line.glow-edge-animated {
 .scope-pill-flag { color: #fbbf24; border-color: rgba(245, 158, 11, 0.5); }
 .scope-pill-vuln { color: #f87171; border-color: rgba(var(--danger-rgb), 0.45); }
 .scope-pill-help { color: #c4b5fd; border-color: rgba(167, 139, 250, 0.45); }
+.scope-folder-checklist {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.5);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+.scope-folder-check-row {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.scope-folder-check-row.is-running { color: var(--cyan); }
+.scope-folder-check-row.is-waiting { color: #fbbf24; }
+.scope-folder-check-row.is-done { color: #6ee7b7; }
+.scope-folder-check-row.is-help { color: #fbbf24; }
+.scope-folder-check-row.is-dead { color: #f87171; }
+.scope-folder-more {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--text-muted);
+}
 .scope-folder-actions {
   margin-top: auto;
   display: flex;

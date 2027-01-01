@@ -59,13 +59,16 @@ function canonicalMode(mode: string): "spawn" | "fork" {
 	return mode === "fork" ? "fork" : "spawn";
 }
 
-function collectFacts(workspaceId: string): OpsNodeRow[] {
-	return listOpsBoardFacts(workspaceId);
+function collectFacts(workspaceId: string, sessionId?: string | null): OpsNodeRow[] {
+	const all = listOpsBoardFacts(workspaceId);
+	const sid = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : null;
+	if (!sid) return all;
+	return all.filter((n) => n.session_id === sid);
 }
 
 export function renderWarBoard(workspaceId: string, sessionId: string, now = Date.now()): string {
 	const runs = readRunRowsBySession(sessionId);
-	const facts = collectFacts(workspaceId);
+	const facts = collectFacts(workspaceId, sessionId);
 	const activeByRun = new Map(listActiveNodes().map((a) => [a.runId, a]));
 	const flagCounts = { recorded: 0, submitted: 0, rejected: 0 };
 	let openProofGaps = 0;
@@ -154,7 +157,7 @@ export function summarizeWarBoard(workspaceId: string, sessionId: string, now = 
 	const text = renderWarBoard(workspaceId, sessionId, now);
 	const runs = readRunRowsBySession(sessionId);
 	const active = listActiveNodes();
-	const facts = collectFacts(workspaceId);
+	const facts = collectFacts(workspaceId, sessionId);
 	let recorded = 0;
 	let submitted = 0;
 	let rejected = 0;

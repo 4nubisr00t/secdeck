@@ -142,8 +142,8 @@ const ALL_MAIN_TOOL_GROUPS: ToolGroup[] = [
 ];
 
 /**
- * Core direct tool table: read/write/edit/bash + six tree primitives + board/load_skill/kb primitives
- * (17 base tools; with 2 search meta tools + up to 4 lazy MCP primitives the active table stays <= 24).
+ * Core direct tool table: read/write/edit/bash + six tree primitives + board/load_skill/kb/todo primitives
+ * (19 base tools; with 2 search meta tools + up to 4 lazy MCP primitives the active table stays <= 25).
  * Secondary tools (pty, bg, web, browser, toolpack, ops canvas) remain lazy via tool_search/tool_invoke.
  */
 const LEAN_RUNTIME_DIRECT_NAMES = new Set<string>([
@@ -165,6 +165,7 @@ const LEAN_RUNTIME_DIRECT_NAMES = new Set<string>([
 	"kb_search",
 	"kb_show",
 	"kb_add",
+	"todo_write",
 ]);
 
 export class AgentSessionFactory {
@@ -292,6 +293,7 @@ export class AgentSessionFactory {
 				sessionId: opts.sessionId,
 				runId: opts.subagentRunId,
 				workspaceRootDir: ws.root_dir,
+				isRoot: opts.mode === "main",
 				execBackend: ws.exec_backend || "host",
 				wslDistro: execCfg.wslDistro,
 				dockerContainer: execCfg.dockerContainer,
@@ -397,11 +399,12 @@ export class AgentSessionFactory {
 					opsGraph: this.deps.opsGraph,
 					broadcast: (ev) => this.deps.broadcastWorkspaceEvent(ws.id, ev),
 				}),
-				createBoardRecallTool({ workspaceId: ws.id, runId: opts.subagentRunId }),
-				createBoardDocTool({ workspaceId: ws.id }),
+				createBoardRecallTool({ workspaceId: ws.id, runId: opts.subagentRunId, sessionId: opts.sessionId }),
+				createBoardDocTool({ workspaceId: ws.id, sessionId: opts.sessionId }),
 				createBoardTransferIntelTool({
 					workspaceId: ws.id,
 					runId: opts.subagentRunId,
+					sessionId: opts.sessionId,
 					opsGraph: this.deps.opsGraph,
 					broadcast: (ev) => this.deps.broadcastWorkspaceEvent(ws.id, ev),
 				}),

@@ -5,7 +5,7 @@ import { Type } from "typebox";
 import { filterToolOutputText } from "./runtime/tool-output-spill.js";
 
 const DEFAULT_DIRECT_MCP_LIMIT = 4;
-export const MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS = 24;
+export const MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS = 25;
 
 export interface ToolSearchPartition {
 	/** Tools exposed directly in the model's active tool list. */
@@ -64,7 +64,7 @@ export function scoreToolMatch(tool: { name: string; description?: string; label
 }
 
 /**
- * Keeps the active direct tool table lean (<= 24 tools including search meta/MCP lazy primitives) while exposing
+ * Keeps the active direct tool table lean (<= 25 tools including search meta/MCP lazy primitives) while exposing
  * ALL domain, browser, legacy, and MCP tools on demand via `tool_search` + `tool_invoke`.
  * Protects LLM prompt cache stability, tool-selection accuracy, and context budget.
  */

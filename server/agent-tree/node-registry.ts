@@ -10,8 +10,10 @@ import {
 	listSubagentRunsBySession,
 	updateSubagentRun,
 } from "../db.js";
+import { SAFETY_MAX_DEPTH } from "./tree-quota.js";
 
-export const MAX_ORCHESTRATION_DEPTH = 5;
+/** Legacy alias kept for existing callers; M6A's runaway safety ceiling is SAFETY_MAX_DEPTH (12). */
+export const MAX_ORCHESTRATION_DEPTH = SAFETY_MAX_DEPTH;
 
 export interface NodeUsage {
 	inputTokens: number;
@@ -29,6 +31,15 @@ export interface AgentMailMessage {
 	content: string;
 	kind: "message" | "help" | "report" | "wake" | "completion";
 	createdAt: number;
+}
+
+export interface LivePulse {
+	taskSnippet: string;
+	toolName?: string;
+	toolBrief?: string;
+	latestText?: string;
+	turns: number;
+	startedAt: number;
 }
 
 export interface ActiveNodeHandle {
@@ -50,6 +61,7 @@ export interface ActiveNodeHandle {
 	lastFactAt: number;
 	lastMeaningfulAt: number;
 	lastSubBranchAt: number;
+	livePulse?: LivePulse;
 	status: "running" | "inactive";
 	aborted: boolean;
 	interrupted: boolean;
@@ -82,6 +94,7 @@ export interface NodeRuntimeStats {
 	lastFactAt: number;
 	lastMeaningfulAt: number;
 	lastSubBranchAt: number;
+	livePulse?: LivePulse;
 	usage: NodeUsage;
 }
 
@@ -159,6 +172,7 @@ function runtimeFromHandle(h: ActiveNodeHandle): NodeRuntimeStats {
 		lastFactAt: h.lastFactAt,
 		lastMeaningfulAt: h.lastMeaningfulAt,
 		lastSubBranchAt: h.lastSubBranchAt,
+		...(h.livePulse ? { livePulse: { ...h.livePulse } } : {}),
 		usage: h.usage,
 	};
 }

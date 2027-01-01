@@ -507,7 +507,7 @@ test("Runtime guards: uncapped productive calls + duplicate loop detector + tool
 		includeBlackboard: true,
 		toolpackManager: runtime.toolpackManager,
 	});
-	assert.match(staticPrompt, /parent_child_duality_discipline/);
+	assert.match(staticPrompt, /role_discipline role="tree-node"/);
 	assert.match(staticPrompt, /父子二象树形协作纪律/);
 	assert.match(staticPrompt, /Flag 回写/);
 

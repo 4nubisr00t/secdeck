@@ -93,6 +93,8 @@ export interface SessionRow {
 	role_profile: string;
 	autonomous_patrol: number;
 	patrol_interval_ms: number;
+	tree_max_depth: number;
+	tree_max_concurrency: number;
 	archived: number;
 	created_at: number;
 	updated_at: number;

@@ -5,6 +5,11 @@ import type { Api, Model } from "@mariozechner/pi-ai";
 import type { AuthStorage, ModelRegistry } from "@mariozechner/pi-coding-agent";
 import { PI_AGENT_DIR } from "./config.js";
 import {
+	DEFAULT_TREE_QUOTA_PRESETS,
+	normalizeTreeQuotaPresets,
+	type TreeQuotaPreset,
+} from "./agent-tree/tree-quota.js";
+import {
 	deleteEnabledModelRow,
 	deleteProviderConfig,
 	getAppSetting,
@@ -100,6 +105,7 @@ export interface UserPreferences {
 	pinnedModels: string[];
 	compactThresholdPct: number;
 	webSearchEnabled: boolean;
+	treeQuotaPresets: TreeQuotaPreset[];
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -109,6 +115,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
 	pinnedModels: [],
 	compactThresholdPct: 82,
 	webSearchEnabled: true,
+	treeQuotaPresets: normalizeTreeQuotaPresets(DEFAULT_TREE_QUOTA_PRESETS),
 };
 
 const USER_PREFERENCES_SETTING_KEY = "user_preferences";
@@ -131,7 +138,8 @@ function normalizeUserPreferences(raw: unknown): UserPreferences {
 		typeof rec.webSearchEnabled === "boolean"
 			? rec.webSearchEnabled
 			: DEFAULT_USER_PREFERENCES.webSearchEnabled;
-	return { theme, defaultLayoutMode, defaultModel, pinnedModels, compactThresholdPct, webSearchEnabled };
+	const treeQuotaPresets = normalizeTreeQuotaPresets(rec.treeQuotaPresets);
+	return { theme, defaultLayoutMode, defaultModel, pinnedModels, compactThresholdPct, webSearchEnabled, treeQuotaPresets };
 }
 
 export function getUserPreferences(): UserPreferences {
@@ -866,6 +874,7 @@ export class ProviderManager {
 
 	deleteProvider(authStorage: AuthStorage, modelRegistry: ModelRegistry, id: string): boolean {
 		const ok = deleteProviderConfig(id);
+		authStorage.removeRuntimeApiKey(id);
 		writeProbeStatus(id, null);
 		modelRegistry.unregisterProvider(id);
 		this.applyToRegistry(authStorage, modelRegistry);

@@ -8,7 +8,6 @@ import {
 	sendMessageToAgent,
 } from "./node-launcher.js";
 import {
-	MAX_ORCHESTRATION_DEPTH,
 	getActiveNode,
 	getNodeRuntimeStats,
 	interruptRegisteredAgent,
@@ -37,9 +36,6 @@ function renderHandleText(label: string, result: Awaited<ReturnType<typeof launc
 }
 
 export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] {
-	const currentDepth = deps.depth ?? 0;
-	if (currentDepth >= MAX_ORCHESTRATION_DEPTH) return [];
-
 	const spawnTool = defineTool({
 		name: "subagent_spawn",
 		label: "Spawn Subagent",
@@ -59,6 +55,9 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				Type.String({ description: "new（开辟子房间，独立 Scope）| inherit（共享当前 Scope）。Root 默认 new，子节点默认 inherit。" }),
 			),
 			scope_title: Type.Optional(Type.String({ description: "board_scope='new' 时子房间的标题（默认沿用 label）。" })),
+			child_max_concurrency: Type.Optional(
+				Type.Number({ description: "可选：给本次新开的子树设置并发上限（1..16）；沿子树继承 Math.min，且不可突破会话总上限。会话不限时也可传 1 将单容器战区强制串行。" }),
+			),
 			anchor_fact_id: Type.Optional(
 				Type.String({ description: "可选：显式指定锚点 Fact ID（须属于当前父 Scope）；不传则自动取父节点最新 Fact，没有则诚实锚在父圆圈，绝不伪造空方框。" }),
 			),
@@ -77,6 +76,7 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				async: params.run_in_background !== false,
 				boardScope: params.board_scope,
 				scope_title: params.scope_title,
+				child_max_concurrency: params.child_max_concurrency,
 				anchorFactId: params.anchor_fact_id ?? null,
 				signal,
 			});

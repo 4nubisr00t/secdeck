@@ -9,7 +9,16 @@ export const API_PROTOCOL_OPTIONS = [
 	{ value: "anthropic-messages", label: "Anthropic Messages" },
 ] as const;
 
-export function baseUrlPlaceholder(api: string): string {
+/** DeepSeek 官方双协议端点：OpenAI Chat Completions 与 Anthropic Messages。 */
+export const DEEPSEEK_API_PROTOCOL_OPTIONS = [
+	{ value: "openai-completions", label: "OpenAI Chat Completions" },
+	{ value: "anthropic-messages", label: "Anthropic Messages" },
+] as const;
+
+export function baseUrlPlaceholder(api: string, providerId?: string): string {
+	if (providerId === "deepseek" || providerId === "deepseek-responses") {
+		return api === "anthropic-messages" ? "https://api.deepseek.com/anthropic" : "https://api.deepseek.com";
+	}
 	return api === "anthropic-messages" ? "https://gateway.example" : "https://gateway.example/v1";
 }
 
@@ -31,6 +40,11 @@ export function isValidHttpUrlClient(raw: string): boolean {
 	}
 }
 
+/** 模型草稿指纹：忽略仅客户端的 _uid，避免挂载即误判为已修改。 */
+function modelsFingerprint(models: ModelDraft[]): string {
+	return JSON.stringify(models, (key, value) => (key === "_uid" ? undefined : value));
+}
+
 interface Props {
 	provider: ProviderSummary;
 	onCancel: () => void;
@@ -47,7 +61,7 @@ export function ProviderEditorCard({ provider, onCancel, onSaved, onRefresh, onD
 	const [apiProtocol, setApiProtocol] = useState(provider.api);
 	const [baseUrl, setBaseUrl] = useState(provider.baseUrl);
 	const [models, setModels] = useState<ModelDraft[]>(() => modelsFromProvider(provider));
-	const [initialModels] = useState(() => JSON.stringify(modelsFromProvider(provider)));
+	const [initialModels] = useState(() => modelsFingerprint(models));
 	const [saving, setSaving] = useState(false);
 	const [resetting, setResetting] = useState(false);
 	const [error, setError] = useState<string | null>(null);
@@ -57,12 +71,17 @@ export function ProviderEditorCard({ provider, onCancel, onSaved, onRefresh, onD
 		displayName !== provider.displayName ||
 		apiProtocol !== provider.api ||
 		baseUrl !== provider.baseUrl ||
-		JSON.stringify(models) !== initialModels;
+		modelsFingerprint(models) !== initialModels;
 	useEffect(() => {
 		onDirtyChange?.(dirty);
 	}, [dirty, onDirtyChange]);
 
 	const busy = saving || resetting;
+	const protocolOptions = provider.declared
+		? API_PROTOCOL_OPTIONS
+		: provider.id === "deepseek"
+			? DEEPSEEK_API_PROTOCOL_OPTIONS
+			: null;
 
 	async function handleSave() {
 		if (busy) return;
@@ -148,25 +167,29 @@ export function ProviderEditorCard({ provider, onCancel, onSaved, onRefresh, onD
 			</button>
 			{showAdvanced && (
 				<div className="dsh-advanced-body">
-					{provider.declared && (
+					{(provider.declared || protocolOptions) && (
 						<div className="dsh-form-grid">
-							<label className="dsh-field">
-								<span className="dsh-field-label">显示名称</span>
-								<input className="input-control" value={displayName} disabled={busy} onChange={(e) => setDisplayName(e.target.value)} />
-							</label>
-							<label className="dsh-field">
-								<span className="dsh-field-label">API 协议</span>
-								<select className="select-control" value={apiProtocol} disabled={busy} onChange={(e) => setApiProtocol(e.target.value)}>
-									{API_PROTOCOL_OPTIONS.map((opt) => (
-										<option key={opt.value} value={opt.value}>{opt.label}</option>
-									))}
-								</select>
-							</label>
+							{provider.declared && (
+								<label className="dsh-field">
+									<span className="dsh-field-label">显示名称</span>
+									<input className="input-control" value={displayName} disabled={busy} onChange={(e) => setDisplayName(e.target.value)} />
+								</label>
+							)}
+							{protocolOptions && (
+								<label className="dsh-field">
+									<span className="dsh-field-label">API 协议</span>
+									<select id={`dshProviderApi-${provider.id}`} className="select-control" value={apiProtocol} disabled={busy} onChange={(e) => setApiProtocol(e.target.value)}>
+										{protocolOptions.map((opt) => (
+											<option key={opt.value} value={opt.value}>{opt.label}</option>
+										))}
+									</select>
+								</label>
+							)}
 						</div>
 					)}
 					<label className="dsh-field">
 						<span className="dsh-field-label">端点地址 (Base URL)</span>
-						<input className="input-control dsh-mono" value={baseUrl} placeholder={baseUrlPlaceholder(apiProtocol)} disabled={busy} onChange={(e) => setBaseUrl(e.target.value)} />
+						<input id={`dshProviderBaseUrl-${provider.id}`} className="input-control dsh-mono" value={baseUrl} placeholder={baseUrlPlaceholder(apiProtocol, provider.id)} disabled={busy} onChange={(e) => setBaseUrl(e.target.value)} />
 					</label>
 					<ModelListEditor
 						models={models}

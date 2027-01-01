@@ -33,16 +33,24 @@ export function emitWorkspaceEvent(deps: SubagentRunnerDeps, workspaceId: string
 }
 
 export function emitGraphUpdated(deps: SubagentRunnerDeps, workspaceId: string): void {
+	const sessionId =
+		typeof deps.parentSessionId === "string" && deps.parentSessionId.trim()
+			? deps.parentSessionId.trim()
+			: null;
 	let graph: unknown;
 	try {
-		graph = opsGraphManager.getWorkspaceGraph(workspaceId);
+		graph = sessionId
+			? opsGraphManager.getWorkspaceGraph(workspaceId, { sessionId, scopeMode: "session" })
+			: opsGraphManager.getWorkspaceGraph(workspaceId);
 	} catch {
 		graph = undefined;
 	}
 	emitWorkspaceEvent(
 		deps,
 		workspaceId,
-		graph ? { type: "ops_graph_updated", workspaceId, graph } : { type: "ops_graph_updated", workspaceId },
+		graph
+			? { type: "ops_graph_updated", workspaceId, ...(sessionId ? { sessionId } : {}), graph }
+			: { type: "ops_graph_updated", workspaceId, ...(sessionId ? { sessionId } : {}) },
 	);
 }
 

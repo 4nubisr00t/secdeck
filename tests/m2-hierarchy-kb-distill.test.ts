@@ -92,8 +92,8 @@ after(async () => {
 	}
 });
 
-test("Recursive agent tree + runaway depth ceiling: canonical subagent tools branch recursively up to MAX_ORCHESTRATION_DEPTH", async () => {
-	assert.equal(subMod.MAX_ORCHESTRATION_DEPTH, 5);
+test("Recursive agent tree + runaway depth ceiling: tool set is depth-invariant and ceiling is enforced at launch", async () => {
+	assert.equal(subMod.MAX_ORCHESTRATION_DEPTH, 12);
 
 	const ws = dbMod.listWorkspaces()[0];
 	assert.ok(ws);
@@ -121,13 +121,17 @@ test("Recursive agent tree + runaway depth ceiling: canonical subagent tools bra
 	assert.ok(depth1Names.includes("subagent_spawn"));
 	assert.ok(depth1Names.includes("subagent_fork"));
 
-	// Recursive tree ("一体两面"): depth-2 worker STILL receives subagent_spawn/subagent_fork,
-	// while the runaway safety ceiling (MAX_ORCHESTRATION_DEPTH = 5) stops infinite recursion cleanly.
+	// Recursive tree ("一体两面"): every depth receives the same six tools (including send_message);
+	// M6A moved depth/quota enforcement from tool visibility into launchNodeBranchSubagent.
 	const depth2Names = subMod.createSubagentTools(makeDeps(2)).map((t) => t.name);
 	assert.ok(depth2Names.includes("subagent_spawn"), "Depth-2 Worker can recursively spawn child branches");
 
 	const depthCeilingTools = subMod.createSubagentTools(makeDeps(subMod.MAX_ORCHESTRATION_DEPTH));
-	assert.equal(depthCeilingTools.length, 0, "Agents at runaway recursion ceiling must receive 0 spawning tools");
+	assert.deepEqual(
+		depthCeilingTools.map((t) => t.name),
+		depth0Names,
+		"tool definitions stay identical at every depth so fork KV-cache and parent reporting remain intact",
+	);
 });
 
 test("Role-tiered Skill index & Pack-as-Pure-Router: starter=0, leader<=12, worker<=2, normal session has 0 pack prose", () => {

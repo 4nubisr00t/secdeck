@@ -28,8 +28,10 @@ import {
 	computeFlowLayout,
 	computeLineageFocus,
 	computeScopeBreadcrumb,
+	computeScopeChecklists,
 	computeScopeStatsById,
 	extractOpsGraph,
+	type FlowRankDir,
 	filterGraphForView,
 	isNodeLive,
 	NODE_WIDTH,
@@ -209,6 +211,7 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		[opsGraph, activeScopeId, expandedScopeIds],
 	);
 	const scopeStats = useMemo(() => computeScopeStatsById(opsGraph), [opsGraph]);
+	const scopeChecklists = useMemo(() => computeScopeChecklists(opsGraph), [opsGraph]);
 	const scopePath = useMemo(() => computeScopeBreadcrumb(opsGraph, activeScopeId), [opsGraph, activeScopeId]);
 	const filteredRaw = useMemo(
 		() =>
@@ -296,9 +299,11 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	);
 
 	const narrowCanvas = canvasWidth > 0 && canvasWidth < 720;
+	// Split / half-screen or narrow viewport -> vertical TB tree; expanded fullscreen canvas -> horizontal LR.
+	const rankdir: FlowRankDir = (workspaceMode === "split" && !opsFullscreen) || narrowCanvas ? "TB" : "LR";
 	const flowLayout = useMemo(
-		() => computeFlowLayout(filteredRaw.nodes, filteredRaw.edges, narrowCanvas ? "TB" : "LR"),
-		[filteredRaw, narrowCanvas],
+		() => computeFlowLayout(filteredRaw.nodes, filteredRaw.edges, rankdir),
+		[filteredRaw, rankdir],
 	);
 
 	const flowElements = useMemo(() => {
@@ -309,12 +314,14 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 			onToggleExpandScope: (scopeId) => toggleExpandScope(scopeId),
 			onEnterScope: (scopeId) => enterScope(scopeId),
 			scopeStats,
+			rankdir,
+			scopeChecklists,
 		});
-	}, [filteredRaw, flowLayout, layoutSeed, handleToggleGroupCollapse, activeScopeId, expandedScopeIds, scopePath, scopeStats, toggleExpandScope, enterScope]);
+	}, [filteredRaw, flowLayout, layoutSeed, handleToggleGroupCollapse, activeScopeId, expandedScopeIds, scopePath, scopeStats, scopeChecklists, rankdir, toggleExpandScope, enterScope]);
 
 	const expectedGraphKey = makeOpsGraphKey(activeWsId, opsGraphScope, activeSessionId);
 	const isGraphSynced = Boolean(opsGraph && expectedGraphKey && opsGraphOwnerKey === expectedGraphKey);
-	const graphContextKey = `${expectedGraphKey || "none"}:${opsViewMode}:${narrowCanvas ? "TB" : "LR"}`;
+	const graphContextKey = `${expectedGraphKey || "none"}:${opsViewMode}:${rankdir}:${activeScopeId || "root"}:${[...expandedScopeIds].sort().join(",")}`;
 
 	const layoutBounds = useMemo(() => {
 		if (flowElements.nodes.length === 0) return null;
@@ -504,7 +511,7 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 				<div className="ops-graph-pane" hidden={isBrowserPane}>
 				{opsOpen && opsGraph && activeWsId ? (
 					<div className="ops-workspace-split">
-						<div className="ops-canvas-stage" ref={canvasStageRef}>
+						<div className="ops-canvas-stage" ref={canvasStageRef} data-rankdir={rankdir}>
 							<div
 								className="ops-canvas-wrap"
 								ref={canvasWrapRef}
