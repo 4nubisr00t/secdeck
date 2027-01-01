@@ -696,30 +696,29 @@ export class ProviderManager {
 	}
 
 	listChatModels(modelRegistry: ModelRegistry): ModelSummary[] {
-		this.ensureSeededFromPiConfig(modelRegistry);
-		const enabledRows = listEnabledModelRows(true);
-		const dbConfigs = new Set(listProviderConfigs().map((c) => c.id));
-		return enabledRows.map((row) => {
-			const reg = modelRegistry.find(row.provider, row.model_id);
-			const preset = findPreset(row.provider);
-			const hasAuth =
-				(preset?.authType === "none" && dbConfigs.has(row.provider)) ||
-				(reg ? modelRegistry.hasConfiguredAuth(reg) : dbConfigs.has(row.provider));
-			return {
-				provider: row.provider,
-				id: row.model_id,
-				name: row.display_name || reg?.name || row.model_id,
-				reasoning: reg ? Boolean(reg.reasoning) : Boolean(row.reasoning),
-				input:
-					reg && Array.isArray(reg.input) && reg.input.length > 0
-						? reg.input
-						: row.vision
-							? ["text", "image"]
-							: inferVisionSupport(row.model_id, row.provider),
-				contextWindow: reg?.contextWindow ?? row.context_window ?? 128_000,
-				hasAuth,
-			};
-		});
+		const summaries = this.getProvidersSummary(modelRegistry);
+		const out: ModelSummary[] = [];
+		const seen = new Set<string>();
+		for (const p of summaries) {
+			if (!p.configured) continue;
+			for (const m of p.models) {
+				const key = `${p.id}::${m.id}`;
+				if (seen.has(key)) continue;
+				seen.add(key);
+				const reg = modelRegistry.find(p.id, m.id);
+				const hasAuth = Boolean(p.hasKey || (reg && modelRegistry.hasConfiguredAuth(reg)));
+				out.push({
+					provider: p.id,
+					id: m.id,
+					name: m.name || reg?.name || m.id,
+					reasoning: Boolean(m.reasoning ?? reg?.reasoning),
+					input: m.vision ? ["text", "image"] : ["text"],
+					contextWindow: m.contextWindow ?? reg?.contextWindow ?? 128_000,
+					hasAuth,
+				});
+			}
+		}
+		return out;
 	}
 
 	upsertProvider(

@@ -43,7 +43,7 @@ export function modelsFromProvider(provider: ProviderSummary | undefined): Model
 		maxTokens: m.maxTokens,
 		reasoning: Boolean(m.reasoning),
 		vision: Boolean(m.vision),
-		enabled: m.enabled !== false,
+		enabled: true,
 	}));
 }
 export function toModelSaveInputs(models: ModelDraft[]): ProviderModelSaveInput[] {
@@ -54,7 +54,7 @@ export function toModelSaveInputs(models: ModelDraft[]): ProviderModelSaveInput[
 		maxTokens: m.maxTokens,
 		reasoning: Boolean(m.reasoning),
 		vision: Boolean(m.vision),
-		enabled: m.enabled !== false,
+		enabled: true,
 	}));
 }
 export function validateModelDrafts(models: ModelDraft[]): string | undefined {

@@ -245,9 +245,21 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 		onSelectThinking,
 	} = props;
 
-	// Pinned models live in the global workbench store (parallel W1-A contract).
+	// Pinned models & live provider display names from the global workbench store.
 	const pinnedModels = useWorkbenchStore((s) => s.pinnedModels);
 	const togglePinnedModel = useWorkbenchStore((s) => s.togglePinnedModel);
+	const providers = useWorkbenchStore((s) => s.providers);
+
+	const providerNameMap = useMemo(() => {
+		const map = new Map<string, string>();
+		for (const p of providers) {
+			if (p.id && p.displayName) map.set(p.id, p.displayName);
+		}
+		return map;
+	}, [providers]);
+
+	const resolveProviderLabel = (providerId: string): string =>
+		providerNameMap.get(providerId) || providerLabel(providerId);
 
 	const [open, setOpen] = useState(false);
 	const [query, setQuery] = useState("");
@@ -281,7 +293,7 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 				: "选择模型";
 
 	const triggerTitle = currentModel
-		? `${currentModel.name || currentModel.id}（${providerLabel(currentModel.provider)}）`
+		? `${currentModel.name || currentModel.id}（${resolveProviderLabel(currentModel.provider)}）`
 		: noAvailableModels
 			? "尚未配置可用模型，点击前往配置"
 			: hasSelection
@@ -297,10 +309,10 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 				m.id.toLowerCase().includes(q) ||
 				name.includes(q) ||
 				m.provider.toLowerCase().includes(q) ||
-				providerLabel(m.provider).toLowerCase().includes(q)
+				resolveProviderLabel(m.provider).toLowerCase().includes(q)
 			);
 		});
-	}, [availableModels, query]);
+	}, [availableModels, query, providerNameMap]);
 
 	const pinnedSet = useMemo(
 		() => new Set(Array.isArray(pinnedModels) ? pinnedModels : []),
@@ -521,7 +533,7 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 				<span className="model-popover-item-main">
 					<span className="model-popover-item-name">{displayName}</span>
 					<span className="model-popover-item-provider">
-						{providerLabel(m.provider)} · {m.id}
+						{resolveProviderLabel(m.provider)} · {m.id}
 					</span>
 				</span>
 				<span className="model-popover-item-badges">
@@ -590,7 +602,7 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 					</span>
 					{currentModel && (
 						<span className="model-trigger-provider">
-							{providerLabel(currentModel.provider)}
+							{resolveProviderLabel(currentModel.provider)}
 						</span>
 					)}
 					<ChevronsUpDown
@@ -699,7 +711,7 @@ export function ModelPickerPopover(props: ModelPickerPopoverProps): React.ReactE
 								{providerGroups.map((group) => (
 									<div key={group.provider} className="model-popover-group">
 										<div className="model-popover-group-label">
-											<span>{providerLabel(group.provider)}</span>
+											<span>{resolveProviderLabel(group.provider)}</span>
 											<span>{group.models.length}</span>
 										</div>
 										{group.models.map(renderModelItem)}
