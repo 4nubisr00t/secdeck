@@ -35,8 +35,8 @@ interface NavItemDef {
 const NAV_ITEMS: NavItemDef[] = [
 	{
 		id: "providers",
-		label: "模型与路由",
-		keywords: "provider model runtime scheduler concurrency budget trace cache critic routing 模型 供应商 api key deepseek anthropic ollama 路由 并发 调度 评测",
+		label: "模型供应商",
+		keywords: "provider model runtime scheduler concurrency budget trace cache 模型 供应商 api key deepseek anthropic ollama 中转站 并发 调度 评测",
 		icon: Plug,
 	},
 	{
@@ -87,14 +87,11 @@ export function SettingsModalShell() {
 
 	const workspaces = useWorkbenchStore((s) => s.workspaces);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
-	const models = useWorkbenchStore((s) => s.models);
 	const providers = useWorkbenchStore((s) => s.providers);
-	const modelRouting = useWorkbenchStore((s) => s.modelRouting);
 	const browserState = useWorkbenchStore((s) => s.browserState);
 
 	const setWorkspaces = useWorkbenchStore((s) => s.setWorkspaces);
 	const setProvidersAndModels = useWorkbenchStore((s) => s.setProvidersAndModels);
-	const setModelRouting = useWorkbenchStore((s) => s.setModelRouting);
 	const setBrowserState = useWorkbenchStore((s) => s.setBrowserState);
 
 	const [searchQuery, setSearchQuery] = useState("");
@@ -382,10 +379,7 @@ export function SettingsModalShell() {
 								{providersSubTab === "models" ? (
 									<ProvidersSettingsPanel
 										providers={providers}
-										models={models}
-										modelRouting={modelRouting}
 										setProvidersAndModels={setProvidersAndModels}
-										setModelRouting={setModelRouting}
 										showToast={showToast}
 										onDirtyChange={handleDirtyChange}
 									/>

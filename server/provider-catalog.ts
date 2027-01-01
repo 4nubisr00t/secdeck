@@ -32,6 +32,75 @@ export interface CatalogModelDef {
 	vision?: boolean;
 }
 
+export interface ProviderModelInput {
+	modelId: string;
+	displayName?: string;
+	contextWindow?: number;
+	maxTokens?: number;
+	reasoning?: boolean;
+	vision?: boolean;
+	enabled?: boolean;
+}
+
+/** Validate a user-typed API key the way DSH does: trimmed printable ASCII only, no env-line or quoted paste. */
+export function validateApiKeyInput(raw: string | undefined | null): string | undefined {
+	if (raw === undefined || raw === null) return undefined;
+	const trimmed = String(raw).trim();
+	if (!trimmed) return undefined;
+	if (isMaskedSecretValue(trimmed)) return undefined;
+	if (/^[A-Za-z_][A-Za-z0-9_]*\s*=/.test(trimmed)) return "API 密钥格式无效：请直接粘贴密钥本身，不要包含 NAME= 前缀";
+	if (/^["'`]|["'`]$/.test(trimmed)) return "API 密钥格式无效：请去掉首尾的引号";
+	if (!/^[\x21-\x7E]+$/.test(trimmed)) {
+		return "API 密钥格式无效：只能包含可打印 ASCII 字符（不能含空格、换行、制表符或中文）";
+	}
+	return undefined;
+}
+
+export function isValidHttpUrl(raw: string): boolean {
+	try {
+		const parsed = new URL(raw);
+		return (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
+	} catch {
+		return false;
+	}
+}
+
+export function validateProviderModels(raw: unknown): ProviderModelInput[] {
+	if (!Array.isArray(raw)) throw new Error("models 必须是模型数组");
+	const seen = new Set<string>();
+	const out: ProviderModelInput[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== "object") throw new Error("模型条目格式无效");
+		const rec = item as Record<string, unknown>;
+		const modelId = typeof rec.modelId === "string" ? rec.modelId.trim() : "";
+		if (!modelId) throw new Error("模型 ID 不能为空");
+		if (seen.has(modelId)) throw new Error(`模型 ID 重复：${modelId}`);
+		seen.add(modelId);
+		const capacityFields: Array<[string, string]> = [
+			["contextWindow", "上下文窗口"],
+			["maxTokens", "最大输出 Token"],
+		];
+		for (const [field, label] of capacityFields) {
+			const value = rec[field];
+			if (value !== undefined && value !== null) {
+				if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+					throw new Error(`${label}必须为正整数（模型 ${modelId}）`);
+				}
+			}
+		}
+		out.push({
+			modelId,
+			displayName: typeof rec.displayName === "string" ? rec.displayName.trim() : undefined,
+			contextWindow: rec.contextWindow as number | undefined,
+			maxTokens: rec.maxTokens as number | undefined,
+			reasoning: rec.reasoning === undefined ? undefined : Boolean(rec.reasoning),
+			vision: rec.vision === undefined ? undefined : Boolean(rec.vision),
+			enabled: rec.enabled === undefined ? undefined : Boolean(rec.enabled),
+		});
+	}
+	return out;
+}
+
 export type ProbeDiagnosisCode =
 	| "ok"
 	| "auth_invalid"
@@ -963,7 +1032,7 @@ const NON_CHAT_MODEL_RE = /(?:^|\/|-)(?:embedding|embed|bge-|rerank|whisper|tts|
  * Normalize remote `/models` response payloads across OpenAI, Anthropic, and Gemini wire formats,
  * then enrich with known 2026 catalog defaults.
  */
-export function normalizeRemoteModels(provider: string, payload: unknown, api: string): CatalogModelDef[] {
+export function normalizeRemoteModels(provider: string, payload: unknown, api: string, mergeCatalog = true): CatalogModelDef[] {
 	const knownMap = new Map(
 		(DEFAULT_PROVIDER_MODELS[provider] || []).map((m) => [m.id.toLowerCase(), m]),
 	);
@@ -1058,10 +1127,13 @@ export function normalizeRemoteModels(provider: string, payload: unknown, api: s
 		});
 	}
 
-	// Merge any curated defaults not returned by remote endpoint (e.g. coding-plan aliases)
-	for (const def of DEFAULT_PROVIDER_MODELS[provider] || []) {
-		if (!deduped.has(def.id)) {
-			deduped.set(def.id, { ...def });
+	// Merge any curated defaults not returned by remote endpoint (e.g. coding-plan aliases).
+	// Read-only discovery passes mergeCatalog=false so candidates mirror the endpoint exactly.
+	if (mergeCatalog) {
+		for (const def of DEFAULT_PROVIDER_MODELS[provider] || []) {
+			if (!deduped.has(def.id)) {
+				deduped.set(def.id, { ...def });
+			}
 		}
 	}
 

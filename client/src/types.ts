@@ -493,12 +493,30 @@ export interface ProviderSummary {
 	hasKey: boolean;
 	maskedKey: string;
 	headers: Record<string, string>;
+	/** Provider row the user has configured (saved config, auth, or real model rows). */
+	configured: boolean;
+	/** Hand-declared relay/custom API (not a built-in preset). */
+	declared: boolean;
+	/** True when SQLite enabled_models holds the authoritative rows for this provider. */
+	modelsOverridden: boolean;
+	/** @deprecated use configured */
 	isConfigured: boolean;
+	/** @deprecated use declared */
 	isCustom: boolean;
 	hint?: string;
 	discoveredAt: number | null;
 	probeStatus?: ProviderProbeStatus | null;
 	models: ProviderModelView[];
+}
+
+export interface ProviderModelSaveInput {
+	modelId: string;
+	displayName?: string;
+	contextWindow?: number;
+	maxTokens?: number;
+	reasoning?: boolean;
+	vision?: boolean;
+	enabled?: boolean;
 }
 
 export interface ProviderTestResult {
@@ -543,7 +561,7 @@ export interface ProviderFetchModelsResult {
 		reasoning?: boolean;
 		vision?: boolean;
 	}>;
-	providers: ProviderSummary[];
+	providers?: ProviderSummary[];
 }
 
 export interface McpPreset {

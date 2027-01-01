@@ -3,7 +3,6 @@ import {
 	Activity,
 	Cpu,
 	Gauge,
-	GitBranch,
 	RefreshCw,
 	Save,
 	ShieldAlert,
@@ -24,8 +23,6 @@ function formatDuration(ms: number): string {
 export function RuntimeTelemetryTab() {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const models = useWorkbenchStore((s) => s.models);
-	const modelRouting = useWorkbenchStore((s) => s.modelRouting);
-	const setModelRouting = useWorkbenchStore((s) => s.setModelRouting);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 
 	const [data, setData] = useState<SchedulerData | null>(null);
@@ -39,35 +36,10 @@ export function RuntimeTelemetryTab() {
 	const [providerOverrides, setProviderOverrides] = useState<Record<string, number>>({});
 	const [savingSched, setSavingSched] = useState(false);
 
-	// 3-tier heterogeneous model routing + multi-provider overflow fallback pools
-	const [reasoningModel, setReasoningModel] = useState(modelRouting.reasoningModel || "");
-	const [fastModel, setFastModel] = useState(modelRouting.fastModel || "");
-	const [criticModel, setCriticModel] = useState(modelRouting.criticModel || "");
-	const [reasoningFallbacks, setReasoningFallbacks] = useState<string[]>(modelRouting.reasoningFallbacks || []);
-	const [fastFallbacks, setFastFallbacks] = useState<string[]>(modelRouting.fastFallbacks || []);
-	const [criticFallbacks, setCriticFallbacks] = useState<string[]>(modelRouting.criticFallbacks || []);
-	const [savingRouting, setSavingRouting] = useState(false);
-
 	// Workspace budget circuit breaker
 	const [maxTokensStr, setMaxTokensStr] = useState("");
 	const [maxCostStr, setMaxCostStr] = useState("");
 	const [savingBudget, setSavingBudget] = useState(false);
-
-	useEffect(() => {
-		setReasoningModel(modelRouting.reasoningModel || "");
-		setFastModel(modelRouting.fastModel || "");
-		setCriticModel(modelRouting.criticModel || "");
-		setReasoningFallbacks(Array.isArray(modelRouting.reasoningFallbacks) ? modelRouting.reasoningFallbacks : []);
-		setFastFallbacks(Array.isArray(modelRouting.fastFallbacks) ? modelRouting.fastFallbacks : []);
-		setCriticFallbacks(Array.isArray(modelRouting.criticFallbacks) ? modelRouting.criticFallbacks : []);
-	}, [
-		modelRouting.reasoningModel,
-		modelRouting.fastModel,
-		modelRouting.criticModel,
-		modelRouting.reasoningFallbacks,
-		modelRouting.fastFallbacks,
-		modelRouting.criticFallbacks,
-	]);
 
 	const refresh = useCallback(async () => {
 		setLoading(true);
@@ -130,26 +102,6 @@ export function RuntimeTelemetryTab() {
 		}
 	}
 
-	async function handleSaveRouting() {
-		setSavingRouting(true);
-		try {
-			const res = await api.saveModelRouting({
-				reasoningModel,
-				fastModel,
-				criticModel,
-				reasoningFallbacks,
-				fastFallbacks,
-				criticFallbacks,
-			});
-			setModelRouting(res.modelRouting);
-			showToast("三档异构模型路由与备选溢出池已保存");
-		} catch (err) {
-			showToast(`保存模型路由失败：${err instanceof Error ? err.message : String(err)}`);
-		} finally {
-			setSavingRouting(false);
-		}
-	}
-
 	const configuredProviders = Array.from(
 		new Set([
 			...models.filter((m) => m.hasAuth).map((m) => m.provider.toLowerCase()),
@@ -157,21 +109,6 @@ export function RuntimeTelemetryTab() {
 			...Object.keys(providerOverrides),
 		]),
 	).sort();
-
-	function addFallback(
-		current: string[],
-		setter: (next: string[]) => void,
-		primary: string,
-		value: string,
-	) {
-		const trimmed = value.trim();
-		if (!trimmed || trimmed === primary || current.includes(trimmed) || current.length >= 4) return;
-		setter([...current, trimmed]);
-	}
-
-	function removeFallback(current: string[], setter: (next: string[]) => void, value: string) {
-		setter(current.filter((item) => item !== value));
-	}
 
 	async function handleSaveBudget() {
 		if (!activeWsId) return;
@@ -191,11 +128,6 @@ export function RuntimeTelemetryTab() {
 			setSavingBudget(false);
 		}
 	}
-
-	const modelOptions = models.map((m) => ({
-		value: `${m.provider}::${m.id}`,
-		label: `${m.provider} / ${m.name || m.id}${m.hasAuth ? "" : " (未鉴权)"}`,
-	}));
 
 	return (
 		<div id="runtimeTelemetryPanel" style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
@@ -350,174 +282,6 @@ export function RuntimeTelemetryTab() {
 						<Save size={12} strokeWidth={1.65} aria-hidden="true" />
 						{savingSched ? "保存中..." : "应用调度上限"}
 					</button>
-				</div>
-			</section>
-
-			{/* ── 2. 3-Tier Heterogeneous Model Routing (Reasoning / Fast / Critic) ── */}
-			<section className="settings-section-card">
-				<div className="settings-section-head">
-					<div className="settings-section-title">
-						<span className="settings-section-icon">
-							<GitBranch size={14} strokeWidth={1.65} aria-hidden="true" />
-						</span>
-						<span>三档异构模型路由（对齐 3 正交子代理模式）</span>
-					</div>
-					<button type="button" className="btn-primary btn-xs" onClick={() => void handleSaveRouting()} disabled={savingRouting}>
-						<Save size={12} strokeWidth={1.65} aria-hidden="true" />
-						{savingRouting ? "保存中..." : "保存路由"}
-					</button>
-				</div>
-
-				<div className="rt-tier-grid">
-					<div className="rt-tier-card">
-						<div className="rt-tier-title">
-							<span>深挖利用 (Worker)</span>
-							<span className="rt-tier-badge">reasoning</span>
-						</div>
-						<span className="settings-row-desc">隔离 scratch + 浏览器上下文，负责复杂逆向、Pwn 与 PoC 开发。</span>
-						<select className="select-control" value={reasoningModel} onChange={(e) => setReasoningModel(e.target.value)}>
-							<option value="">沿用工作区默认模型</option>
-							{modelOptions.map((opt) => (
-								<option key={`r-${opt.value}`} value={opt.value}>{opt.label}</option>
-							))}
-						</select>
-						<div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
-							<span className="mono-sm" style={{ color: "var(--text-muted)", fontSize: 10.5 }}>
-								备选溢出池（429/满载自动切备，最多 4 个）
-							</span>
-							{reasoningFallbacks.length > 0 && (
-								<div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-									{reasoningFallbacks.map((fb, idx) => (
-										<span key={`rfb-${fb}`} className="badge" style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10.5 }}>
-											<span>#{idx + 1} {fb.replace("::", "/")}</span>
-											<button
-												type="button"
-												aria-label={`移除备选 ${fb}`}
-												style={{ border: "none", background: "transparent", color: "inherit", cursor: "pointer", padding: 0, lineHeight: 1 }}
-												onClick={() => removeFallback(reasoningFallbacks, setReasoningFallbacks, fb)}
-											>
-												×
-											</button>
-										</span>
-									))}
-								</div>
-							)}
-							<select
-								className="select-control"
-								aria-label="添加深挖备选溢出通道"
-								style={{ height: 26, fontSize: 11 }}
-								value=""
-								onChange={(e) => addFallback(reasoningFallbacks, setReasoningFallbacks, reasoningModel, e.target.value)}
-							>
-								<option value="">+ 添加备选溢出模型…</option>
-								{modelOptions
-									.filter((opt) => opt.value !== reasoningModel && !reasoningFallbacks.includes(opt.value))
-									.map((opt) => (
-										<option key={`rfb-opt-${opt.value}`} value={opt.value}>{opt.label}</option>
-									))}
-							</select>
-						</div>
-					</div>
-
-					<div className="rt-tier-card">
-						<div className="rt-tier-title">
-							<span>只读探索 (Explore)</span>
-							<span className="rt-tier-badge">fast</span>
-						</div>
-						<span className="settings-row-desc">硬只读低延迟模型，负责源码遍历、资产测绘与静态初筛。</span>
-						<select className="select-control" value={fastModel} onChange={(e) => setFastModel(e.target.value)}>
-							<option value="">沿用工作区默认模型</option>
-							{modelOptions.map((opt) => (
-								<option key={`f-${opt.value}`} value={opt.value}>{opt.label}</option>
-							))}
-						</select>
-						<div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
-							<span className="mono-sm" style={{ color: "var(--text-muted)", fontSize: 10.5 }}>
-								备选溢出池（429/满载自动切备）
-							</span>
-							{fastFallbacks.length > 0 && (
-								<div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-									{fastFallbacks.map((fb, idx) => (
-										<span key={`ffb-${fb}`} className="badge" style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10.5 }}>
-											<span>#{idx + 1} {fb.replace("::", "/")}</span>
-											<button
-												type="button"
-												aria-label={`移除备选 ${fb}`}
-												style={{ border: "none", background: "transparent", color: "inherit", cursor: "pointer", padding: 0, lineHeight: 1 }}
-												onClick={() => removeFallback(fastFallbacks, setFastFallbacks, fb)}
-											>
-												×
-											</button>
-										</span>
-									))}
-								</div>
-							)}
-							<select
-								className="select-control"
-								aria-label="添加探索备选溢出通道"
-								style={{ height: 26, fontSize: 11 }}
-								value=""
-								onChange={(e) => addFallback(fastFallbacks, setFastFallbacks, fastModel, e.target.value)}
-							>
-								<option value="">+ 添加备选溢出模型…</option>
-								{modelOptions
-									.filter((opt) => opt.value !== fastModel && !fastFallbacks.includes(opt.value))
-									.map((opt) => (
-										<option key={`ffb-opt-${opt.value}`} value={opt.value}>{opt.label}</option>
-									))}
-							</select>
-						</div>
-					</div>
-
-					<div className="rt-tier-card is-critic">
-						<div className="rt-tier-title">
-							<span>独立复核官 (Verify)</span>
-							<span className="rt-tier-badge">critic · 异构</span>
-						</div>
-						<span className="settings-row-desc">建议选与主推理不同的模型家族，专门独立证伪并拦截幻觉。</span>
-						<select className="select-control" value={criticModel} onChange={(e) => setCriticModel(e.target.value)}>
-							<option value="">自动异构回退（优先不同供应商）</option>
-							{modelOptions.map((opt) => (
-								<option key={`c-${opt.value}`} value={opt.value}>{opt.label}</option>
-							))}
-						</select>
-						<div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
-							<span className="mono-sm" style={{ color: "var(--text-muted)", fontSize: 10.5 }}>
-								备选溢出池（429/满载自动切备）
-							</span>
-							{criticFallbacks.length > 0 && (
-								<div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-									{criticFallbacks.map((fb, idx) => (
-										<span key={`cfb-${fb}`} className="badge" style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 10.5 }}>
-											<span>#{idx + 1} {fb.replace("::", "/")}</span>
-											<button
-												type="button"
-												aria-label={`移除备选 ${fb}`}
-												style={{ border: "none", background: "transparent", color: "inherit", cursor: "pointer", padding: 0, lineHeight: 1 }}
-												onClick={() => removeFallback(criticFallbacks, setCriticFallbacks, fb)}
-											>
-												×
-											</button>
-										</span>
-									))}
-								</div>
-							)}
-							<select
-								className="select-control"
-								aria-label="添加复核备选溢出通道"
-								style={{ height: 26, fontSize: 11 }}
-								value=""
-								onChange={(e) => addFallback(criticFallbacks, setCriticFallbacks, criticModel, e.target.value)}
-							>
-								<option value="">+ 添加备选溢出模型…</option>
-								{modelOptions
-									.filter((opt) => opt.value !== criticModel && !criticFallbacks.includes(opt.value))
-									.map((opt) => (
-										<option key={`cfb-opt-${opt.value}`} value={opt.value}>{opt.label}</option>
-									))}
-							</select>
-						</div>
-					</div>
 				</div>
 			</section>
 

@@ -34,6 +34,7 @@ import type {
 	OpsScopeConfig,
 	PentestPhase,
 	ProviderFetchModelsResult,
+	ProviderModelSaveInput,
 	ProviderSummary,
 	ProviderTestResult,
 	QuickSetupProviderResult,
@@ -149,7 +150,7 @@ export const api = {
 			body: JSON.stringify(payload),
 		}),
 	fetchProviderModels: (payload: {
-		id: string;
+		id?: string;
 		baseUrl?: string;
 		api?: string;
 		apiKey?: string;
@@ -174,7 +175,7 @@ export const api = {
 			method: "POST",
 			body: JSON.stringify(body ?? {}),
 		}),
-	saveProvider: (
+	upsertProvider: (
 		id: string,
 		payload: {
 			displayName?: string;
@@ -185,6 +186,8 @@ export const api = {
 			headers?: Record<string, string>;
 			isCustom?: boolean;
 			seedDefaultModels?: boolean;
+			models?: ProviderModelSaveInput[];
+			resetModels?: boolean;
 		},
 	) =>
 		req<{ providers: ProviderSummary[]; models: ModelInfo[] }>(`/api/providers/${encodeURIComponent(id)}`, {

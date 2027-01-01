@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Api, Model } from "@mariozechner/pi-ai";
 import type { AuthStorage, ModelRegistry } from "@mariozechner/pi-coding-agent";
-import { DATA_DIR, PI_AGENT_DIR } from "./config.js";
+import { PI_AGENT_DIR } from "./config.js";
 import {
 	deleteEnabledModelRow,
 	deleteProviderConfig,
@@ -12,6 +12,7 @@ import {
 	getProviderConfigById,
 	listEnabledModelRows,
 	listProviderConfigs,
+	runInTransaction,
 	setAppSetting,
 	setModelEnabledRow,
 	upsertEnabledModel,
@@ -24,18 +25,22 @@ import {
 	DEFAULT_PROVIDER_MODELS,
 	findPreset,
 	isMaskedSecretValue,
+	isValidHttpUrl,
 	isZhipuCompatProvider,
 	maskApiKey,
 	normalizeCustomHeaders,
 	normalizeProviderBaseUrlForApi,
 	normalizeRemoteModels,
 	parseHeadersJson,
+	type ProviderModelInput,
 	type ProbeProviderResult,
 	probeProvider,
 	PROVIDER_PRESETS,
 	type ProviderAuthType,
 	type ProviderGroup,
 	sanitizeApiKey,
+	validateApiKeyInput,
+	validateProviderModels,
 } from "./provider-catalog.js";
 import type { ModelSummary } from "./types-runtime.js";
 import {
@@ -48,6 +53,8 @@ import {
 
 export type { ProviderAuthType, ProviderGroup, ProbeProviderResult };
 export type { ProbeDiagnosisCode } from "./provider-catalog.js";
+export type { ProviderModelInput } from "./provider-catalog.js";
+export { validateApiKeyInput } from "./provider-catalog.js";
 
 export function buildKeyPoolProviderEntries(): KeyPoolProvider[] {
 	const configs = listProviderConfigs();
@@ -180,7 +187,15 @@ export interface ProviderSummaryView {
 	hasKey: boolean;
 	maskedKey: string;
 	headers: Record<string, string>;
+	/** Provider row the user has actually configured (saved config, auth, or real model rows). */
+	configured: boolean;
+	/** Hand-declared relay/custom API (not a built-in preset). */
+	declared: boolean;
+	/** True when SQLite enabled_models holds the authoritative rows for this provider. */
+	modelsOverridden: boolean;
+	/** @deprecated use configured */
 	isConfigured: boolean;
+	/** @deprecated use declared */
 	isCustom: boolean;
 	hint?: string;
 	discoveredAt: number | null;
@@ -295,12 +310,6 @@ export interface QuickSetupProviderInput {
 	autoEnableCount?: number;
 }
 
-interface ModelsCacheEntry {
-	fetchedAt: number;
-	models: CatalogModelDef[];
-}
-
-const MODELS_CACHE_FILE = path.join(DATA_DIR, "models-cache.json");
 const PROVIDER_PROBE_STATUS_KEY = "provider_probe_status";
 
 function readProbeStatusMap(): Record<string, ProviderProbeStatus> {
@@ -337,29 +346,6 @@ function readPiModelsJson(): Record<string, PiModelsJsonProvider> {
 	} catch {
 		return {};
 	}
-}
-
-function readModelsCache(): Record<string, ModelsCacheEntry> {
-	if (!fs.existsSync(MODELS_CACHE_FILE)) return {};
-	try {
-		const raw = JSON.parse(fs.readFileSync(MODELS_CACHE_FILE, "utf8")) as Record<string, ModelsCacheEntry>;
-		return raw && typeof raw === "object" ? raw : {};
-	} catch {
-		return {};
-	}
-}
-
-function writeModelsCacheEntry(providerId: string, models: CatalogModelDef[]): number {
-	const cache = readModelsCache();
-	const fetchedAt = Date.now();
-	cache[providerId] = { fetchedAt, models };
-	try {
-		fs.mkdirSync(path.dirname(MODELS_CACHE_FILE), { recursive: true });
-		fs.writeFileSync(MODELS_CACHE_FILE, JSON.stringify(cache, null, 2), "utf8");
-	} catch (err) {
-		console.warn("[provider-manager] failed to write models cache", err instanceof Error ? err.message : String(err));
-	}
-	return fetchedAt;
 }
 
 export class ProviderManager {
@@ -578,14 +564,20 @@ export class ProviderManager {
 				...(compat ? { compat } : {}),
 			}));
 
-			modelRegistry.registerProvider(cfg.id, {
-				name: cfg.display_name || preset?.displayName || cfg.id,
-				baseUrl: effectiveBaseUrl,
-				apiKey: effectiveKey || undefined,
-				api: effectiveApi as Api,
-				...(Object.keys(headers).length > 0 ? { headers } : {}),
-				...(modelsList.length > 0 ? { models: modelsList } : {}),
-			});
+			// pi-coding-agent refuses to register models without an apiKey/oauth; keyless local relays still
+			// keep their real credential empty, so register only the provider shell and keep rows in enabled_models.
+			if (modelsList.length > 0 && !effectiveKey) {
+				modelRegistry.registerProvider(cfg.id, { name: cfg.display_name || preset?.displayName || cfg.id, baseUrl: effectiveBaseUrl, api: effectiveApi as Api, ...(Object.keys(headers).length > 0 ? { headers } : {}) });
+			} else {
+				modelRegistry.registerProvider(cfg.id, {
+					name: cfg.display_name || preset?.displayName || cfg.id,
+					baseUrl: effectiveBaseUrl,
+					apiKey: effectiveKey || undefined,
+					api: effectiveApi as Api,
+					...(Object.keys(headers).length > 0 ? { headers } : {}),
+					...(modelsList.length > 0 ? { models: modelsList } : {}),
+				});
+			}
 		}
 	}
 
@@ -593,17 +585,21 @@ export class ProviderManager {
 		this.ensureSeededFromPiConfig(modelRegistry);
 		const piProviders = readPiModelsJson();
 		const dbConfigs = new Map(listProviderConfigs().map((c) => [c.id, c]));
-		const enabledMap = new Map(listEnabledModelRows(false).map((r) => [`${r.provider}::${r.model_id}`, r]));
+		const enabledByProvider = new Map<string, ReturnType<typeof listEnabledModelRows>>();
+		for (const row of listEnabledModelRows(false)) {
+			const list = enabledByProvider.get(row.provider) ?? [];
+			list.push(row);
+			enabledByProvider.set(row.provider, list);
+		}
 		const allRegistryModels = modelRegistry.getAll();
-		const cache = readModelsCache();
+		const probeStatusMap = readProbeStatusMap();
 
 		const orderedIds: string[] = [];
 		const pushId = (id: string) => {
 			if (id && !orderedIds.includes(id)) orderedIds.push(id);
 		};
 
-		// Place configured custom relays (e.g. helunox / user relays) at the very top so they are
-		// immediately visible in Settings -> Providers ahead of unconfigured built-in presets.
+		// Configured custom relays stay pinned first; presets follow for the add-provider picker.
 		const dbList = Array.from(dbConfigs.values()).sort((a, b) => {
 			const customDiff = (b.is_custom ? 1 : 0) - (a.is_custom ? 1 : 0);
 			if (customDiff !== 0) return customDiff;
@@ -612,13 +608,14 @@ export class ProviderManager {
 		for (const cfg of dbList) pushId(cfg.id);
 		for (const preset of PROVIDER_PRESETS) pushId(preset.id);
 		for (const id of Object.keys(piProviders)) pushId(id);
+		for (const id of enabledByProvider.keys()) pushId(id);
 
 		return orderedIds.map((id) => {
 			const dbCfg = dbConfigs.get(id);
 			const piCfg = piProviders[id];
 			const preset = findPreset(id);
 			const regModels = allRegistryModels.filter((m) => m.provider === id);
-			const cacheEntry = cache[id];
+			const rows = enabledByProvider.get(id) ?? [];
 			const defaultDefs = DEFAULT_PROVIDER_MODELS[id] || (id === "google" ? DEFAULT_PROVIDER_MODELS.gemini : []) || [];
 
 			const dbKey = sanitizeApiKey(dbCfg?.api_key);
@@ -626,92 +623,40 @@ export class ProviderManager {
 			const rawKey = dbKey || piKey;
 			const hasRegistryAuth = regModels.some((m) => modelRegistry.hasConfiguredAuth(m));
 			const hasKey = Boolean(rawKey) || hasRegistryAuth || (preset?.authType === "none" && Boolean(dbCfg));
-			const isConfigured = Boolean(dbCfg || piCfg || hasRegistryAuth);
+			const configured = Boolean(dbCfg || piCfg || hasRegistryAuth || rows.length > 0);
+			const declared = Boolean(dbCfg?.is_custom) || (!preset && Boolean(dbCfg || piCfg || rows.length > 0));
+			const modelsOverridden = rows.length > 0;
 
-			const modelMap = new Map<string, ProviderModelView>();
-
-			// 1. Registry models (Pi built-in + currently registered)
-			for (const rm of regModels) {
-				const dbRow = enabledMap.get(`${id}::${rm.id}`);
-				const def = defaultDefs.find((d) => d.id === rm.id);
-				const reasoning = dbRow ? Boolean(dbRow.reasoning) : Boolean(rm.reasoning || def?.reasoning);
-				modelMap.set(rm.id, {
-					provider: id,
-					id: rm.id,
-					name: dbRow?.display_name || rm.name || def?.name || rm.id,
-					reasoning,
-					vision: dbRow
-						? Boolean(dbRow.vision)
-						: Array.isArray(rm.input)
-							? rm.input.includes("image")
-							: Boolean(def?.vision),
-					contextWindow: dbRow?.context_window ?? rm.contextWindow ?? def?.contextWindow ?? 128_000,
-					maxTokens: resolveModelMaxTokens(rm.id, reasoning, dbRow?.max_tokens, rm.maxTokens, def?.maxTokens),
-					enabled: dbRow ? Boolean(dbRow.enabled) : false,
-					inCatalog: true,
-					source: dbRow ? "enabled" : "registry",
-				});
-			}
-
-			// 2. Discovered remote models cache
-			for (const dm of cacheEntry?.models || []) {
-				const dbRow = enabledMap.get(`${id}::${dm.id}`);
-				if (modelMap.has(dm.id)) {
-					const existing = modelMap.get(dm.id)!;
-					if (!existing.inCatalog) existing.inCatalog = true;
-					continue;
-				}
-				const reasoning = dbRow ? Boolean(dbRow.reasoning) : Boolean(dm.reasoning);
-				modelMap.set(dm.id, {
-					provider: id,
-					id: dm.id,
-					name: dbRow?.display_name || dm.name || dm.id,
-					reasoning,
-					vision: dbRow ? Boolean(dbRow.vision) : Boolean(dm.vision),
-					contextWindow: dbRow?.context_window ?? dm.contextWindow ?? 128_000,
-					maxTokens: resolveModelMaxTokens(dm.id, reasoning, dbRow?.max_tokens, dm.maxTokens),
-					enabled: dbRow ? Boolean(dbRow.enabled) : false,
-					inCatalog: true,
-					source: dbRow ? "enabled" : "discovered",
-				});
-			}
-
-			// 3. Curated 2026 default catalog models
-			for (const def of defaultDefs) {
-				if (modelMap.has(def.id)) continue;
-				const dbRow = enabledMap.get(`${id}::${def.id}`);
-				const reasoning = dbRow ? Boolean(dbRow.reasoning) : Boolean(def.reasoning);
-				modelMap.set(def.id, {
-					provider: id,
-					id: def.id,
-					name: dbRow?.display_name || def.name || def.id,
-					reasoning,
-					vision: dbRow ? Boolean(dbRow.vision) : Boolean(def.vision),
-					contextWindow: dbRow?.context_window ?? def.contextWindow ?? 128_000,
-					maxTokens: resolveModelMaxTokens(def.id, reasoning, dbRow?.max_tokens, def.maxTokens),
-					enabled: dbRow ? Boolean(dbRow.enabled) : false,
-					inCatalog: true,
-					source: dbRow ? "enabled" : "default",
-				});
-			}
-
-			// 4. Explicit custom models stored in enabled_models
-			for (const row of enabledMap.values()) {
-				if (row.provider !== id || modelMap.has(row.model_id)) continue;
-				const reasoning = Boolean(row.reasoning);
-				modelMap.set(row.model_id, {
-					provider: id,
-					id: row.model_id,
-					name: row.display_name || row.model_id,
-					reasoning,
-					vision: Boolean(row.vision),
-					contextWindow: row.context_window || 128_000,
-					maxTokens: resolveModelMaxTokens(row.model_id, reasoning, row.max_tokens),
-					enabled: Boolean(row.enabled),
-					inCatalog: false,
-					source: "enabled",
-				});
-			}
+			// Ghost-model kill switch: once SQLite owns rows for a provider, ONLY those rows are returned.
+			// models-cache.json / DEFAULT_PROVIDER_MODELS / registry entries never leak back into a configured list.
+			const models: ProviderModelView[] = modelsOverridden
+				? rows.map((row) => {
+						const reasoning = Boolean(row.reasoning);
+						return {
+							provider: id,
+							id: row.model_id,
+							name: row.display_name || row.model_id,
+							reasoning,
+							vision: Boolean(row.vision),
+							contextWindow: row.context_window || 128_000,
+							maxTokens: resolveModelMaxTokens(row.model_id, reasoning, row.max_tokens),
+							enabled: Boolean(row.enabled),
+							inCatalog: defaultDefs.some((d) => d.id === row.model_id),
+							source: "enabled" as const,
+						};
+					})
+				: defaultDefs.map((def) => ({
+						provider: id,
+						id: def.id,
+						name: def.name || def.id,
+						reasoning: Boolean(def.reasoning),
+						vision: Boolean(def.vision),
+						contextWindow: def.contextWindow ?? 128_000,
+						maxTokens: def.maxTokens ?? inferMaxTokens(def.id, Boolean(def.reasoning)),
+						enabled: true,
+						inCatalog: true,
+						source: "default" as const,
+					}));
 
 			const headers = {
 				...normalizeCustomHeaders(piCfg?.headers),
@@ -727,7 +672,6 @@ export class ProviderManager {
 			const effectiveApi = dbCfg?.api || piCfg?.api || preset?.api || regModels[0]?.api || "openai-completions";
 			const effectiveBaseUrl = dbCfg?.base_url || piCfg?.baseUrl || preset?.baseUrl || regModels[0]?.baseUrl || "";
 
-			const probeStatusMap = readProbeStatusMap();
 			return {
 				id,
 				displayName: dbCfg?.display_name || preset?.displayName || id,
@@ -738,12 +682,15 @@ export class ProviderManager {
 				hasKey,
 				maskedKey: maskApiKey(rawKey),
 				headers,
-				isConfigured,
-				isCustom: Boolean(dbCfg?.is_custom ?? (!preset && Boolean(dbCfg || piCfg))),
+				configured,
+				declared,
+				modelsOverridden,
+				isConfigured: configured,
+				isCustom: declared,
 				hint: preset?.hint,
-				discoveredAt: cacheEntry?.fetchedAt ?? null,
+				discoveredAt: null,
 				probeStatus: probeStatusMap[id] ?? null,
-				models: Array.from(modelMap.values()),
+				models,
 			};
 		});
 	}
@@ -788,15 +735,38 @@ export class ProviderManager {
 			headers?: Record<string, string>;
 			isCustom?: boolean;
 			seedDefaultModels?: boolean;
+			models?: ProviderModelInput[];
+			resetModels?: boolean;
 		},
 	) {
 		const id = input.id.trim();
+		if (!id) throw new Error("提供商 ID 不能为空");
 		const preset = findPreset(id);
 		const existing = getProviderConfigById(id);
-		const api = input.api.trim() || preset?.api || "openai-completions";
+		const api = (input.api || "").trim() || existing?.api || preset?.api || "openai-completions";
+		const rawBaseUrl = (input.baseUrl || "").trim() || existing?.base_url || preset?.baseUrl || "";
+		const isDeclared = input.isCustom !== undefined ? input.isCustom : !preset;
+		if (isDeclared && !isValidHttpUrl(rawBaseUrl)) {
+			throw new Error("端点地址 (Base URL) 必须是合法的 http:// 或 https:// URL");
+		}
+		if (!input.clearApiKey && input.apiKey !== undefined) {
+			const keyError = validateApiKeyInput(input.apiKey);
+			if (keyError) throw new Error(keyError);
+		}
+		const hasModelsInput = input.models !== undefined && input.models !== null;
+		let normalizedModels: ProviderModelInput[] | null = null;
+		if (hasModelsInput) {
+			if (input.resetModels) throw new Error("models 与 resetModels 不能同时传入");
+			normalizedModels = validateProviderModels(input.models);
+			if (isDeclared && normalizedModels.length < 1) {
+				throw new Error("自定义提供商至少需要保留 1 个模型");
+			}
+		} else if (input.resetModels && isDeclared) {
+			throw new Error("自定义提供商不支持恢复默认模型");
+		}
 		const normalizedBaseUrl = normalizeProviderBaseUrlForApi({
 			provider: id,
-			baseUrl: input.baseUrl.trim() || preset?.baseUrl || "",
+			baseUrl: rawBaseUrl,
 			api,
 		});
 
@@ -815,34 +785,71 @@ export class ProviderManager {
 				? JSON.stringify(normalizeCustomHeaders(input.headers))
 				: existing?.headers_json;
 
-		const row = upsertProviderConfig({
-			id,
-			display_name: (input.displayName || preset?.displayName || id).trim(),
-			base_url: normalizedBaseUrl,
-			api,
-			api_key: nextApiKey,
-			headers_json: headersJson,
-			is_custom: input.isCustom !== undefined ? input.isCustom : !preset,
-		});
-
-		// Auto-seed top 3 curated models when configuring a preset for the first time
-		const hasSavedModels = listEnabledModelRows(false).some((m) => m.provider === id);
-		const shouldSeed = input.seedDefaultModels ?? !hasSavedModels;
-		if (shouldSeed && !hasSavedModels) {
-			const defaults = DEFAULT_PROVIDER_MODELS[id] || [];
-			for (const def of defaults.slice(0, 3)) {
-				upsertEnabledModel({
-					provider: id,
-					model_id: def.id,
-					display_name: def.name || def.id,
-					reasoning: Boolean(def.reasoning),
-					vision: Boolean(def.vision),
-					context_window: def.contextWindow ?? 128_000,
-					max_tokens: def.maxTokens ?? inferMaxTokens(def.id, Boolean(def.reasoning)),
-					enabled: true,
-				});
+		const row = runInTransaction(() => {
+			const saved = upsertProviderConfig({
+				id,
+				display_name: (input.displayName || existing?.display_name || preset?.displayName || id).trim(),
+				base_url: normalizedBaseUrl,
+				api,
+				api_key: nextApiKey,
+				headers_json: headersJson,
+				is_custom: isDeclared,
+			});
+			if (normalizedModels) {
+				// Whole-list replacement: rows missing from the payload are deleted and never resurrect.
+				const keep = new Set(normalizedModels.map((m) => m.modelId));
+				for (const prev of listEnabledModelRows(false)) {
+					if (prev.provider === id && !keep.has(prev.model_id)) deleteEnabledModelRow(id, prev.model_id);
+				}
+				for (const m of normalizedModels) {
+					const prev = getEnabledModelRow(id, m.modelId);
+					const def = this.resolveCatalogDefault(id, m.modelId);
+					const reg = modelRegistry.find(id, m.modelId);
+					const reasoning = m.reasoning ?? (prev ? Boolean(prev.reasoning) : Boolean(reg?.reasoning ?? def?.reasoning));
+					const vision =
+						m.vision ??
+						(prev
+							? Boolean(prev.vision)
+							: Boolean((reg && Array.isArray(reg.input) && reg.input.includes("image")) || def?.vision));
+					upsertEnabledModel({
+						provider: id,
+						model_id: m.modelId,
+						display_name: (m.displayName || prev?.display_name || reg?.name || def?.name || m.modelId).trim() || m.modelId,
+						reasoning,
+						vision,
+						context_window: m.contextWindow ?? prev?.context_window ?? reg?.contextWindow ?? def?.contextWindow ?? 128_000,
+						max_tokens:
+							m.maxTokens ??
+							prev?.max_tokens ??
+							resolveModelMaxTokens(m.modelId, reasoning, reg?.maxTokens, def?.maxTokens),
+						enabled: m.enabled !== false,
+					});
+				}
+			} else if (input.resetModels) {
+				for (const prev of listEnabledModelRows(false)) {
+					if (prev.provider === id) deleteEnabledModelRow(id, prev.model_id);
+				}
+			} else {
+				// Legacy path: auto-seed top 3 curated models when configuring a preset for the first time.
+				const hasSavedModels = listEnabledModelRows(false).some((m) => m.provider === id);
+				const shouldSeed = input.seedDefaultModels ?? !hasSavedModels;
+				if (shouldSeed && !hasSavedModels) {
+					for (const def of (DEFAULT_PROVIDER_MODELS[id] || []).slice(0, 3)) {
+						upsertEnabledModel({
+							provider: id,
+							model_id: def.id,
+							display_name: def.name || def.id,
+							reasoning: Boolean(def.reasoning),
+							vision: Boolean(def.vision),
+							context_window: def.contextWindow ?? 128_000,
+							max_tokens: def.maxTokens ?? inferMaxTokens(def.id, Boolean(def.reasoning)),
+							enabled: true,
+						});
+					}
+				}
 			}
-		}
+			return saved;
+		});
 
 		const keyOrEndpointChanged =
 			Boolean(input.clearApiKey) ||
@@ -969,17 +976,16 @@ export class ProviderManager {
 		const updated = setModelEnabledRow(provider, modelId, enabled);
 		if (!updated) {
 			const reg = modelRegistry.find(provider, modelId);
-			const cached = readModelsCache()[provider]?.models.find((m) => m.id === modelId);
 			const def = this.resolveCatalogDefault(provider, modelId);
-			const reasoning = Boolean(reg?.reasoning ?? cached?.reasoning ?? def?.reasoning);
+			const reasoning = Boolean(reg?.reasoning ?? def?.reasoning);
 			upsertEnabledModel({
 				provider,
 				model_id: modelId,
-				display_name: reg?.name || cached?.name || def?.name || modelId,
+				display_name: reg?.name || def?.name || modelId,
 				reasoning,
-				vision: Boolean((reg && Array.isArray(reg.input) && reg.input.includes("image")) || cached?.vision || def?.vision),
-				context_window: reg?.contextWindow ?? cached?.contextWindow ?? def?.contextWindow ?? 128_000,
-				max_tokens: resolveModelMaxTokens(modelId, reasoning, reg?.maxTokens, cached?.maxTokens, def?.maxTokens),
+				vision: Boolean((reg && Array.isArray(reg.input) && reg.input.includes("image")) || def?.vision),
+				context_window: reg?.contextWindow ?? def?.contextWindow ?? 128_000,
+				max_tokens: resolveModelMaxTokens(modelId, reasoning, reg?.maxTokens, def?.maxTokens),
 				enabled,
 			});
 		}
@@ -1053,101 +1059,68 @@ export class ProviderManager {
 		authStorage: AuthStorage,
 		modelRegistry: ModelRegistry,
 		input: {
-			id: string;
+			id?: string;
 			baseUrl?: string;
 			api?: string;
 			apiKey?: string;
 			headers?: Record<string, string>;
 		},
 	): Promise<FetchModelsResult> {
-		const id = input.id.trim();
-		const saved = await this.resolveCredentials(id, authStorage, modelRegistry);
+		const id = (input.id || "").trim();
+		const preset = id ? findPreset(id) : undefined;
+		const saved = id
+			? await this.resolveCredentials(id, authStorage, modelRegistry)
+			: { apiKey: "", baseUrl: "", api: "openai-completions", headers: {}, authType: "api-key" as ProviderAuthType };
+		const keyError = validateApiKeyInput(input.apiKey);
+		if (keyError) return { ok: false, source: "error", error: keyError, models: [] };
 		const bodyKey = sanitizeApiKey(input.apiKey);
 		const apiKey = bodyKey && !isMaskedSecretValue(bodyKey) ? bodyKey : saved.apiKey;
-		const api = (input.api || saved.api || "openai-completions").trim();
+		const api = (input.api || saved.api || preset?.api || "openai-completions").trim();
+		const rawBaseUrl = (input.baseUrl || saved.baseUrl || preset?.baseUrl || "").trim();
 		const baseUrl = normalizeProviderBaseUrlForApi({
 			provider: id,
-			baseUrl: (input.baseUrl || saved.baseUrl || "").trim(),
+			baseUrl: rawBaseUrl,
 			api,
 		});
 		const headers = input.headers !== undefined ? normalizeCustomHeaders(input.headers) : saved.headers;
-
-		if (baseUrl) {
-			try {
-				const url =
-					api === "anthropic-messages"
-						? appendProviderApiPath(baseUrl, "/v1/models?limit=1000")
-						: `${baseUrl.replace(/\/+$/, "")}/models`;
-				const reqHeaders = buildProviderRequestHeaders({
-					api,
-					apiKey,
-					headers,
-					allowMissingApiKey: true,
-				});
-				const res = await fetch(url, {
-					headers: reqHeaders,
-					signal: AbortSignal.timeout(15_000),
-				});
-
-				if (res.status === 401 || res.status === 403) {
-					return {
-						ok: false,
-						source: "error",
-						error: `认证失败 (HTTP ${res.status})，请检查 API Key 或自定义请求头`,
-						models: [],
-					};
-				}
-
-				if (res.ok) {
-					const payload = (await res.json()) as unknown;
-					const models = normalizeRemoteModels(id, payload, api);
-					if (models.length > 0) {
-						const fetchedAt = writeModelsCacheEntry(id, models);
-						return { ok: true, source: "remote", fetchedAt, models };
-					}
-				}
-			} catch (err) {
-				console.warn("[provider-manager] remote model fetch failed; falling back to registry/defaults", err instanceof Error ? err.message : String(err));
-			}
-		}
-
-		// Fallback: Pi Registry + Hana 2026 default catalog
-		const fallbackMap = new Map<string, CatalogModelDef>();
-		for (const rm of modelRegistry.getAll().filter((m) => m.provider === id)) {
-			fallbackMap.set(rm.id, {
-				id: rm.id,
-				name: rm.name || rm.id,
-				contextWindow: rm.contextWindow ?? 128_000,
-				maxTokens: resolveModelMaxTokens(rm.id, Boolean(rm.reasoning), rm.maxTokens),
-				reasoning: Boolean(rm.reasoning),
-				vision: Array.isArray(rm.input) ? rm.input.includes("image") : false,
-			});
-		}
-		const catalogFallback =
-			DEFAULT_PROVIDER_MODELS[id] ||
-			(id === "google" ? DEFAULT_PROVIDER_MODELS.gemini : []) ||
-			[];
-		for (const def of catalogFallback) {
-			if (!fallbackMap.has(def.id)) fallbackMap.set(def.id, { ...def });
-		}
-		const fallbackModels = Array.from(fallbackMap.values());
-		if (fallbackModels.length > 0) {
-			const fetchedAt = writeModelsCacheEntry(id, fallbackModels);
+		const catalogModels = preset
+			? DEFAULT_PROVIDER_MODELS[id] || (id === "google" ? DEFAULT_PROVIDER_MODELS.gemini : []) || []
+			: [];
+		const officialBase = preset
+			? normalizeProviderBaseUrlForApi({ provider: id, baseUrl: preset.baseUrl, api: preset.api })
+			: "";
+		// Only a known built-in preset pointed at its untouched official endpoint may answer from its catalog.
+		if (preset && api === preset.api && baseUrl === officialBase && catalogModels.length > 0) {
 			return {
 				ok: true,
 				source: "catalog",
-				fetchedAt,
-				note: "远程端点未开放 /models 列表，已加载内置推荐模型目录",
-				models: fallbackModels,
+				note: "已加载内置推荐模型目录（只读候选，不会自动写入）",
+				models: catalogModels.map((m) => ({ ...m })),
 			};
 		}
-
-		return {
-			ok: false,
-			source: "error",
-			error: "未能从远程获取模型且无内置目录，请手动添加模型 ID",
-			models: [],
-		};
+		if (!baseUrl) return { ok: false, source: "error", error: "请先填写端点地址 (Base URL)", models: [] };
+		try {
+			const url =
+				api === "anthropic-messages"
+					? appendProviderApiPath(baseUrl, "/v1/models?limit=1000")
+					: `${baseUrl.replace(/\/+$/, "")}/models`;
+			const reqHeaders = buildProviderRequestHeaders({ api, apiKey, headers, allowMissingApiKey: true });
+			const res = await fetch(url, { headers: reqHeaders, signal: AbortSignal.timeout(15_000) });
+			if (res.status === 401 || res.status === 403) {
+				return { ok: false, source: "error", error: `认证失败 (HTTP ${res.status})，请检查 API 密钥或自定义请求头`, models: [] };
+			}
+			if (!res.ok) {
+				return { ok: false, source: "error", error: `端点返回 HTTP ${res.status}，无法获取模型列表`, models: [] };
+			}
+			const payload = (await res.json()) as unknown;
+			// mergeCatalog=false: candidates mirror the endpoint exactly; nothing is persisted here.
+			const models = normalizeRemoteModels(id || "custom", payload, api, false);
+			if (models.length === 0) return { ok: false, source: "error", error: "端点返回的模型列表为空", models: [] };
+			return { ok: true, source: "remote", models };
+		} catch (err) {
+			const message = err instanceof Error ? err.message : String(err);
+			return { ok: false, source: "error", error: `无法连接模型端点：${message.slice(0, 200)}`, models: [] };
+		}
 	}
 
 	/**
@@ -1193,11 +1166,9 @@ export class ProviderManager {
 
 		if ((!fetchResult.ok || fetchResult.models.length === 0) && catalogModels.length > 0) {
 			const fallbackModels = catalogModels.map((m) => ({ ...m }));
-			const fetchedAt = writeModelsCacheEntry(cleanId, fallbackModels);
 			fetchResult = {
 				ok: true,
 				source: "catalog",
-				fetchedAt,
 				note: probe.ok
 					? "远程模型列表不可用，已优雅回退至预设模型目录"
 					: "已回退至预设模型目录（连通性探测未通过，请先修复上方提示中的配置）",

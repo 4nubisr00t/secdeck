@@ -6,6 +6,7 @@ import {
 	getUserPreferences,
 	updateUserPreferences,
 } from "../provider-manager.js";
+import type { ProviderModelInput } from "../provider-manager.js";
 import type { RouteContext } from "./context.js";
 
 export function registerProviderRoutes(app: Hono, ctx: RouteContext): void {
@@ -82,24 +83,19 @@ export function registerProviderRoutes(app: Hono, ctx: RouteContext): void {
 			apiKey?: string;
 			headers?: Record<string, string>;
 		};
-		if (!body.id?.trim()) {
-			return c.json({ error: "id is required" }, 400);
-		}
+		// Pure read-only discovery: an id is optional so unsaved drafts (baseUrl/api/apiKey) can be probed directly.
 		const result = await runtime.providerManager.fetchRemoteModels(
 			runtime.authStorage,
 			runtime.modelRegistry,
 			{
-				id: body.id.trim(),
+				id: body.id?.trim() || undefined,
 				baseUrl: body.baseUrl,
 				api: body.api,
 				apiKey: body.apiKey,
 				headers: body.headers,
 			},
 		);
-		return c.json({
-			...result,
-			providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
-		});
+		return c.json(result);
 	});
 
 	app.post("/api/providers/:id/quick-setup", async (c) => {
@@ -143,21 +139,29 @@ export function registerProviderRoutes(app: Hono, ctx: RouteContext): void {
 			headers?: Record<string, string>;
 			isCustom?: boolean;
 			seedDefaultModels?: boolean;
+			models?: ProviderModelInput[];
+			resetModels?: boolean;
 		};
-		if (!body.baseUrl?.trim()) {
+		if (!body.baseUrl?.trim() && !body.resetModels) {
 			return c.json({ error: "baseUrl is required" }, 400);
 		}
-		runtime.providerManager.upsertProvider(runtime.authStorage, runtime.modelRegistry, {
-			id,
-			displayName: body.displayName,
-			baseUrl: body.baseUrl,
-			api: body.api || "openai-completions",
-			apiKey: body.apiKey,
-			clearApiKey: body.clearApiKey,
-			headers: body.headers,
-			isCustom: body.isCustom,
-			seedDefaultModels: body.seedDefaultModels,
-		});
+		try {
+			runtime.providerManager.upsertProvider(runtime.authStorage, runtime.modelRegistry, {
+				id,
+				displayName: body.displayName,
+				baseUrl: body.baseUrl || "",
+				api: body.api || "openai-completions",
+				apiKey: body.apiKey,
+				clearApiKey: body.clearApiKey,
+				headers: body.headers,
+				isCustom: body.isCustom,
+				seedDefaultModels: body.seedDefaultModels,
+				models: body.models,
+				resetModels: body.resetModels,
+			});
+		} catch (err) {
+			return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+		}
 		return c.json({
 			providers: runtime.providerManager.getProvidersSummary(runtime.modelRegistry),
 			models: runtime.listModels(),

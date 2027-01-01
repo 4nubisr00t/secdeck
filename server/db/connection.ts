@@ -403,3 +403,20 @@ export function closeDatabase(): void {
 		ignoreExpectedError("db/connection: database already closed", err);
 	}
 }
+
+/** Run a synchronous unit of work inside one SQLite write transaction. */
+export function runInTransaction<T>(fn: () => T): T {
+	db.exec("BEGIN IMMEDIATE");
+	try {
+		const result = fn();
+		db.exec("COMMIT");
+		return result;
+	} catch (err) {
+		try {
+			db.exec("ROLLBACK");
+		} catch (rollbackErr) {
+			ignoreExpectedError("db/connection: transaction rollback failed", rollbackErr);
+		}
+		throw err;
+	}
+}

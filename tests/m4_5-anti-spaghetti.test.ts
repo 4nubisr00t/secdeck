@@ -55,6 +55,21 @@ test("m4.5 guard 2: retired zombie files are deleted", () => {
 		"client/src/components/ops/subwin/SubWinDualTrackTab.tsx",
 		"client/src/components/ops/subwin/SubWinProjectionTab.tsx",
 		"client/src/components/ops/subwin/SubWinSessionTab.tsx",
+		// M5.5: the 14 legacy provider fragments were replaced by 4 DSH-style components.
+		"client/src/components/settings/providers/useProviderCredentials.ts",
+		"client/src/components/settings/providers/ProviderModelList.tsx",
+		"client/src/components/settings/providers/provider-helpers.ts",
+		"client/src/components/settings/providers/ProviderModelManager.tsx",
+		"client/src/components/settings/providers/ModelRoutingSection.tsx",
+		"client/src/components/settings/providers/ProviderAccordionRow.tsx",
+		"client/src/components/settings/providers/useProviderModels.ts",
+		"client/src/components/settings/providers/ProviderCredentialForm.tsx",
+		"client/src/components/settings/providers/ProviderCatalogGrid.tsx",
+		"client/src/components/settings/providers/ProviderAdvancedSettings.tsx",
+		"client/src/components/settings/providers/ProviderConfigEditor.tsx",
+		"client/src/components/settings/providers/useProviderCatalog.ts",
+		"client/src/components/settings/providers/ProviderAccordionSection.tsx",
+		"client/src/components/settings/providers/ProviderBrandGlyph.tsx",
 	];
 	for (const rel of removed) {
 		assert.equal(fs.existsSync(path.join(REPO_ROOT, rel)), false, `${rel} must stay deleted`);
@@ -93,7 +108,10 @@ test("m4.5 guard 4: god-file line-count guardrails hold", () => {
 		["server/mcp-manager.ts", 900],
 		["server/toolpack-manager.ts", 600],
 		["client/src/components/ops/OpsGraphPanel.tsx", 800],
-		["client/src/components/settings/ProvidersSettingsPanel.tsx", 700],
+		["client/src/components/settings/ProvidersSettingsPanel.tsx", 240],
+		["client/src/components/settings/providers/ProviderEditorCard.tsx", 240],
+		["client/src/components/settings/providers/AddProviderCard.tsx", 250],
+		["client/src/components/settings/providers/ModelListEditor.tsx", 260],
 		["client/src/components/ops/NodeSubSessionWindow.tsx", 360],
 	];
 	for (const [rel, limit] of limits) {
@@ -167,4 +185,21 @@ test("m4.5 guard 5: server/**/*.ts has zero circular import cycles", () => {
 		if (!visited.has(file)) dfs(file);
 	}
 	assert.deepEqual(cycles, [], `Unexpected circular dependencies: ${cycles.join("; ")}`);
+});
+
+test("m4.5 guard 7: M5.5 providers UI is the 4-file DSH rewrite with no tier-routing/key-pool/test-connection noise", () => {
+	const providersDir = path.join(REPO_ROOT, "client/src/components/settings/providers");
+	const files = fs
+		.readdirSync(providersDir)
+		.filter((name) => /\.(ts|tsx)$/.test(name))
+		.sort();
+	assert.deepEqual(files, ["AddProviderCard.tsx", "ModelListEditor.tsx", "ProviderEditorCard.tsx"]);
+	const sources = [
+		fs.readFileSync(path.join(REPO_ROOT, "client/src/components/settings/ProvidersSettingsPanel.tsx"), "utf8"),
+		...files.map((name) => fs.readFileSync(path.join(providersDir, name), "utf8")),
+	];
+	const joined = sources.join("\n");
+	for (const banned of ["ModelRoutingSection", "ProviderCatalogGrid", "测试连接", "Key 池", "reasoningModel", "fastModel", "quickSetupProvider", "testProvider"]) {
+		assert.equal(joined.includes(banned), false, `Providers UI must not reintroduce legacy noise: ${banned}`);
+	}
 });
