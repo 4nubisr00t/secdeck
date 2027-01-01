@@ -14,9 +14,9 @@ reliability: medium
 verified_on: []
 tags: [ret2dlresolve, elf64-sym, elf64-rela, elf32-sym, reloc-index, jmprel, dynsym, dynstr, link-map, dl-fixup, no-leak]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/rop-return-oriented-programing/ret2dlresolve.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/stackoverflow/x86/advanced-rop/ret2dlresolve.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/aslr/ret2plt.md"
+  - "hacktricks/src/binary-exploitation/rop-return-oriented-programing/ret2dlresolve.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/stackoverflow/x86/advanced-rop/ret2dlresolve.md"
+  - "hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/aslr/ret2plt.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

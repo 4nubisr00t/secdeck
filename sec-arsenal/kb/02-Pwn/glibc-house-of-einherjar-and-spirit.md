@@ -14,11 +14,11 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.35, glibc-2.39, house-of-einherjar, house-of-spirit, off-by-one, unlink, PREV_INUSE, tcache, fastbin, nextsize, safe-linking]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.35/house_of_einherjar.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.35/house_of_spirit.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.35/tcache_house_of_spirit.c"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/house-of-einherjar.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/libc-heap/heap-memory-functions/unlink.md"
+  - "how2heap/glibc_2.35/house_of_einherjar.c"
+  - "how2heap/glibc_2.35/house_of_spirit.c"
+  - "how2heap/glibc_2.35/tcache_house_of_spirit.c"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/house-of-einherjar.md"
+  - "hacktricks/src/binary-exploitation/libc-heap/heap-memory-functions/unlink.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

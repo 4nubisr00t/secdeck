@@ -14,11 +14,11 @@ reliability: medium
 verified_on: []
 tags: ["VM", "bytecode", "dispatcher", "switch", "jump-table", "function-pointer-table", "threaded-dispatch", "opcode", "bytecode-VM", "devirtualization", "handler-table", "VPC"]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/vm/vm.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/patterns.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/patterns-ctf.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/windows-hardening/virtualized-payload-execution.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/reversing/reversing-tools-basic-methods/README.md"
+  - "ctf-wiki/docs/zh/docs/reverse/vm/vm.md"
+  - "ctf-skills/ctf-reverse/patterns.md"
+  - "ctf-skills/ctf-reverse/patterns-ctf.md"
+  - "hacktricks/src/windows-hardening/virtualized-payload-execution.md"
+  - "hacktricks/src/reversing/reversing-tools-basic-methods/README.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

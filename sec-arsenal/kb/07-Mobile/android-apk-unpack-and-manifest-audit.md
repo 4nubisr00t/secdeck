@@ -12,9 +12,9 @@ prerequisites:
 reliability: medium
 tags: [android, apktool, jadx, "android:exported", android-exported, deeplink, browsable, FileProvider, intent-filter, pendingintent, WebView, manifest-audit, apk-security]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/android-applications-basics.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/apk-decompilers.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/webview-attacks.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/android-applications-basics.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/apk-decompilers.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/webview-attacks.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [seccomp, bpf, orw, openat, sendfile, readv, openat2, retfq, x32, x32-abi, audit-arch, int-0x80]
 sources:
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/rop-advanced.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/advanced.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/scripts/seccomp_orw_generator.py"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/sandbox/seccomp/c-sandbox-escape.md"
+  - "ctf-skills/ctf-pwn/rop-advanced.md"
+  - "ctf-skills/ctf-pwn/advanced.md"
+  - "ctf-skills/ctf-pwn/scripts/seccomp_orw_generator.py"
+  - "ctf-wiki/docs/zh/docs/pwn/sandbox/seccomp/c-sandbox-escape.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

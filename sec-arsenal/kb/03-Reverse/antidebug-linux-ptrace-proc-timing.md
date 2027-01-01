@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: ["ptrace", "PTRACE_TRACEME", "TracerPid", "/proc/self/status", "SIGTRAP", "rdtsc", "LD_PRELOAD", "GDB", "clock_gettime", "catch-syscall", "anti-debug", "int3"]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/platform/linux/detect-dbg.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/platform/linux/detect-bp.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/platform/linux/ld_preload.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/anti-analysis.md"
+  - "ctf-wiki/docs/zh/docs/reverse/platform/linux/detect-dbg.md"
+  - "ctf-wiki/docs/zh/docs/reverse/platform/linux/detect-bp.md"
+  - "ctf-wiki/docs/zh/docs/reverse/platform/linux/ld_preload.md"
+  - "ctf-skills/ctf-reverse/anti-analysis.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

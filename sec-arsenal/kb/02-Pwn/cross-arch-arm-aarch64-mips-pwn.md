@@ -14,11 +14,11 @@ reliability: medium
 verified_on: []
 tags: [arm, aarch64, mips, mipsel, calling-convention, aapcs, o32, delay-slot, i-cache, cacheflush, qemu-user, gdb-multiarch, mipsrop]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/stackoverflow/arm/rop.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/stackoverflow/mips/rop.md"
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/modern.templates.for.shellcoding/README.md"
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/modern.templates.for.shellcoding/template.aarch64.py"
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/modern.templates.for.shellcoding/template.mips.py"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/stackoverflow/arm/rop.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/stackoverflow/mips/rop.md"
+  - "modern-pwn-docs/modern.templates.for.shellcoding/README.md"
+  - "modern-pwn-docs/modern.templates.for.shellcoding/template.aarch64.py"
+  - "modern-pwn-docs/modern.templates.for.shellcoding/template.mips.py"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

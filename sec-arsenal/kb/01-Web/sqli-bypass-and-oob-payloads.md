@@ -12,12 +12,12 @@ prerequisites:
 reliability: medium
 tags: [sqli, mysql, postgresql, sqlite, mssql, blind-sqli, error-based-sqli, time-based-sqli, waf-bypass, oob, copy-program, xp-cmdshell, secure-file-priv, lo-import]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/SQL Injection/MySQL Injection.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/SQL Injection/PostgreSQL Injection.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/SQL Injection/SQLite Injection.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/SQL Injection/MSSQL Injection.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/sql-injection/mysql-injection/mysql-ssrf.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-web/sql-injection.md"
+  - "PayloadsAllTheThings/SQL Injection/MySQL Injection.md"
+  - "PayloadsAllTheThings/SQL Injection/PostgreSQL Injection.md"
+  - "PayloadsAllTheThings/SQL Injection/SQLite Injection.md"
+  - "PayloadsAllTheThings/SQL Injection/MSSQL Injection.md"
+  - "hacktricks/src/pentesting-web/sql-injection/mysql-injection/mysql-ssrf.md"
+  - "ctf-skills/ctf-web/sql-injection.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

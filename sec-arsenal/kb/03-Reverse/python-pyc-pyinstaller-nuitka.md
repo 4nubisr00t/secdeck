@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [pyc, PyInstaller, pycdc, PyArmor, Nuitka, Cython, marshal, dis, pyc-magic, opcode-remap, unpack]
 sources:
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/languages.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/languages-compiled.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/tools.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/field-notes.md"
+  - "ctf-skills/ctf-reverse/languages.md"
+  - "ctf-skills/ctf-reverse/languages-compiled.md"
+  - "ctf-skills/ctf-reverse/tools.md"
+  - "ctf-skills/ctf-reverse/field-notes.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

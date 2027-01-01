@@ -2,7 +2,7 @@ import { ignoreExpectedError } from "./ignore-expected-error.js";
 // Portable path expansion & command resolution helpers shared by MCP probe (B)
 // and toolpack one-click binding (C).
 //
-// Design rules (see docs/P0-1-CONTRACT.md §4):
+// Design rules for portable MCP command/path expansion:
 // - Pure functions: filesystem probing only, never a shell call. That keeps the
 //   helpers deterministic and unit-testable without spawning processes.
 // - Nothing here may contain a machine-specific absolute path or user name.

@@ -906,29 +906,34 @@ test("KbManager: kb_add -> kb_search (mixed zh/en tokens) -> kb_show works and p
 });
 
 test("real sec-arsenal: 15-25 core SKILL.md files, size/split-point constraints, postmortem-distill, 288 legacy files", () => {
-	const REAL_ARSENAL = path.resolve("G:/pantest/sec-arsenal");
-	const realCore = path.join(REAL_ARSENAL, "skills", "core");
-	const realLegacy = path.join(REAL_ARSENAL, "kb", "legacy-skills");
-	assert.equal(fs.existsSync(realCore), true, `real core dir must exist: ${realCore}`);
-	assert.equal(fs.existsSync(realLegacy), true, `real legacy-skills dir must exist: ${realLegacy}`);
+	const bundledArsenal = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "sec-arsenal");
+	const siblingArsenal = path.resolve(bundledArsenal, "..", "..", "sec-arsenal");
+	const targets = [bundledArsenal];
+	if (fs.existsSync(siblingArsenal)) targets.push(siblingArsenal);
+	for (const arsenalRoot of targets) {
+		const realCore = path.join(arsenalRoot, "skills", "core");
+		const realLegacy = path.join(arsenalRoot, "kb", "legacy-skills");
+		assert.equal(fs.existsSync(realCore), true, `core dir must exist: ${realCore}`);
+		assert.equal(fs.existsSync(realLegacy), true, `legacy-skills dir must exist: ${realLegacy}`);
 
-	const coreSkillFiles = walkFiles(realCore).filter((file) => path.basename(file) === "SKILL.md");
-	assert.ok(
-		coreSkillFiles.length >= 15 && coreSkillFiles.length <= 25,
-		`expected 15-25 core SKILL.md files, got ${coreSkillFiles.length}`,
-	);
-	for (const file of coreSkillFiles) {
-		const content = fs.readFileSync(file, "utf8");
-		const lineCount = content.replace(/\r?\n$/, "").split(/\r?\n/).length;
-		assert.ok(lineCount <= 250, `${file} must be <=250 lines, got ${lineCount}`);
-		assert.ok(content.includes("## 领域自然分裂点"), `${file} must contain "## 领域自然分裂点"`);
+		const coreSkillFiles = walkFiles(realCore).filter((file) => path.basename(file) === "SKILL.md");
+		assert.ok(
+			coreSkillFiles.length >= 15 && coreSkillFiles.length <= 25,
+			`expected 15-25 core SKILL.md files in ${arsenalRoot}, got ${coreSkillFiles.length}`,
+		);
+		for (const file of coreSkillFiles) {
+			const content = fs.readFileSync(file, "utf8");
+			const lineCount = content.replace(/\r?\n$/, "").split(/\r?\n/).length;
+			assert.ok(lineCount <= 250, `${file} must be <=250 lines, got ${lineCount}`);
+			assert.ok(content.includes("## 领域自然分裂点"), `${file} must contain "## 领域自然分裂点"`);
+		}
+		assert.equal(
+			fs.existsSync(path.join(realCore, "postmortem-distill", "SKILL.md")),
+			true,
+			"postmortem-distill core skill must exist",
+		);
+
+		const legacyFiles = walkFiles(realLegacy);
+		assert.equal(legacyFiles.length, 288, `kb/legacy-skills must contain exactly 288 files in ${arsenalRoot}, got ${legacyFiles.length}`);
 	}
-	assert.equal(
-		fs.existsSync(path.join(realCore, "postmortem-distill", "SKILL.md")),
-		true,
-		"postmortem-distill core skill must exist",
-	);
-
-	const legacyFiles = walkFiles(realLegacy);
-	assert.equal(legacyFiles.length, 288, `kb/legacy-skills must contain exactly 288 files, got ${legacyFiles.length}`);
 });

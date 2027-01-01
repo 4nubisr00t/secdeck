@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.35, "setcontext+61", setcontext, ORW, seccomp, _exit_funcs, exit_function_list, PTR_MANGLE, "fs:0x30", pointer-guard, __run_exit_handlers, _IO_switch_to_wget_mode]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/code.execution.on.last.libc/README.md"
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/code.execution.on.last.libc/libc.so.6"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/arbitrary-write-2-exec/www2exec-atexit.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/libc-protections.md"
+  - "modern-pwn-docs/code.execution.on.last.libc/README.md"
+  - "modern-pwn-docs/code.execution.on.last.libc/libc.so.6"
+  - "hacktricks/src/binary-exploitation/arbitrary-write-2-exec/www2exec-atexit.md"
+  - "hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/libc-protections.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

@@ -12,11 +12,11 @@ prerequisites:
 reliability: medium
 tags: [ssti, jinja2, twig, freemarker, velocity, sandbox-bypass, cve-2022-23614, cve-2024-56326, cve-2025-27516, template-injection, filter-bypass, rce]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Server Side Template Injection/Python.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Server Side Template Injection/PHP.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Server Side Template Injection/Java.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/ssti-server-side-template-injection/jinja2-ssti.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/ssti-server-side-template-injection/README.md"
+  - "PayloadsAllTheThings/Server Side Template Injection/Python.md"
+  - "PayloadsAllTheThings/Server Side Template Injection/PHP.md"
+  - "PayloadsAllTheThings/Server Side Template Injection/Java.md"
+  - "hacktricks/src/pentesting-web/ssti-server-side-template-injection/jinja2-ssti.md"
+  - "hacktricks/src/pentesting-web/ssti-server-side-template-injection/README.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

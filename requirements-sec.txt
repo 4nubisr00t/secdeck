@@ -1,0 +1,38 @@
+# SecDeck Optional Security / CTF Python Dependencies
+#
+# SecDeck core itself only requires Node.js >= 22.5 + npm >= 10.
+# Install this file inside your execution environment (recommended: WSL2 Kali / Linux / Docker sandbox)
+# when running Web, Crypto, Reverse, Pwn, or Forensics assessments:
+#
+#   python3 -m pip install -r requirements-sec.txt
+#
+# Tip: On Debian/Ubuntu/Kali with PEP 668 externally-managed Python, prefer a venv:
+#   python3 -m venv ~/.venvs/secdeck && source ~/.venvs/secdeck/bin/activate
+#   pip install -r requirements-sec.txt
+
+# --- Web / HTTP / API ---
+httpx>=0.27.0
+requests>=2.32.0
+beautifulsoup4>=4.12.0
+PyJWT>=2.9.0
+cryptography>=43.0.0
+
+# --- Crypto / Constraint Solving ---
+pycryptodome>=3.20.0
+z3-solver>=4.13.0
+sympy>=1.13.0
+
+# --- Reverse / Pwn (Linux / WSL2 recommended for pwntools) ---
+pwntools>=4.13.0; sys_platform != "win32"
+capstone>=5.0.0
+keystone-engine>=0.9.2
+
+# --- Forensics / Misc / Data ---
+pillow>=10.4.0
+pyyaml>=6.0.2
+
+# --- Optional Heavy / Specialized (install on demand) ---
+# unicorn>=2.0.1
+# angr>=9.2.0
+# frida-tools>=12.0.0
+# mitmproxy>=10.4.0

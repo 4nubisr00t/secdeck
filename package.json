@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
-  "description": "Local-first AI security & pentest workbench with interactive OpsGraph topology, scope-enforced toolpacks, read-only source audit, MCP filtering, and role-based model routing",
+  "description": "Local-first AI security & CTF workbench with recursive agent trees, scoped causal canvas, lazy MCP orchestration, shared browser view, and pluggable Host/WSL2/Docker execution backends",
   "repository": {
     "type": "git",
     "url": "https://github.com/4nubisr00t/secdeck.git"

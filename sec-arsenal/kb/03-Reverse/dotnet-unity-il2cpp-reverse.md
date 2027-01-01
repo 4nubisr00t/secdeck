@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [dotnet, dnSpy, ILSpy, unity, IL2CPP, il2cpp, global-metadata.dat, Il2CppDumper, mono, GameAssembly, metadata, symbol-recovery]
 sources:
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/languages.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/platforms.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/tools.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/reversing/reversing-tools-basic-methods/README.md"
+  - "ctf-skills/ctf-reverse/languages.md"
+  - "ctf-skills/ctf-reverse/platforms.md"
+  - "ctf-skills/ctf-reverse/tools.md"
+  - "hacktricks/src/reversing/reversing-tools-basic-methods/README.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

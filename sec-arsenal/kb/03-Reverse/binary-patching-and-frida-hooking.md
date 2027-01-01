@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [patch, frida, Frida, Interceptor, attach, replace, hook, NativeFunction, dump, elf, pe, anti-debug]
 sources:
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/tools-dynamic.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/anti-analysis.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/tools.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/reversing/common-api-used-in-malware.md"
+  - "ctf-skills/ctf-reverse/tools-dynamic.md"
+  - "ctf-skills/ctf-reverse/anti-analysis.md"
+  - "ctf-skills/ctf-reverse/tools.md"
+  - "hacktricks/src/reversing/common-api-used-in-malware.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

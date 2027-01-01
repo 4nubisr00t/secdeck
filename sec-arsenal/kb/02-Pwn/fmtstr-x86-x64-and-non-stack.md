@@ -14,9 +14,9 @@ reliability: medium
 verified_on: []
 tags: [format-string, fmtstr, positional-args, percent-n, hhn, bss, heap, pointer-chain, null-byte, got-overwrite]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/fmtstr/fmtstr-exploit.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/format-strings/README.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/format-string.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/fmtstr/fmtstr-exploit.md"
+  - "hacktricks/src/binary-exploitation/format-strings/README.md"
+  - "ctf-skills/ctf-pwn/format-string.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

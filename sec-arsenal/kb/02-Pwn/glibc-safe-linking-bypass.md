@@ -14,12 +14,12 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.32, glibc-2.35, glibc-2.39, safe-linking, protect-ptr, reveal-ptr, heap-leak, tcache, fastbin, page-offset]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.32/tcache_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.32/decrypt_safe_linking.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.32/safe_link_double_protect.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.35/tcache_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.39/tcache_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/libc-heap/tcache-bin-attack.md"
+  - "how2heap/glibc_2.32/tcache_poisoning.c"
+  - "how2heap/glibc_2.32/decrypt_safe_linking.c"
+  - "how2heap/glibc_2.32/safe_link_double_protect.c"
+  - "how2heap/glibc_2.35/tcache_poisoning.c"
+  - "how2heap/glibc_2.39/tcache_poisoning.c"
+  - "hacktricks/src/binary-exploitation/libc-heap/tcache-bin-attack.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

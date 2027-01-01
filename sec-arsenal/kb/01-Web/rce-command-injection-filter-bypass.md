@@ -13,10 +13,10 @@ prerequisites:
 reliability: medium
 tags: [command-injection, rce, waf-bypass, ifs, no-space, letter-free, octal-quoting, oob, time-based, polyglot, shellshock, cve-2014-6271, bash, windows-cmd, powershell, php, nodejs]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Command Injection/README.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/command-injection.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/linux-hardening/linux-basics/bypass-linux-restrictions/README.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/CVE Exploits/README.md"
+  - "PayloadsAllTheThings/Command Injection/README.md"
+  - "hacktricks/src/pentesting-web/command-injection.md"
+  - "hacktricks/src/linux-hardening/linux-basics/bypass-linux-restrictions/README.md"
+  - "PayloadsAllTheThings/CVE Exploits/README.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

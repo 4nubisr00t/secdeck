@@ -13,10 +13,10 @@ prerequisites:
 reliability: medium
 tags: [http-smuggling, desync, clte, tecl, tete, cl0, te0, h2-cl, h2-te, cache-poisoning, request-tunnelling, request-queue-poisoning, h2c, nginx, haproxy, aws-alb, auth-bypass, cve-2023-25690, cve-2023-25950]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Request Smuggling/README.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/http-request-smuggling/README.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/http-request-smuggling/request-smuggling-in-http-2-downgrades.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/h2c-smuggling.md"
+  - "PayloadsAllTheThings/Request Smuggling/README.md"
+  - "hacktricks/src/pentesting-web/http-request-smuggling/README.md"
+  - "hacktricks/src/pentesting-web/http-request-smuggling/request-smuggling-in-http-2-downgrades.md"
+  - "hacktricks/src/pentesting-web/h2c-smuggling.md"
 ---
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）
 | 变体 | 前端规则 | 后端规则 | 最小探针/判据 |

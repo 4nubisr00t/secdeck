@@ -12,12 +12,12 @@ prerequisites:
 reliability: medium
 tags: [ssrf, gopher, redis, fastcgi, php-fpm, mysql, cloud-metadata, imds, 169.254.169.254, ip-bypass, dns-rebinding, egress, oast]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Server Side Request Forgery/README.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Server Side Request Forgery/SSRF-Advanced-Exploitation.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Server Side Request Forgery/SSRF-Cloud-Instances.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/ssrf-server-side-request-forgery/cloud-ssrf.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/network-services-pentesting/9000-pentesting-fastcgi.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-web/server-side-advanced-4.md"
+  - "PayloadsAllTheThings/Server Side Request Forgery/README.md"
+  - "PayloadsAllTheThings/Server Side Request Forgery/SSRF-Advanced-Exploitation.md"
+  - "PayloadsAllTheThings/Server Side Request Forgery/SSRF-Cloud-Instances.md"
+  - "hacktricks/src/pentesting-web/ssrf-server-side-request-forgery/cloud-ssrf.md"
+  - "hacktricks/src/network-services-pentesting/9000-pentesting-fastcgi.md"
+  - "ctf-skills/ctf-web/server-side-advanced-4.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

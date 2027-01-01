@@ -12,14 +12,14 @@ prerequisites:
 reliability: medium
 tags: [deserialization, java, php, python, pickle, phar, ysoserial, phpggc, gadget-chain, jndi, shiro, cve-2016-4437, cve-2019-12422, rce]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Insecure Deserialization/Java.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Insecure Deserialization/PHP.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Insecure Deserialization/Python.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/deserialization/phar-deserialization.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/deserialization/java-apache-shiro-rememberme.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/deserialization/java-transformers-to-rutime-exec-payload.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/deserialization/java-dns-deserialization-and-gadgetprobe.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-web/server-side-deser.md"
+  - "PayloadsAllTheThings/Insecure Deserialization/Java.md"
+  - "PayloadsAllTheThings/Insecure Deserialization/PHP.md"
+  - "PayloadsAllTheThings/Insecure Deserialization/Python.md"
+  - "hacktricks/src/pentesting-web/deserialization/phar-deserialization.md"
+  - "hacktricks/src/pentesting-web/deserialization/java-apache-shiro-rememberme.md"
+  - "hacktricks/src/pentesting-web/deserialization/java-transformers-to-rutime-exec-payload.md"
+  - "hacktricks/src/pentesting-web/deserialization/java-dns-deserialization-and-gadgetprobe.md"
+  - "ctf-skills/ctf-web/server-side-deser.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

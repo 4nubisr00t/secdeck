@@ -14,12 +14,12 @@ reliability: medium
 verified_on: []
 tags: [glibc-heap, chunk-layout, size-bits, request2size, tcache, fastbin, smallbin, largebin, unsorted-bin, glibc-2.26, glibc-2.39]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/heap-structure.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/libc-heap/bins-and-memory-allocations.md"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.27/tcache_metadata_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.31/tcache_metadata_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.32/tcache_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/implementation/tcache.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/heap-structure.md"
+  - "hacktricks/src/binary-exploitation/libc-heap/bins-and-memory-allocations.md"
+  - "how2heap/glibc_2.27/tcache_metadata_poisoning.c"
+  - "how2heap/glibc_2.31/tcache_metadata_poisoning.c"
+  - "how2heap/glibc_2.32/tcache_poisoning.c"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/implementation/tcache.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

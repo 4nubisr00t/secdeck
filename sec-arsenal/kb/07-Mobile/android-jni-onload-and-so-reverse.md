@@ -12,9 +12,9 @@ prerequisites:
 reliability: medium
 tags: [android, jni, JNI_OnLoad, RegisterNatives, JNINativeMethod, JNINativeInterface, JNIEnv, libart, frida, ARM64, arm32, native-registration, elf, reverse-engineering]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/reversing-native-libraries.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/android/basic_operating_mechanism/native_layer/so.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/android-anti-instrumentation-and-ssl-pinning-bypass.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/reversing-native-libraries.md"
+  - "ctf-wiki/docs/zh/docs/android/basic_operating_mechanism/native_layer/so.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/android-anti-instrumentation-and-ssl-pinning-bypass.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

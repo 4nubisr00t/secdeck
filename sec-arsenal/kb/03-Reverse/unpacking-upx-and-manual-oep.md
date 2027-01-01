@@ -14,12 +14,12 @@ reliability: medium
 verified_on: []
 tags: ["UPX", "UPX!", "OEP", "IAT", "ESP-law", "pushad", "hardware-breakpoint", "Scylla", "ImportREC", "dump", "unpacking", "packheader"]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/platform/windows/unpack/packer-introduction.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/platform/windows/unpack/esp.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/platform/windows/unpack/fix-iat.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/platform/windows/unpack/direct-oep.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/platform/windows/unpack/last-exception.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/tools.md"
+  - "ctf-wiki/docs/zh/docs/reverse/platform/windows/unpack/packer-introduction.md"
+  - "ctf-wiki/docs/zh/docs/reverse/platform/windows/unpack/esp.md"
+  - "ctf-wiki/docs/zh/docs/reverse/platform/windows/unpack/fix-iat.md"
+  - "ctf-wiki/docs/zh/docs/reverse/platform/windows/unpack/direct-oep.md"
+  - "ctf-wiki/docs/zh/docs/reverse/platform/windows/unpack/last-exception.md"
+  - "ctf-skills/ctf-reverse/tools.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

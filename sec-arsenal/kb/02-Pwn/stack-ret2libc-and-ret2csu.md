@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [ret2libc, ret2plt, ret2csu, plt, got, libc-database, __libc_csu_init, pop-rdi]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/aslr/ret2plt.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/rop-return-oriented-programing/ret2csu.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/rop-return-oriented-programing/ret2lib/README.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/attack-playbook.md"
+  - "hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/aslr/ret2plt.md"
+  - "hacktricks/src/binary-exploitation/rop-return-oriented-programing/ret2csu.md"
+  - "hacktricks/src/binary-exploitation/rop-return-oriented-programing/ret2lib/README.md"
+  - "ctf-skills/ctf-pwn/attack-playbook.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [glibc-heap, glibc-2.23, glibc-2.32, glibc-2.34, glibc-2.35, glibc-2.39, tcache, tcache_key, tcache-key, safe-linking, main_arena, main-arena, _IO_FILE_plus, fsop, malloc-hook]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/how2heap/README.md"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_ChangeLog.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/libc-heap/tcache-bin-attack.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/off-by-one.md"
+  - "how2heap/README.md"
+  - "how2heap/glibc_ChangeLog.md"
+  - "hacktricks/src/binary-exploitation/libc-heap/tcache-bin-attack.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/off-by-one.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

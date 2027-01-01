@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [srop, rt_sigreturn, sigreturnframe, syscall-ret, rax-15, uc-mcontext, execve, Linux]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/rop-return-oriented-programing/srop-sigreturn-oriented-programming/README.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/stackoverflow/x86/advanced-rop/srop.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/scripts/srop_execve.py"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/rop-advanced.md"
+  - "hacktricks/src/binary-exploitation/rop-return-oriented-programing/srop-sigreturn-oriented-programming/README.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/stackoverflow/x86/advanced-rop/srop.md"
+  - "ctf-skills/ctf-pwn/scripts/srop_execve.py"
+  - "ctf-skills/ctf-pwn/rop-advanced.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

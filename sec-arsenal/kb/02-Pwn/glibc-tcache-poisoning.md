@@ -14,13 +14,13 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.35, glibc-2.27, glibc-2.29, glibc-2.32, tcache-poisoning, tcache_key, tcache-key, safe-linking, double-free, uaf, heap-leak]
 sources:
-  - "F:/aikb/kb/core/pwn/glibc/heap/tcache-poisoning.md"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.27/tcache_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.31/tcache_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.32/tcache_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.35/tcache_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.39/tcache_poisoning.c"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/libc-heap/tcache-bin-attack.md"
+  - "kb/core/pwn/glibc/heap/tcache-poisoning.md"
+  - "how2heap/glibc_2.27/tcache_poisoning.c"
+  - "how2heap/glibc_2.31/tcache_poisoning.c"
+  - "how2heap/glibc_2.32/tcache_poisoning.c"
+  - "how2heap/glibc_2.35/tcache_poisoning.c"
+  - "how2heap/glibc_2.39/tcache_poisoning.c"
+  - "hacktricks/src/binary-exploitation/libc-heap/tcache-bin-attack.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

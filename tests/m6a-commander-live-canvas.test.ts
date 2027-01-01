@@ -160,13 +160,16 @@ function edgesBetween(workspaceId: string, sourceId: string, targetId: string) {
 test("m6a-A: external discipline prompts, workspace override, root/child static split, fork KV-cache identity, todo_write direct", () => {
 	const bundledRoot = path.join(REPO_ROOT, "sec-arsenal", "prompts", "root-commander.md");
 	const bundledTree = path.join(REPO_ROOT, "sec-arsenal", "prompts", "tree-node.md");
-	const siblingRoot = "G:/pantest/sec-arsenal/prompts/root-commander.md";
-	const siblingTree = "G:/pantest/sec-arsenal/prompts/tree-node.md";
-	for (const f of [bundledRoot, bundledTree, siblingRoot, siblingTree]) assert.ok(fs.existsSync(f), `${f} must exist`);
+	for (const f of [bundledRoot, bundledTree]) assert.ok(fs.existsSync(f), `${f} must exist`);
 	const rootText = fs.readFileSync(bundledRoot, "utf8");
 	const treeText = fs.readFileSync(bundledTree, "utf8");
-	assert.equal(fs.readFileSync(siblingRoot, "utf8"), rootText, "external and bundled root-commander.md must stay in sync");
-	assert.equal(fs.readFileSync(siblingTree, "utf8"), treeText, "external and bundled tree-node.md must stay in sync");
+	const siblingArsenal = path.resolve(REPO_ROOT, "..", "sec-arsenal");
+	const siblingRoot = path.join(siblingArsenal, "prompts", "root-commander.md");
+	const siblingTree = path.join(siblingArsenal, "prompts", "tree-node.md");
+	if (fs.existsSync(siblingRoot) && fs.existsSync(siblingTree)) {
+		assert.equal(fs.readFileSync(siblingRoot, "utf8"), rootText, "external and bundled root-commander.md must stay in sync");
+		assert.equal(fs.readFileSync(siblingTree, "utf8"), treeText, "external and bundled tree-node.md must stay in sync");
+	}
 	for (const kw of ["永远纯总控", "todo_write", "Sub-Root", "child_max_concurrency", "scope_root"]) assert.ok(rootText.includes(kw), `root prompt missing ${kw}`);
 	for (const kw of ["Worker × Sub-Root", "subagent_fork", "derived_from", "4 个自然作结点", "Flag 回写"]) assert.ok(treeText.includes(kw), `tree prompt missing ${kw}`);
 

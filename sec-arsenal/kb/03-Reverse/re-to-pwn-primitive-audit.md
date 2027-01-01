@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [pwn, re, stack-overflow, heap, uaf, double-free, integer-overflow, format-string, cyclic, checksec, seccomp]
 sources:
-  - "F:/aikb/kb/core/pwn/glibc/heap/tcache-poisoning.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/overflow-basics.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/format-string.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/SKILL.md"
+  - "kb/core/pwn/glibc/heap/tcache-poisoning.md"
+  - "ctf-skills/ctf-pwn/overflow-basics.md"
+  - "ctf-skills/ctf-pwn/format-string.md"
+  - "ctf-skills/ctf-pwn/SKILL.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

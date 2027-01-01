@@ -12,9 +12,9 @@ prerequisites:
 reliability: medium
 tags: [android, frida, "SSL-pinning", ssl-pinning, ssl-unpinning, TrustManager, OkHttp, CertificatePinner, Flutter, BoringSSL, Cronet, SSLContext, root-detection, root-bypass, anti-instrumentation]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/android-anti-instrumentation-and-ssl-pinning-bypass.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/flutter.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/frida-tutorial/frida-tutorial-2.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/android-anti-instrumentation-and-ssl-pinning-bypass.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/flutter.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/frida-tutorial/frida-tutorial-2.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

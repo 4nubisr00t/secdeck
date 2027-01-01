@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.35, glibc-2.38, house-of-apple-2, _IO_FILE_plus, _IO_wfile_jumps, _IO_wfile_overflow, _IO_wdoallocbuf, _wide_vtable, _IO_list_all, fsop, wide-data]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/code.execution.on.last.libc/README.md"
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/code.execution.on.last.libc/libc.so.6"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/heap-techniques.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/introduction.md"
+  - "modern-pwn-docs/code.execution.on.last.libc/README.md"
+  - "modern-pwn-docs/code.execution.on.last.libc/libc.so.6"
+  - "ctf-skills/ctf-pwn/heap-techniques.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/introduction.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

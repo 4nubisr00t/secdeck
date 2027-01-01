@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.35, house-of-cat, house-of-kiwi, __malloc_assert, stderr, _IO_file_sync, _IO_file_jumps, _IO_wfile_jumps, _IO_wfile_seekoff, fsop, vtable-check]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/code.execution.on.last.libc/README.md"
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/code.execution.on.last.libc/libc.so.6"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/fsop.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/libc-protections.md"
+  - "modern-pwn-docs/code.execution.on.last.libc/README.md"
+  - "modern-pwn-docs/code.execution.on.last.libc/libc.so.6"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/fsop.md"
+  - "hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/libc-protections.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

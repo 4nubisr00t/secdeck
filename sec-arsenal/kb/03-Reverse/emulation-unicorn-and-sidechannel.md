@@ -14,9 +14,9 @@ reliability: medium
 verified_on: []
 tags: [Unicorn, unicorn, emulation, side-channel, instruction-count, qemu, qiling, snapshot, brute-force, arm64, syscall]
 sources:
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/unicorn-emulation.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/tools-emulation.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/tools/simulate-execution/unicorn.md"
+  - "ctf-skills/ctf-reverse/unicorn-emulation.md"
+  - "ctf-skills/ctf-reverse/tools-emulation.md"
+  - "ctf-wiki/docs/zh/docs/reverse/tools/simulate-execution/unicorn.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

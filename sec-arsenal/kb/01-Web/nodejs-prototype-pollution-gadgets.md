@@ -13,10 +13,10 @@ prerequisites:
 reliability: medium
 tags: [prototype-pollution, sspp, nodejs, javascript, lodash, flatnest, ejs, pug, child-process, node-options, gadget, rce, cve-2023-26135, cve-2019-7609]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/Prototype Pollution/README.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/deserialization/nodejs-proto-prototype-pollution/prototype-pollution-to-rce.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-web/node-and-prototype.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/deserialization/nodejs-proto-prototype-pollution/README.md"
+  - "PayloadsAllTheThings/Prototype Pollution/README.md"
+  - "hacktricks/src/pentesting-web/deserialization/nodejs-proto-prototype-pollution/prototype-pollution-to-rce.md"
+  - "ctf-skills/ctf-web/node-and-prototype.md"
+  - "hacktricks/src/pentesting-web/deserialization/nodejs-proto-prototype-pollution/README.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

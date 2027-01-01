@@ -1296,14 +1296,16 @@ test("m6c-8: message edges and root facts anchor on root_agent_<sid>; both promp
 	assert.equal(factIncoming[0].source_id, rootAgentId, "root fact must anchor on root_agent_<sid>");
 	assert.equal(JSON.parse(factIncoming[0].meta_json).edgeKind, "causal");
 
-	// Prompt discipline: both repositories byte-identical + carry the new rules.
+	// Prompt discipline: bundled prompts carry the new rules; when an external sibling sec-arsenal exists, both stay byte-identical.
 	const sha = (file: string) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+	const siblingArsenal = path.resolve(REPO_ROOT, "..", "sec-arsenal");
 	for (const name of ["root-commander.md", "tree-node.md"]) {
 		const left = path.join(REPO_ROOT, "sec-arsenal", "prompts", name);
-		const right = path.join("G:", "pantest", "sec-arsenal", "prompts", name);
+		const right = path.join(siblingArsenal, "prompts", name);
 		assert.ok(fs.existsSync(left), `${left} must exist`);
-		assert.ok(fs.existsSync(right), `${right} must exist`);
-		assert.equal(sha(left), sha(right), `${name} must be byte-identical across both prompt repositories`);
+		if (fs.existsSync(right)) {
+			assert.equal(sha(left), sha(right), `${name} must be byte-identical across both prompt repositories`);
+		}
 	}
 	const rootPrompt = fs.readFileSync(path.join(REPO_ROOT, "sec-arsenal", "prompts", "root-commander.md"), "utf8");
 	assert.ok(rootPrompt.includes("cd .secdeck/runs/"), "root prompt forbids debugging child runs by hand");

@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: ["MBA", "混合布尔算术", "Z3", "opaque-predicate", "不透明谓词", "msynth", "gooMBA", "SiMBA", "CoBRA", "BitVec", "SMT", "简化", "虚假控制流"]
 sources:
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/mba-simplification.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/anti-analysis.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/reversing/reversing-tools-basic-methods/README.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/obfuscate/junk-code.md"
+  - "ctf-skills/ctf-reverse/mba-simplification.md"
+  - "ctf-skills/ctf-reverse/anti-analysis.md"
+  - "hacktricks/src/reversing/reversing-tools-basic-methods/README.md"
+  - "ctf-wiki/docs/zh/docs/reverse/obfuscate/junk-code.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

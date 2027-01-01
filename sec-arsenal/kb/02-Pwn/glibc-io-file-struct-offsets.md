@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.35, glibc-2.38, _IO_FILE_plus, _IO_wide_data, _wide_vtable, _IO_wfile_jumps, _IO_file_jumps, _IO_list_all, vtable, offset-table]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/introduction.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/fsop.md"
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/code.execution.on.last.libc/libc.so.6"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/exploit-in-libc2.24.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/introduction.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/fsop.md"
+  - "modern-pwn-docs/code.execution.on.last.libc/libc.so.6"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/exploit-in-libc2.24.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）
@@ -94,7 +94,7 @@ sources:
 
 **表四：一个具体 libc 的符号偏移示例（仅对下列文件有效）**
 
-文件：`D:/MyMarkdown/CTF-Resources/modern-pwn-docs/code.execution.on.last.libc/libc.so.6`  
+文件：`modern-pwn-docs/code.execution.on.last.libc/libc.so.6`  
 版本字符串：`GNU C Library (Ubuntu GLIBC 2.38-1ubuntu5) stable release version 2.38.`  
 SHA256：`3A8BD290CC145BA20744000DDA62F85CA72192ED6E2A768898A01E332A91B40E`
 

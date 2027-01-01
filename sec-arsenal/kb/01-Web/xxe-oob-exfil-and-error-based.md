@@ -12,9 +12,9 @@ prerequisites:
 reliability: medium
 tags: [xxe, xml-external-entity, xxe-oob, blind-xxe, error-based-xxe, external-dtd, local-dtd, xinclude, php-filter, libxml2, jaxp, exfil]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/XXE Injection/README.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/pentesting-web/xxe-xee-xml-external-entity.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-web/server-side-2.md"
+  - "PayloadsAllTheThings/XXE Injection/README.md"
+  - "hacktricks/src/pentesting-web/xxe-xee-xml-external-entity.md"
+  - "ctf-skills/ctf-web/server-side-2.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

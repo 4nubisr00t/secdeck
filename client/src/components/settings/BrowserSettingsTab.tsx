@@ -211,7 +211,7 @@ export function BrowserSettingsTab({
 									className="input-control"
 									value={dirInput}
 									onChange={(e) => setDirInput(e.target.value)}
-									placeholder="例如 G:\\pantest\\foxprofile"
+									placeholder="例如 /path/to/foxprofile"
 								/>
 							</div>
 						</div>

@@ -12,10 +12,10 @@ prerequisites:
 reliability: medium
 tags: [android, packer, apkid, jiagu, tencent-legu, ijiami, bangcle, dexdump, frida-dexdump, frida, memory-dump, dex, checksum, adler32, unpacking]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/apk-decompilers.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/manual-deobfuscation.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/frida-tutorial/README.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/android/basic_operating_mechanism/java_layer/dex/dex.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/apk-decompilers.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/manual-deobfuscation.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/frida-tutorial/README.md"
+  - "ctf-wiki/docs/zh/docs/android/basic_operating_mechanism/java_layer/dex/dex.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

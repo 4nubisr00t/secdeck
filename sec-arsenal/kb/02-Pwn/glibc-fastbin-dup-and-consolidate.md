@@ -14,12 +14,12 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.35, glibc-2.39, fastbin-dup, malloc-consolidate, tcache, "0x7f", global-max-fast, safe-linking, main_arena, main-arena]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.31/fastbin_dup.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.31/fastbin_dup_consolidate.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.35/fastbin_dup_into_stack.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.39/fastbin_dup_consolidate.c"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/fastbin-attack.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/libc-heap/fast-bin-attack.md"
+  - "how2heap/glibc_2.31/fastbin_dup.c"
+  - "how2heap/glibc_2.31/fastbin_dup_consolidate.c"
+  - "how2heap/glibc_2.35/fastbin_dup_into_stack.c"
+  - "how2heap/glibc_2.39/fastbin_dup_consolidate.c"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/fastbin-attack.md"
+  - "hacktricks/src/binary-exploitation/libc-heap/fast-bin-attack.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

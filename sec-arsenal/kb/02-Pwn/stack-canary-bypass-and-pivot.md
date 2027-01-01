@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [stack-canary, fork-brute-force, leave-ret, stack-pivot, movaps, tls, fs-0x28, x86-64]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/stack-canaries/README.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/stack-canaries/bf-forked-stack-canaries.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/mitigation/canary.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/stack-overflow/stack-pivoting.md"
+  - "hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/stack-canaries/README.md"
+  - "hacktricks/src/binary-exploitation/common-binary-protections-and-bypasses/stack-canaries/bf-forked-stack-canaries.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/mitigation/canary.md"
+  - "hacktricks/src/binary-exploitation/stack-overflow/stack-pivoting.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

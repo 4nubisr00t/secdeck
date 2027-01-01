@@ -14,9 +14,9 @@ reliability: medium
 verified_on: []
 tags: ["AES-sbox", "SM4-sbox", "0x9E3779B9", "TEA", "XTEA", "XXTEA", "RC4", "ChaCha20", "0x61707865", "MD5", "SHA-1", "SHA-256", "0xEDB88320", "0x04C11DB7", "crc32"]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/identify-encode-encryption/introduction.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/crypto/blockcipher/aes.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/crypto/blockcipher/arx-operations.md"
+  - "ctf-wiki/docs/zh/docs/reverse/identify-encode-encryption/introduction.md"
+  - "ctf-wiki/docs/zh/docs/crypto/blockcipher/aes.md"
+  - "ctf-wiki/docs/zh/docs/crypto/blockcipher/arx-operations.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

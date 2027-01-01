@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: ["Feistel", "ARX", "SPN", "stream-cipher", "RC4", "TEA", "XTEA", "XXTEA", "0x9E3779B9", "ChaCha20", "0x61707865", "AES", "S-box", "key-schedule", "block-mode", "custom-cipher"]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/identify-encode-encryption/introduction.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/crypto/blockcipher/arx-operations.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/crypto/blockcipher/des.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/crypto/blockcipher/aes.md"
+  - "ctf-wiki/docs/zh/docs/reverse/identify-encode-encryption/introduction.md"
+  - "ctf-wiki/docs/zh/docs/crypto/blockcipher/arx-operations.md"
+  - "ctf-wiki/docs/zh/docs/crypto/blockcipher/des.md"
+  - "ctf-wiki/docs/zh/docs/crypto/blockcipher/aes.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

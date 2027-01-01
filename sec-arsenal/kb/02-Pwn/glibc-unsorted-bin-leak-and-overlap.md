@@ -14,12 +14,12 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.35, glibc-2.39, unsorted-bin, main_arena, main-arena, heap-leak, libc-leak, chunk-overlap, tcache, glibc-2.29]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.27/unsorted_bin_attack.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.27/overlapping_chunks.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.35/large_bin_attack.c"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/unsorted-bin-attack.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/leak-heap.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/libc-heap/tcache-bin-attack.md"
+  - "how2heap/glibc_2.27/unsorted_bin_attack.c"
+  - "how2heap/glibc_2.27/overlapping_chunks.c"
+  - "how2heap/glibc_2.35/large_bin_attack.c"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/unsorted-bin-attack.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/leak-heap.md"
+  - "hacktricks/src/binary-exploitation/libc-heap/tcache-bin-attack.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.35, glibc-2.38, stdout, _IO_FILE_plus, "0xfbad1800", "0xfbad1887", _IO_write_base, libc-leak, arbitrary-read, fsop]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/using.stdout.as.a.read.primitive/README.md"
-  - "D:/MyMarkdown/CTF-Resources/modern-pwn-docs/using.stdout.as.a.read.primitive/simple.py"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/tcache-attack.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/introduction.md"
+  - "modern-pwn-docs/using.stdout.as.a.read.primitive/README.md"
+  - "modern-pwn-docs/using.stdout.as.a.read.primitive/simple.py"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/tcache-attack.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/io-file/introduction.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

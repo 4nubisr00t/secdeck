@@ -14,12 +14,12 @@ reliability: medium
 verified_on: []
 tags: [msg_msg, msg_msgseg, tty_struct, tty-magic, pipe_buffer, anon_pipe_buf_ops, kmalloc-cg, heap-spray, uaf]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/kernel-mode/exploitation/introduction.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/kernel-mode/exploitation/heap/slub/spray.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/kernel-mode/exploitation/heap/slub/uaf.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/kernel.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/kernel-techniques.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/linux-kernel-exploitation/ksmbd-streams_xattr-oob-write-cve-2025-37947.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/kernel-mode/exploitation/introduction.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/kernel-mode/exploitation/heap/slub/spray.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/kernel-mode/exploitation/heap/slub/uaf.md"
+  - "ctf-skills/ctf-pwn/kernel.md"
+  - "ctf-skills/ctf-pwn/kernel-techniques.md"
+  - "hacktricks/src/binary-exploitation/linux-kernel-exploitation/ksmbd-streams_xattr-oob-write-cve-2025-37947.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

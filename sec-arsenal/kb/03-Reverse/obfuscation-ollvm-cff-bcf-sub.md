@@ -14,11 +14,11 @@ reliability: medium
 verified_on: []
 tags: ["OLLVM", "CFF", "BCF", "SUB", "control-flow-flattening", "bogus-control-flow", "instruction-substitution", "state-variable", "dispatcher", "D-810", "gooMBA", "deobfuscation", "CFG"]
 sources:
-  - "F:/aikb/kb/core/reverse/obfuscation/ollvm-control-flow-flattening.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/obfuscate/control-flow-flatten.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/reverse/obfuscate/junk-code.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-reverse/anti-analysis.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/reversing/reversing-tools-basic-methods/README.md"
+  - "kb/core/reverse/obfuscation/ollvm-control-flow-flattening.md"
+  - "ctf-wiki/docs/zh/docs/reverse/obfuscate/control-flow-flatten.md"
+  - "ctf-wiki/docs/zh/docs/reverse/obfuscate/junk-code.md"
+  - "ctf-skills/ctf-reverse/anti-analysis.md"
+  - "hacktricks/src/reversing/reversing-tools-basic-methods/README.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

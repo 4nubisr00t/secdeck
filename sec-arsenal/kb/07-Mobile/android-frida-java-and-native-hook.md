@@ -12,9 +12,9 @@ prerequisites:
 reliability: medium
 tags: [android, frida, frida-17, Java.perform, overload, classloader, Java.ClassFactory, Interceptor, Module.findExportByName, native-hook, jni, dynamic-analysis]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/frida-tutorial/frida-tutorial-2.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/frida-tutorial/README.md"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/mobile-pentesting/android-app-pentesting/reversing-native-libraries.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/frida-tutorial/frida-tutorial-2.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/frida-tutorial/README.md"
+  - "hacktricks/src/mobile-pentesting/android-app-pentesting/reversing-native-libraries.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

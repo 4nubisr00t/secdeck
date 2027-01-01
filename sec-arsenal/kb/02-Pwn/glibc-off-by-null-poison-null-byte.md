@@ -14,13 +14,13 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.23, glibc-2.27, glibc-2.29, glibc-2.35, glibc-2.39, off-by-null, poison-null-byte, house-of-einherjar, prev-size, prev-inuse, unlink, tcache, safe-linking]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.23/poison_null_byte.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.27/poison_null_byte.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.35/poison_null_byte.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.23/house_of_einherjar.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.35/house_of_einherjar.c"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/off-by-one.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/unlink.md"
+  - "how2heap/glibc_2.23/poison_null_byte.c"
+  - "how2heap/glibc_2.27/poison_null_byte.c"
+  - "how2heap/glibc_2.35/poison_null_byte.c"
+  - "how2heap/glibc_2.23/house_of_einherjar.c"
+  - "how2heap/glibc_2.35/house_of_einherjar.c"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/off-by-one.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/user-mode/heap/ptmalloc2/unlink.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

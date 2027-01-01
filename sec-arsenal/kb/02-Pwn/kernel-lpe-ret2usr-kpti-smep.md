@@ -14,10 +14,10 @@ reliability: medium
 verified_on: []
 tags: [linux-kernel, ret2usr, kpti, kpti-trampoline, smep, smap, commit_creds, prepare_kernel_cred, modprobe_path, qemu, kaslr, fgkaslr]
 sources:
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/kernel.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-pwn/kernel-bypass.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/kernel-mode/exploitation/rop/ret2usr.md"
-  - "D:/MyMarkdown/CTF-Resources/ctf-wiki/docs/zh/docs/pwn/linux/kernel-mode/defense/isolation/user-kernel/kpti.md"
+  - "ctf-skills/ctf-pwn/kernel.md"
+  - "ctf-skills/ctf-pwn/kernel-bypass.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/kernel-mode/exploitation/rop/ret2usr.md"
+  - "ctf-wiki/docs/zh/docs/pwn/linux/kernel-mode/defense/isolation/user-kernel/kpti.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

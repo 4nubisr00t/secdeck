@@ -13,9 +13,9 @@ prerequisites:
 reliability: medium
 tags: [jwt, alg-none, alg-confusion, rs256-to-hs256, kid-injection, jku, jwk, oauth, oauth2, redirect-uri, node-jsonwebtoken, pyjwt, cve-2015-9235, cve-2016-5431, cve-2018-0114, cve-2019-7644, cve-2020-28042, account-takeover, bypass]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/JSON Web Token/README.md"
-  - "D:/MyMarkdown/CTF-Resources/PayloadsAllTheThings/OAuth Misconfiguration/README.md"
-  - "D:/Workspace/ctf/ctf-skills/ctf-web/auth-jwt.md"
+  - "PayloadsAllTheThings/JSON Web Token/README.md"
+  - "PayloadsAllTheThings/OAuth Misconfiguration/README.md"
+  - "ctf-skills/ctf-web/auth-jwt.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）

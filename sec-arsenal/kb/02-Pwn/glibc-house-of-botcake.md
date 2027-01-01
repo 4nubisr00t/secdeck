@@ -14,11 +14,11 @@ reliability: medium
 verified_on: []
 tags: [glibc-2.35, glibc-2.39, house-of-botcake, tcache, tcache_key, tcache-key, double-free, chunk-overlap, unsorted-bin, safe-linking]
 sources:
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.31/house_of_botcake.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.32/house_of_botcake.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.35/house_of_botcake.c"
-  - "D:/MyMarkdown/CTF-Resources/how2heap/glibc_2.39/house_of_botcake.c"
-  - "D:/MyMarkdown/CTF-Resources/hacktricks/src/binary-exploitation/libc-heap/tcache-bin-attack.md"
+  - "how2heap/glibc_2.31/house_of_botcake.c"
+  - "how2heap/glibc_2.32/house_of_botcake.c"
+  - "how2heap/glibc_2.35/house_of_botcake.c"
+  - "how2heap/glibc_2.39/house_of_botcake.c"
+  - "hacktricks/src/binary-exploitation/libc-heap/tcache-bin-attack.md"
 ---
 
 ## 精确特征 / 触发判据（版本差异矩阵、结构体偏移表、常量魔数、识别特征或前提条件）
