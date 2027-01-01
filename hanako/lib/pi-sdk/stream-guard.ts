@@ -56,20 +56,46 @@ export function isTransientStreamError(errMessage: string): boolean {
   return false;
 }
 
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    return Promise.reject(new Error("Request was aborted."));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error("Request was aborted."));
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 export function installAssistantStreamGuard(session) {
   const agent = session?.agent;
   if (!agent || typeof agent.streamFn !== "function" || agent[STREAM_GUARD_FLAG]) return;
   const originalStreamFn = agent.streamFn;
   agent.streamFn = async (model, context, options) => {
-    const inner = await originalStreamFn(model, context, options);
-    return guardAssistantMessageStream(inner);
+    const signal = options?.signal as AbortSignal | undefined;
+    const inner = await raceWithAbort(Promise.resolve(originalStreamFn(model, context, options)), signal);
+    return guardAssistantMessageStream(inner, { signal });
   };
   agent[STREAM_GUARD_FLAG] = true;
 }
 
-export function guardAssistantMessageStream(inner, options: { idleTimeoutMs?: number } = {}) {
+export function guardAssistantMessageStream(
+  inner,
+  options: { idleTimeoutMs?: number; signal?: AbortSignal } = {},
+) {
   const outer: AssistantMessageEventStream = createAssistantMessageEventStream();
   const state = createGuardState();
+  const signal = options?.signal;
   const idleTimeoutMs =
     typeof options?.idleTimeoutMs === "number" && options.idleTimeoutMs > 0
       ? options.idleTimeoutMs
@@ -83,34 +109,70 @@ export function guardAssistantMessageStream(inner, options: { idleTimeoutMs?: nu
     }
   };
 
+  const cleanupSignal = () => {
+    if (signal) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  };
+
+  const closeInnerBestEffort = () => {
+    try {
+      const iter = inner?.[Symbol.asyncIterator]?.();
+      if (iter && typeof iter.return === "function") {
+        void Promise.resolve(iter.return()).catch(() => {});
+      }
+    } catch {
+      /* ignore inner close errors on abort/stall */
+    }
+  };
+
+  const finishWithTerminalError = (reason: "error" | "aborted", err: Error) => {
+    if (state.finished) return;
+    state.finished = true;
+    clearIdleTimer();
+    cleanupSignal();
+    closeInnerBestEffort();
+    try {
+      outer.push({
+        type: "error",
+        reason,
+        error: createErrorMessage(err, reason),
+      });
+    } catch {
+      /* ignore listener errors */
+    }
+    try {
+      outer.end();
+    } catch {
+      /* ignore duplicate end */
+    }
+  };
+
+  const onAbort = () => {
+    finishWithTerminalError("aborted", new Error("Request was aborted."));
+  };
+
   const armIdleTimer = () => {
     clearIdleTimer();
     if (!idleTimeoutMs || state.finished) return;
     idleTimer = setTimeout(() => {
-      if (state.finished) return;
-      state.finished = true;
-      clearIdleTimer();
-      try {
-        outer.push({
-          type: "error",
-          reason: "error",
-          error: createErrorMessage(
-            new Error(
-              `${STREAM_IDLE_STALL_PREFIX}: no stream chunks received for ${Math.round(idleTimeoutMs / 1000)}s`,
-            ),
-          ),
-        });
-      } catch {
-        /* ignore listener errors */
-      }
-      try {
-        outer.end();
-      } catch {
-        /* ignore duplicate end */
-      }
+      finishWithTerminalError(
+        "error",
+        new Error(
+          `${STREAM_IDLE_STALL_PREFIX}: no stream chunks received for ${Math.round(idleTimeoutMs / 1000)}s`,
+        ),
+      );
     }, idleTimeoutMs);
     idleTimer.unref?.();
   };
+
+  if (signal?.aborted) {
+    onAbort();
+    return outer;
+  }
+  if (signal) {
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
 
   armIdleTimer();
 
@@ -127,15 +189,12 @@ export function guardAssistantMessageStream(inner, options: { idleTimeoutMs?: nu
       }
     } catch (error) {
       if (!state.finished) {
-        state.finished = true;
-        outer.push({
-          type: "error",
-          reason: "error",
-          error: createErrorMessage(error),
-        });
+        const isAbort = Boolean(signal?.aborted) || /\babort(?:ed|ing|error)?\b/i.test(error instanceof Error ? error.message : String(error));
+        finishWithTerminalError(isAbort ? "aborted" : "error", error instanceof Error ? error : new Error(String(error)));
       }
     } finally {
       clearIdleTimer();
+      cleanupSignal();
       if (!state.finished) {
         state.finished = true;
       }
@@ -336,7 +395,7 @@ function parseJsonLike(raw) {
   }
 }
 
-function createErrorMessage(error) {
+function createErrorMessage(error, stopReason: "error" | "aborted" = "error") {
   return {
     role: "assistant" as const,
     content: [] as any[],
@@ -351,7 +410,7 @@ function createErrorMessage(error) {
       totalTokens: 0,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     },
-    stopReason: "error" as const,
+    stopReason,
     errorMessage: error instanceof Error ? error.message : String(error),
     timestamp: Date.now(),
   };

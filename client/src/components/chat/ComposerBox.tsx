@@ -838,12 +838,12 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 							</span>
 						</button>
 
-						{isStreaming && (
+						{(isStreaming || Boolean(streamRetryNotice)) && (
 							<button
 								type="button"
 								id="btnAbortGeneration"
 								className="composer-stop-btn"
-								title="停止生成"
+								title={streamRetryNotice && !isStreaming ? "取消重试并停止" : "停止生成"}
 								aria-label="停止生成"
 								onClick={onAbort}
 							>

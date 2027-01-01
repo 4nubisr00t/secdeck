@@ -341,6 +341,23 @@ export const createSessionChatSlice: WorkbenchSliceCreator<SessionChatSlice> = (
 				});
 				break;
 			}
+			case "stream_aborted": {
+				set((s) => {
+					const next = applyStreamEventToTurns(s.turns, { type: "agent_end" }, s.streamingTurnId);
+					const sid = s.activeSessionId;
+					return {
+						turns: next.turns,
+						turnsCache: sid && next.turns.length > 0 ? { ...s.turnsCache, [sid]: next.turns } : s.turnsCache,
+						streamingTurnId: null,
+						isStreaming: false,
+						streamRetryNotice: null,
+						...(sid
+							? { sessionLiveStatus: withLiveStatus(s.sessionLiveStatus, sid, { streaming: false, unreadDone: false }) }
+							: {}),
+					};
+				});
+				break;
+			}
 			case "agent_end": {
 				set((s) => {
 					const next = applyStreamEventToTurns(s.turns, msg, s.streamingTurnId);

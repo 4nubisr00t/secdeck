@@ -120,6 +120,7 @@ export class SessionRuntimeManager {
 	private active = new Map<string, ActiveSessionEntry>();
 	private loading = new Map<string, Promise<ActiveSessionEntry>>();
 	private retryAbortControllers = new Map<string, AbortController>();
+	private abortedSessions = new Set<string>();
 	private lastHumanPromptAt = new Map<string, number>();
 	private pendingRootWakes = new Map<
 		string,
@@ -930,6 +931,7 @@ export class SessionRuntimeManager {
 		touchSession(sessionId);
 		this.lastHumanPromptAt.set(sessionId, Date.now());
 		this.pendingRootWakes.delete(sessionId);
+		this.abortedSessions.delete(sessionId);
 		// A fresh prompt supersedes any pending retry backoff for this session.
 		this.cancelPendingRetry(sessionId);
 		const opts: {
@@ -968,7 +970,8 @@ export class SessionRuntimeManager {
 			return classifyProviderFailure(reason).retryable || isTransientStreamError(reason);
 		};
 		let rotatedOnce = false;
-		while (failure && attempt < MAX_RETRIES && !this.isRetryCancelled(sessionId)) {
+		while (failure && attempt < MAX_RETRIES && !this.isRetryCancelled(sessionId) && !this.abortedSessions.has(sessionId)) {
+			if (/\babort(?:ed|ing|error)?\b/i.test(failure)) break;
 			let shouldRetry = isTransientProviderFailure(failure);
 			if (!shouldRetry && !rotatedOnce) {
 				const cls = classifyProviderFailure(failure, entry.agentSession.model?.contextWindow);
@@ -1031,6 +1034,9 @@ export class SessionRuntimeManager {
 			failure = extractAgentErrorMessage(entry.agentSession);
 		}
 
+		if (this.abortedSessions.has(sessionId)) {
+			return;
+		}
 		if (failure && lastThrown) {
 			const classification = classifyProviderFailure(failure, entry.agentSession.model?.contextWindow);
 			if (!classification.retryable || attempt >= MAX_RETRIES) {
@@ -1091,10 +1097,26 @@ export class SessionRuntimeManager {
 
 	async abort(sessionId: string): Promise<void> {
 		const entry = this.active.get(sessionId);
+		this.abortedSessions.add(sessionId);
+		this.pendingRootWakes.delete(sessionId);
 		this.approvalGateway.denyAllForSession(sessionId);
 		this.cancelPendingRetry(sessionId);
 		if (entry) {
-			await entry.agentSession.abort();
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			try {
+				await Promise.race([
+					entry.agentSession.abort(),
+					new Promise<void>((resolve) => {
+						timer = setTimeout(resolve, 1500);
+						timer.unref?.();
+					}),
+				]);
+			} catch (err) {
+				console.warn("[session-runtime] abort raised error", err instanceof Error ? err.message : String(err));
+			} finally {
+				if (timer) clearTimeout(timer);
+			}
+			this.emitSessionEvent(entry, { type: "stream_aborted", sessionId });
 		}
 	}
 
