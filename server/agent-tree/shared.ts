@@ -53,6 +53,8 @@ export function finalizeBoundNode(workspaceId: string, nodeId: string | null, ru
 	const status =
 		runStatus === "completed"
 			? "completed"
+			: runStatus === "waiting_children"
+				? "waiting_children"
 			: runStatus === "aborted"
 				? "dead_end"
 				: runStatus === "interrupted"
@@ -85,11 +87,32 @@ export function extractOrange(content: unknown): string {
 	return chunks.join("\n").trim();
 }
 
+/**
+ * Strict plain-assistant-text extraction: ONLY `type === "text"` blocks.
+ * Never concatenates `[thinking]` / tool calls, so run summaries and canvas node cards stay clean.
+ */
+export function extractPlainAssistantText(content: unknown): string {
+	if (typeof content === "string") return content.trim();
+	if (!Array.isArray(content)) return "";
+	const chunks: string[] = [];
+	for (const part of content) {
+		if (typeof part === "string") {
+			chunks.push(part);
+			continue;
+		}
+		if (part && typeof part === "object") {
+			const p = part as Record<string, unknown>;
+			if (p.type === "text" && typeof p.text === "string") chunks.push(p.text);
+		}
+	}
+	return chunks.join("\n").trim();
+}
+
 export function extractLastAssistantOutcome(messages: ReadonlyArray<unknown>): { text: string; isError: boolean; errorMessage: string } {
 	for (let i = messages.length - 1; i >= 0; i -= 1) {
 		const m = messages[i] as { role?: string; content?: unknown; stopReason?: string; errorMessage?: string } | undefined;
 		if (!m || m.role !== "assistant") continue;
-		const text = extractOrange(m.content);
+		const text = extractPlainAssistantText(m.content);
 		if (m.stopReason === "error" || (!text && typeof m.errorMessage === "string" && m.errorMessage.trim())) {
 			return { text, isError: true, errorMessage: (m.errorMessage || "Model returned stopReason=error").trim() };
 		}
@@ -111,7 +134,7 @@ export function buildBranchStreamEvent(workspaceId: string, nodeId: string | nul
 		event.toolName = toolName;
 		event.message = ev.type === "tool_execution_start" ? `调用工具 ${toolName}` : `工具 ${toolName} 执行结束`;
 	} else if (ev.type === "message_end") {
-		const text = extractOrange((ev.message as unknown as { content?: unknown })?.content);
+		const text = extractPlainAssistantText((ev.message as unknown as { content?: unknown })?.content);
 		if (text) event.message = text.length > 2000 ? `${text.slice(0, 1997)}...` : text;
 	}
 	return event;

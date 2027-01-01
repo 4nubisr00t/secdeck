@@ -47,6 +47,7 @@ const TYPE_LABELS: Record<OpsNodeType, string> = {
 	group: "宏节点组",
 	analysis: "分析节点",
 	leader: "领域指挥",
+	agent: "代理节点",
 };
 
 const TYPE_CODES: Record<OpsNodeType, string> = {
@@ -59,6 +60,7 @@ const TYPE_CODES: Record<OpsNodeType, string> = {
 	group: "GRP",
 	analysis: "ANA",
 	leader: "LDR",
+	agent: "AGT",
 };
 
 const TYPE_ICONS: Record<OpsNodeType, React.ComponentType<TacticalIconProps>> = {
@@ -71,6 +73,7 @@ const TYPE_ICONS: Record<OpsNodeType, React.ComponentType<TacticalIconProps>> = 
 	group: IconNodeGroup,
 	analysis: IconNodeAnalysis,
 	leader: IconNodeGroup,
+	agent: IconNodeGroup,
 };
 
 const STATUS_LABELS: Record<string, string> = {

@@ -4,7 +4,13 @@ export type { HumanVerdict, NodeHintItem, SubagentSpawnMode };
 
 export type ApprovalMode = "supervised" | "auto";
 export type ExecBackendType = "host" | "wsl" | "docker";
-export type SubagentStatus = "running" | "completed" | "failed" | "aborted" | "interrupted";
+export type SubagentStatus =
+	| "running"
+	| "waiting_children"
+	| "completed"
+	| "failed"
+	| "aborted"
+	| "interrupted";
 export type AuditDecision = "allow" | "approved" | "denied" | "blocked";
 export type DeferredTaskStatus = "running" | "resolved" | "failed" | "aborted" | "interrupted";
 export type McpTransport = "stdio" | "http";
@@ -123,6 +129,7 @@ export interface SubagentRunRow {
 	forked_from_run_id: string | null;
 	working_dir: string | null;
 	skill_name: string | null;
+	board_scope_id?: string | null;
 }
 
 export interface AuditLogRow {
@@ -220,6 +227,8 @@ export interface OpsNodeRow {
 	claimed_by_role?: string | null;
 	claim_expires_at?: number | null;
 	board_rev?: number;
+	scope_id?: string | null;
+	parent_scope_id?: string | null;
 }
 
 export interface OpsEdgeRow {
@@ -229,6 +238,7 @@ export interface OpsEdgeRow {
 	target_id: string;
 	relation: string;
 	label: string;
+	meta_json?: string;
 	created_at: number;
 }
 

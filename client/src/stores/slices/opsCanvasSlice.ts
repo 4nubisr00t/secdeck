@@ -26,6 +26,8 @@ export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set,
 	opsGraphOwnerKey: null,
 	branchLiveStreams: {},
 	workspaceEventSeq: 0,
+	activeScopeId: null,
+	expandedScopeIds: [],
 
 	toggleOps: () =>
 		set((s) => {
@@ -198,4 +200,16 @@ export const createOpsCanvasSlice: WorkbenchSliceCreator<OpsCanvasSlice> = (set,
 		}),
 	recordWorkspaceEventSeq: (seq) =>
 		set((s) => (Number.isFinite(seq) && seq > s.workspaceEventSeq ? { workspaceEventSeq: seq } : {})),
+	enterScope: (scopeId) =>
+		set({
+			activeScopeId: scopeId,
+			selectedOpsNodeId: null,
+		}),
+	toggleExpandScope: (scopeId) =>
+		set((s) => ({
+			expandedScopeIds: s.expandedScopeIds.includes(scopeId)
+				? s.expandedScopeIds.filter((id) => id !== scopeId)
+				: [...s.expandedScopeIds, scopeId],
+		})),
+	resetScopeView: () => set({ activeScopeId: null, expandedScopeIds: [] }),
 });

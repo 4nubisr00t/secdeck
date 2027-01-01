@@ -52,6 +52,23 @@ export function getBoardIndexPath(rootDir: string): string {
 	return path.join(getBoardMirrorDir(rootDir), "INDEX.md");
 }
 
+function safeScopeSegment(scopeId: string): string {
+	return String(scopeId || "scope_root").replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 96) || "scope_root";
+}
+
+export function getScopedBoardDir(rootDir: string, scopeId: string): string {
+	return path.join(getBoardMirrorDir(rootDir), "scopes", safeScopeSegment(scopeId));
+}
+
+export function getScopedBoardIndexPath(rootDir: string, scopeId: string): string {
+	return path.join(getScopedBoardDir(rootDir, scopeId), "INDEX.md");
+}
+
+export function getScopedBoardFactFilePath(rootDir: string, scopeId: string, nodeId: string): string {
+	const safe = String(nodeId || "unknown").replace(/[^a-zA-Z0-9._-]+/g, "_").slice(0, 120);
+	return path.join(getScopedBoardDir(rootDir, scopeId), "facts", `${safe}.md`);
+}
+
 export function getCommanderStatePath(rootDir: string): string {
 	return path.join(getBoardMirrorDir(rootDir), "commander-state.md");
 }
@@ -119,13 +136,130 @@ function factNodes(workspaceId: string): OpsNodeRow[] {
 		.sort((a, b) => b.updated_at - a.updated_at);
 }
 
-function renderCommanderState(workspaceId: string, wsName: string, nodes: OpsNodeRow[]): string {
+function scopeNodes(workspaceId: string): OpsNodeRow[] {
+	return listOpsNodesByWorkspace(workspaceId)
+		.filter((n) => n.node_type === "scope")
+		.sort((a, b) => a.created_at - b.created_at);
+}
+
+function renderScopeIndex(workspaceId: string, wsRootDir: string, scope: OpsNodeRow): string {
+	const all = listOpsNodesByWorkspace(workspaceId);
+	const meta = parseNodeMeta(scope);
+	const handoff = Array.isArray(meta.handoffFactIds) ? (meta.handoffFactIds as string[]) : [];
+	const transferred = Array.isArray(meta.transferredFactIds) ? (meta.transferredFactIds as string[]) : [];
+	const facts = all.filter((n) => parseNodeMeta(n).fact === true && (n.scope_id || "") === scope.id);
+	const agents = all.filter(
+		(n) => (n.scope_id || "") === scope.id && (n.node_type === "agent" || parseNodeMeta(n).branch === true),
+	);
+	const children = all.filter((n) => n.node_type === "scope" && (n.parent_scope_id || "") === scope.id);
+	const lines = [
+		`# Scope Index — ${scope.id}`,
+		`title: ${oneLine(scope.label, 120)} | status: ${scope.status}`,
+		`facts: ${facts.length} | agents: ${agents.length} | child_scopes: ${children.length}`,
+		...(handoff.length ? [`handoff_fact_ids: ${handoff.join(", ")}`] : []),
+		...(transferred.length ? [`transferred_fact_ids: ${transferred.join(", ")}`] : []),
+		"",
+		"## Facts",
+		...facts
+			.sort((a, b) => b.updated_at - a.updated_at)
+			.map((n) => {
+				const m = parseNodeMeta(n);
+				const kind = String(m.kind || n.subtype || "loot");
+				const closure = String(m.closure_state || n.status || "confirmed");
+				const flag = m.flag_status ? ` flag=${m.flag_status}` : "";
+				return `- [${n.id}](facts/${path.basename(getScopedBoardFactFilePath(wsRootDir, scope.id, n.id))}) \`${kind}\` \`${closure}\`${flag} — **${oneLine(n.label, 80)}**: ${oneLine(n.summary, 180)}`;
+			}),
+		"",
+		"## Agents",
+		...agents.map((n) => `- [${n.id}] ${oneLine(n.label, 80)} | status=${n.status}`),
+		"",
+		"## Child scopes",
+		...children.map(
+			(c) => `- [${c.id}] ${oneLine(c.label, 80)} | path: scopes/${safeScopeSegment(c.id)}/INDEX.md`,
+		),
+		"",
+	];
+	return lines.join("\n");
+}
+
+/** Rewrites `<board>/scopes/<scopeId>/INDEX.md` + commander-state summary for a scope node. */
+export function syncScopeMirror(workspaceId: string, scopeId: string): { ok: boolean; indexPath?: string } {
+	try {
+		const ws = getWorkspaceById(workspaceId);
+		const scope = getOpsNodeById(scopeId);
+		if (!ws || !scope || scope.workspace_id !== workspaceId || scope.node_type !== "scope") return { ok: false };
+		const indexPath = getScopedBoardIndexPath(ws.root_dir, scopeId);
+		writeFileAtomic(indexPath, renderScopeIndex(workspaceId, ws.root_dir, scope));
+		for (const allScope of scopeNodes(workspaceId)) {
+			if (allScope.id === scopeId) continue;
+			writeFileAtomic(
+				getScopedBoardIndexPath(ws.root_dir, allScope.id),
+				renderScopeIndex(workspaceId, ws.root_dir, allScope),
+			);
+		}
+		const commanderPath = getCommanderStatePath(ws.root_dir);
+		try {
+			const existing = fs.existsSync(commanderPath) ? fs.readFileSync(commanderPath, "utf8") : "";
+			if (!existing || existing.startsWith(AUTO_COMMANDER_MARKER)) {
+				writeFileAtomic(commanderPath, renderCommanderState(workspaceId, ws.name, factNodes(workspaceId), scopeNodes(workspaceId)));
+			}
+		} catch (err) {
+			console.warn("[board-mirror] commander-state refresh failed", err instanceof Error ? err.message : String(err));
+		}
+		return { ok: true, indexPath };
+	} catch (err) {
+		console.warn("[board-mirror] scope mirror sync failed", err instanceof Error ? err.message : String(err));
+		return { ok: false };
+	}
+}
+
+function renderCommanderState(
+	workspaceId: string,
+	wsName: string,
+	nodes: OpsNodeRow[],
+	scopes: OpsNodeRow[] = [],
+): string {
 	const lines: string[] = [
 		AUTO_COMMANDER_MARKER,
 		`# Commander State — ${wsName || workspaceId}`,
 		"> Compact handover (<150 lines). Root may replace this file; the board will preserve custom notes.",
 		`- updated_at: ${new Date().toISOString()}`,
 	];
+	if (scopes.length > 0) {
+		const childrenByParent = new Map<string, OpsNodeRow[]>();
+		for (const s of scopes) {
+			const parentKey = s.parent_scope_id || "__root_scopes__";
+			const arr = childrenByParent.get(parentKey) ?? [];
+			arr.push(s);
+			childrenByParent.set(parentKey, arr);
+		}
+		const rootScope = scopes.find((s) => !s.parent_scope_id);
+		lines.push("", "## Scope tree");
+		const walk = (scope: OpsNodeRow, depth: number) => {
+			const indent = "  ".repeat(depth);
+			const factsInScope = nodes.filter((n) => (n.scope_id || "") === scope.id).length;
+			const activeAgents = nodes.filter(
+				(n) => (n.scope_id || "") === scope.id && n.node_type === "agent" && ["running", "waiting_children"].includes(n.status),
+			).length;
+			const isRoot = !scope.parent_scope_id;
+			lines.push(
+				`${indent}- [${scope.id}] "${oneLine(scope.label, 60)}" status=${scope.status} agents=${activeAgents} facts=${factsInScope}${isRoot ? "" : ` | INDEX.md: scopes/${safeScopeSegment(scope.id)}/INDEX.md`}`,
+			);
+			for (const child of childrenByParent.get(scope.id) ?? []) walk(child, depth + 1);
+		};
+		if (rootScope) walk(rootScope, 0);
+		for (const s of scopes) {
+			if (!rootScope && (s.parent_scope_id || "") === workspaceId) walk(s, 0);
+		}
+		const flags = nodes.filter((n) => parseNodeMeta(n).kind === "flag");
+		if (flags.length > 0) {
+			lines.push("", "## Flags");
+			for (const f of flags.slice(0, 12)) {
+				const m = parseNodeMeta(f);
+				lines.push(`- [${m.flag_status || "recorded"}] ${oneLine(f.label, 70)} (${f.id})`);
+			}
+		}
+	}
 	const list: Array<{ nodeId: string; title: string; kind: string; closure: string; flags: string; run: string }> = [];
 	for (const n of nodes) {
 		const m = parseNodeMeta(n);
@@ -161,6 +295,9 @@ export function syncBoardFactMirror(workspaceId: string, nodeId: string): { ok: 
 		if (meta.fact !== true) return { ok: false };
 		const factPath = getBoardFactFilePath(ws.root_dir, node.id);
 		writeFileAtomic(factPath, renderBoardFactMarkdown(node, meta));
+		const scopeId = node.scope_id || "scope_root";
+		const scopedFactPath = getScopedBoardFactFilePath(ws.root_dir, scopeId, node.id);
+		writeFileAtomic(scopedFactPath, renderBoardFactMarkdown(node, meta));
 
 		const nodes = factNodes(workspaceId);
 		const rev = getWorkspaceBoardRev(workspaceId);
@@ -180,6 +317,14 @@ export function syncBoardFactMirror(workspaceId: string, nodeId: string): { ok: 
 		];
 		writeFileAtomic(getBoardIndexPath(ws.root_dir), cleanIndexLines.join("\n"));
 
+		const scopes = scopeNodes(workspaceId);
+		for (const scope of scopes) {
+			writeFileAtomic(
+				getScopedBoardIndexPath(ws.root_dir, scope.id),
+				renderScopeIndex(workspaceId, ws.root_dir, scope),
+			);
+		}
+
 		const commanderPath = getCommanderStatePath(ws.root_dir);
 		let writeAutoState = !fs.existsSync(commanderPath);
 		if (!writeAutoState) {
@@ -194,7 +339,7 @@ export function syncBoardFactMirror(workspaceId: string, nodeId: string): { ok: 
 			}
 		}
 		if (writeAutoState) {
-			writeFileAtomic(commanderPath, renderCommanderState(workspaceId, ws.name, nodes));
+			writeFileAtomic(commanderPath, renderCommanderState(workspaceId, ws.name, nodes, scopes));
 		}
 		return { ok: true, factPath };
 	} catch {

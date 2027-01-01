@@ -31,7 +31,7 @@ function canonicalMode(mode: string): "spawn" | "fork" {
 function renderHandleText(label: string, result: Awaited<ReturnType<typeof launchNodeBranchSubagent>>): string {
 	if (!result.ok) return `[${label}] failed: ${result.error}`;
 	if (result.status === "running") {
-		return `Started background subagent ${result.runId} (label=${label}, mode=${canonicalMode(result.spawnMode)}, branch=${result.branchNodeId || "-"}, working_dir=${result.workingDir || "-"}).`;
+		return `Started background subagent ${result.runId} (label=${label}, mode=${canonicalMode(result.spawnMode)}, branch=${result.branchNodeId || "-"}, scope=${result.scopeId || "-"}, working_dir=${result.workingDir || "-"}).`;
 	}
 	return `[subagent ${result.runId} | ${label} | ${result.status}]\n${result.summary || result.error}`;
 }
@@ -44,7 +44,7 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 		name: "subagent_spawn",
 		label: "Spawn Subagent",
 		description:
-			"派生独立上下文的并行子节点（默认后台）。适用于独立新目标、可并行子任务或高噪探索；返回 agent_id/runId 供 send_message、peek_agent、interrupt_agent 使用。",
+			"派生独立上下文的并行子节点（默认后台）。适用于独立新目标、可并行子任务或高噪探索；board_scope='new' 开辟子作战室（Root 默认 new，depth>=1 默认 inherit），'inherit' 共享当前 Scope；越深可显式 new 继续开子房间；返回 agent_id/runId 供 send_message、peek_agent、interrupt_agent 使用。",
 		parameters: Type.Object({
 			label: Type.String({ description: "Short role/task label (e.g. clue-recon, exploit-a)." }),
 			task: Type.String({ description: "Self-contained task prompt and exact deliverable expected." }),
@@ -54,6 +54,13 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 			model: Type.Optional(Type.String({ description: "Optional model id override." })),
 			run_in_background: Type.Optional(
 				Type.Boolean({ description: "Default true: launch in parallel and return handle immediately. false = wait synchronously." }),
+			),
+			board_scope: Type.Optional(
+				Type.String({ description: "new（开辟子房间，独立 Scope）| inherit（共享当前 Scope）。Root 默认 new，子节点默认 inherit。" }),
+			),
+			scope_title: Type.Optional(Type.String({ description: "board_scope='new' 时子房间的标题（默认沿用 label）。" })),
+			anchor_fact_id: Type.Optional(
+				Type.String({ description: "可选：显式指定锚点 Fact ID（须属于当前父 Scope）；不传则自动取父节点最新 Fact，没有则诚实锚在父圆圈，绝不伪造空方框。" }),
 			),
 		}),
 		async execute(_toolCallId, params, signal) {
@@ -68,6 +75,9 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				spawnMode: "spawn",
 				run_in_background: params.run_in_background !== false,
 				async: params.run_in_background !== false,
+				boardScope: params.board_scope,
+				scope_title: params.scope_title,
+				anchorFactId: params.anchor_fact_id ?? null,
 				signal,
 			});
 			return {
@@ -91,7 +101,7 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 		name: "subagent_fork",
 		label: "Fork Subagent",
 		description:
-			"从当前节点（Root 或运行中子代理）的 SessionManager 提取已完成且配平的 turn/end 前缀，派生继承上下文的分叉节点。默认继承父模型以复用 KV Cache；可显式 model_tier='strong' 或 provider+model 升模/换模型。",
+			"从当前节点（Root 或运行中子代理）的 SessionManager 提取已完成且配平的 turn/end 前缀，派生继承上下文的分叉节点。同目标平行假设固定 board_scope='inherit'（共享父 Scope 因果图）；默认继承父模型以复用 KV Cache；可显式 model_tier='strong' 或 provider+model 升模/换模型。",
 		parameters: Type.Object({
 			label: Type.String({ description: "Short fork label (e.g. hypothesis-b)." }),
 			direction: Type.String({ description: "The new branch direction/hypothesis to explore from the inherited prefix." }),
@@ -100,6 +110,9 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 			provider: Type.Optional(Type.String({ description: "Optional provider override." })),
 			model: Type.Optional(Type.String({ description: "Optional model id override." })),
 			run_in_background: Type.Optional(Type.Boolean({ description: "Default true; false waits synchronously." })),
+			anchor_fact_id: Type.Optional(
+				Type.String({ description: "可选：显式指定锚点 Fact ID（须属于当前父 Scope）；不传则自动取父节点最新 Fact，没有则诚实锚在父圆圈。" }),
+			),
 		}),
 		async execute(_toolCallId, params, signal) {
 			const result = await launchNodeBranchSubagent(deps, {
@@ -114,6 +127,7 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				model: params.model,
 				run_in_background: params.run_in_background !== false,
 				async: params.run_in_background !== false,
+				anchorFactId: params.anchor_fact_id ?? null,
 				signal,
 			});
 			return {

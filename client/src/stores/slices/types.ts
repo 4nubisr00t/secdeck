@@ -134,6 +134,10 @@ export interface OpsCanvasSlice {
 	opsGraphOwnerKey: string | null;
 	branchLiveStreams: Record<string, BranchLiveStream>;
 	workspaceEventSeq: number;
+	/** Current drilled-down scope room id (null = workspace root room). */
+	activeScopeId: string | null;
+	/** Child scope folder ids currently flat-inline expanded in the canvas. */
+	expandedScopeIds: string[];
 
 	toggleOps: () => void;
 	openOps: (mode?: OpsViewMode) => void;
@@ -152,6 +156,9 @@ export interface OpsCanvasSlice {
 	setOpsGraph: (graph: OpsGraphSnapshot | null) => void;
 	applyOpsDelta: (patch: OpsGraphDeltaPatch) => void;
 	recordWorkspaceEventSeq: (seq: number) => void;
+	enterScope: (scopeId: string | null) => void;
+	toggleExpandScope: (scopeId: string) => void;
+	resetScopeView: () => void;
 }
 
 export interface WorkspaceSlice {

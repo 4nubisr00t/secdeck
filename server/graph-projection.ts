@@ -3,14 +3,20 @@ import {
 	type OpsNodeRow,
 	type SubagentRunRow,
 	db,
+	defaultScopeRootId,
+	getScopeSummaryCounts,
+	listChildScopes,
 	listOpsEdgesByWorkspace,
 	listOpsNodesByWorkspace,
 } from "./db.js";
+import { parseNodeMeta } from "./agent-tree/board-mirror.js";
 import type { HumanVerdict, NodeHintItem } from "./types-canvas.js";
 
 export interface BranchProjectionOptions {
 	maxFacts?: number;
 	maxFindings?: number;
+	/** Battle-room scope to project (defaults to anchor node scope, else workspace scope_root). */
+	scopeId?: string | null;
 }
 
 export interface BranchProjectionHint extends NodeHintItem {
@@ -49,6 +55,9 @@ export interface BranchProjection {
 	relatedFindings: BranchProjectionNode[];
 	activeSiblingBranches: BranchSiblingRun[];
 	activeHints: BranchProjectionHint[];
+	scopeId: string;
+	handoffFacts: BranchProjectionNode[];
+	childScopePointers: string[];
 	limits: {
 		maxFacts: number;
 		maxFindings: number;
@@ -122,7 +131,9 @@ function summarizeTask(task: string): string {
 function listRunningSubagentRuns(workspaceId: string): SubagentRunRow[] {
 	try {
 		const rows = db
-			.prepare("SELECT * FROM subagent_runs WHERE workspace_id = ? AND status = 'running' ORDER BY started_at DESC")
+			.prepare(
+				"SELECT * FROM subagent_runs WHERE workspace_id = ? AND status IN ('running', 'waiting_children') ORDER BY started_at DESC",
+			)
 			.all(workspaceId) as unknown as Array<Record<string, unknown>>;
 		return rows.map((row) => ({ ...row }) as unknown as SubagentRunRow);
 	} catch {
@@ -145,6 +156,17 @@ export function buildBranchProjection(
 
 	const anchorId = anchorNodeId?.trim() || null;
 	const anchorNode = anchorId ? nodeMap.get(anchorId) : undefined;
+	const scopeId =
+		opts?.scopeId?.trim() || anchorNode?.scope_id || defaultScopeRootId(workspaceId);
+	const scopeNode = nodeMap.get(scopeId);
+	const scopeMeta = scopeNode ? parseNodeMeta(scopeNode) : {};
+	const linkIds = new Set<string>();
+	for (const key of ["handoffFactIds", "transferredFactIds"]) {
+		const list = (scopeMeta as Record<string, unknown>)[key];
+		if (Array.isArray(list)) for (const id of list) if (typeof id === "string" && id) linkIds.add(id);
+	}
+	const isVisibleNode = (node: OpsNodeRow, meta = parseNodeMeta(node)): boolean =>
+		node.scope_id === scopeId || linkIds.has(node.id) || meta.visibility === "global";
 
 	// ── 1. Ancestor lineage (root -> anchor), cycle-safe reverse BFS ──
 	let ancestors: BranchProjectionNode[] = [];
@@ -192,7 +214,13 @@ export function buildBranchProjection(
 			if (!nodeMap.has(edge.source_id) || !nodeMap.has(edge.target_id)) continue;
 			if (edge.source_id === anchorNode.id) {
 				const target = nodeMap.get(edge.target_id);
-				if (target && target.id !== anchorNode.id && !ancestorIds.has(target.id)) {
+				if (
+					target &&
+					target.id !== anchorNode.id &&
+					!ancestorIds.has(target.id) &&
+					target.node_type !== "scope" &&
+					isVisibleNode(target)
+				) {
 					neighborIds.add(target.id);
 				}
 			}
@@ -212,7 +240,7 @@ export function buildBranchProjection(
 			if (!otherId || ancestorIds.has(otherId)) continue;
 			const other = nodeMap.get(otherId);
 			if (!other) continue;
-			if (other.node_type === "asset" || other.node_type === "finding") {
+			if ((other.node_type === "asset" || other.node_type === "finding") && isVisibleNode(other)) {
 				neighborIds.add(other.id);
 			}
 		}
@@ -225,7 +253,7 @@ export function buildBranchProjection(
 		.slice(0, maxFacts)
 		.map(toProjectionNode);
 
-	const allFindings = nodes.filter((node) => node.node_type === "finding");
+	const allFindings = nodes.filter((node) => node.node_type === "finding" && isVisibleNode(node));
 	allFindings.sort((a, b) => {
 		const connA = connectedFindingIds.has(a.id) ? 1 : 0;
 		const connB = connectedFindingIds.has(b.id) ? 1 : 0;
@@ -235,7 +263,9 @@ export function buildBranchProjection(
 	const findings = allFindings.slice(0, maxFindings).map(toProjectionNode);
 
 	// ── 3. Parallel sibling branches currently running ──
-	const activeSiblingBranches: BranchSiblingRun[] = listRunningSubagentRuns(workspaceId).map((run) => ({
+	const activeSiblingBranches: BranchSiblingRun[] = listRunningSubagentRuns(workspaceId)
+		.filter((run) => (run.board_scope_id || defaultScopeRootId(workspaceId)) === scopeId)
+		.map((run) => ({
 		runId: run.id,
 		role: run.role,
 		anchorNodeId: run.anchor_node_id ?? null,
@@ -244,6 +274,24 @@ export function buildBranchProjection(
 		taskSummary: summarizeTask(run.task),
 		startedAt: run.started_at,
 	}));
+
+	// Handoff / transferred / global facts visible inside this room.
+	const handoffFacts = nodes
+		.filter((node) => {
+			if (!isVisibleNode(node, parseNodeMeta(node))) return false;
+			const meta = parseNodeMeta(node);
+			return meta.fact === true && (linkIds.has(node.id) || meta.visibility === "global");
+		})
+		.sort((a, b) => b.updated_at - a.updated_at)
+		.slice(0, maxFacts)
+		.map(toProjectionNode);
+
+	// Direct child scopes: 1-line live pointer directory (PUSH pointer, PULL board_recall(scope_id)).
+	const childScopePointers = listChildScopes(workspaceId, scopeId).map((child) => {
+		const counts = getScopeSummaryCounts(workspaceId, child.id);
+		const status = ["running", "in_progress", "waiting_children"].includes(child.status) ? "running" : "done";
+		return `📁 ${child.id} "${child.label}" | status=${status} agents=${counts.activeAgents} | facts=${counts.facts} (flag=${counts.flag} vuln=${counts.vuln} cred=${counts.cred} dead_end=${counts.dead_end} help=${counts.help}) | inspect: board_recall(scope_id="${child.id}")`;
+	});
 
 	// ── 4. Active human hints flattened & highlighted (human authors first) ──
 	const activeHints: BranchProjectionHint[] = [];
@@ -270,6 +318,9 @@ export function buildBranchProjection(
 		relatedFindings: findings,
 		activeSiblingBranches,
 		activeHints,
+		scopeId,
+		handoffFacts,
+		childScopePointers,
 		limits: { maxFacts, maxFindings },
 	};
 }
@@ -372,5 +423,20 @@ export function renderBranchProjectionPrompt(proj: BranchProjection): string {
 	lines.push(
 		"- 协作落盘提示：关键阶段成果请通过 `board_commit_fact` 挂载到当前分支节点（`parent_node_id: branchNodeId`）下，避免与并行兄弟分支重复扫描同一目标。",
 	);
+	lines.push("");
+	lines.push("## 直属子房间实时指针（PUSH 零噪音；PULL 用 board_recall(scope_id) 穿透巡视原件）");
+	if (proj.childScopePointers.length > 0) {
+		for (const ptr of proj.childScopePointers) lines.push(`- ${ptr}`);
+	} else {
+		lines.push("- 当前 Scope 无直属子房间。");
+	}
+	if (proj.handoffFacts.length > 0) {
+		lines.push("");
+		lines.push("## 跨房移交 / 全局情报（handoff / transferred / global）");
+		for (const node of proj.handoffFacts) {
+			const summaryText = node.summary ? ` — ${truncateInline(node.summary, 160)}` : "";
+			lines.push(`- [${node.node_type}] ${node.label} (\`${node.id}\`)${summaryText}`);
+		}
+	}
 	return lines.join("\n");
 }

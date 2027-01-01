@@ -13,6 +13,11 @@ export interface GlowEdgeData extends Record<string, unknown> {
 	isLineageFocus?: boolean;
 	isDimmed?: boolean;
 	relation?: string;
+	edgeKind?: "causal" | "intel" | "message";
+	count?: number;
+	lastPreview?: string;
+	messages?: Array<{ at?: number; preview?: string }>;
+	note?: string;
 }
 
 const RELATION_STROKES: Record<string, string> = {
@@ -73,6 +78,7 @@ export function GlowEdge({
 	// @xyflow/react v13 exposes the viewport store selector (equivalent to reading `transform[2]`).
 	const zoom = useViewportStore((state) => state.transform[2]);
 	const [hovered, setHovered] = useState(false);
+	const [pinned, setPinned] = useState(false);
 	const focusCtx = useContext(OpsCanvasFocusContext);
 	const glowData = (data ?? {}) as GlowEdgeData;
 	const isLive =
@@ -84,6 +90,25 @@ export function GlowEdge({
 	const isDimmed =
 		(focusCtx.lineageActive && !focusCtx.lineageEdgeIds.has(id)) || Boolean(glowData.isDimmed);
 	const relation = typeof glowData.relation === "string" ? glowData.relation : "";
+	const edgeKind: "causal" | "intel" | "message" =
+		glowData.edgeKind === "intel" || glowData.edgeKind === "message" || glowData.edgeKind === "causal"
+			? glowData.edgeKind
+			: relation === "message"
+				? "message"
+				: relation === "transfers_intel" || relation === "adopts_intel"
+					? "intel"
+					: "causal";
+	const messageCount = typeof glowData.count === "number" && glowData.count > 0 ? glowData.count : 1;
+	const intelNote =
+		(typeof glowData.lastPreview === "string" && glowData.lastPreview) ||
+		(typeof glowData.note === "string" && glowData.note) ||
+		"";
+	const endpointFocus =
+		focusCtx.selectedNodeId === source ||
+		focusCtx.selectedNodeId === target ||
+		focusCtx.lineageNodeIds.has(source) ||
+		focusCtx.lineageNodeIds.has(target);
+	const intelActive = edgeKind === "intel" && (hovered || Boolean(selected) || pinned || isLineageFocus || endpointFocus);
 
 	const [edgePath, labelX, labelY] = getBezierPath({
 		sourceX,
@@ -106,19 +131,34 @@ export function GlowEdge({
 		(fullLabel.length > 0 || typeof rawLabel !== "string");
 
 	const relationLabel = relation ? SHORT_RELATION_LABELS[relation] ?? relation : "";
-	const compactLabel = truncateLabel(relationLabel || fullLabel, 14);
-	const emphasized = isLineageFocus || hovered || Boolean(selected);
-	const expandFull = hovered || Boolean(selected);
+	const messageLabel = `消息 ×${messageCount}`;
+	const compactLabel = edgeKind === "message" ? messageLabel : truncateLabel(relationLabel || fullLabel, 14);
+	const emphasized = isLineageFocus || hovered || Boolean(selected) || pinned || intelActive;
+	const expandFull = hovered || Boolean(selected) || pinned;
 	// 仅在鼠标悬停或显式选中该边时展示关系胶囊，避免静态边标签在跨层连线处遮挡中间节点标题。
-	const showLabel = hasLabel && expandFull;
-	const displayLabel = expandFull ? fullLabel || compactLabel : compactLabel;
-	const labelTitle = fullLabel || relationLabel || compactLabel;
+	const showLabel = edgeKind === "message" || (hasLabel && expandFull) || (edgeKind === "intel" && (emphasized || hasLabel));
+	const displayLabel =
+		edgeKind === "message"
+			? expandFull && intelNote
+				? `${messageLabel} · ${truncateLabel(intelNote, 26)}`
+				: messageLabel
+			: edgeKind === "intel"
+				? truncateLabel(intelNote || fullLabel || "intel", expandFull ? 40 : 16)
+				: expandFull
+					? fullLabel || compactLabel
+					: compactLabel;
+	const labelTitle = fullLabel || relationLabel || intelNote || compactLabel;
 
 	const dimmedEdge = isDimmed && !isLineageFocus;
 	const relationStroke = !isLineageFocus && !isLive ? RELATION_STROKES[relation] : undefined;
+	const refutesEdge = edgeKind === "causal" && (relation === "refutes" || relation === "rules_out");
+	const intelOpacity = intelActive ? 1 : 0.38;
 
 	const edgeClassName = [
 		"glow-edge",
+		`glow-edge-${edgeKind}`,
+		intelActive ? "is-intel-active" : "",
+		refutesEdge ? "is-refutes" : "",
 		isLive ? "glow-edge-animated edge-cyan" : "",
 		isLineageFocus ? "is-lineage-focus" : "",
 		dimmedEdge ? "is-dimmed" : "",
@@ -128,17 +168,28 @@ export function GlowEdge({
 
 	const edgeStyle: CSSProperties = {
 		...style,
-		strokeWidth: isLineageFocus && !isLive ? 1.9 : 1.25,
-		...(isLineageFocus && !isLive
+		strokeWidth: edgeKind === "intel" ? (intelActive ? 1.9 : 1.15) : edgeKind === "message" ? 1.6 : isLineageFocus && !isLive ? 1.9 : 1.25,
+		...(edgeKind === "intel"
 			? {
-					stroke: "var(--accent)",
-					filter: "drop-shadow(0 0 5px rgba(var(--accent-rgb), 0.35))",
+					stroke: intelActive ? "rgba(var(--cyan-rgb), 0.96)" : "rgba(var(--cyan-rgb), 0.62)",
+					strokeDasharray: "7 5",
+					opacity: intelOpacity,
+					...(intelActive ? { filter: "drop-shadow(0 0 5px rgba(var(--cyan-rgb), 0.4))" } : {}),
 				}
-			: relationStroke
-				? { stroke: relationStroke }
-				: { stroke: "rgba(255, 255, 255, 0.22)" }),
+			: edgeKind === "message"
+				? { stroke: "rgba(167, 139, 250, 0.9)", strokeDasharray: "2 4" }
+				: refutesEdge
+					? { stroke: "rgba(148, 163, 184, 0.55)", strokeDasharray: "4 4" }
+					: isLineageFocus && !isLive
+						? {
+								stroke: "var(--accent)",
+								filter: "drop-shadow(0 0 5px rgba(var(--accent-rgb), 0.35))",
+							}
+						: relationStroke
+							? { stroke: relationStroke }
+							: { stroke: "rgba(255, 255, 255, 0.22)" }),
 		// Dimmed edges stay visible: 0.30 dark / 0.42 light via --edge-dim-opacity token
-		...(dimmedEdge ? { opacity: "var(--edge-dim-opacity, 0.30)" } : {}),
+		...(dimmedEdge ? { opacity: edgeKind === "intel" ? Math.min(intelOpacity, 0.3) : "var(--edge-dim-opacity, 0.30)" } : {}),
 	};
 
 	const labelClassName = [
@@ -148,6 +199,8 @@ export function GlowEdge({
 		isLineageFocus ? "is-lineage-focus" : "",
 		isLive ? "is-live" : "",
 		dimmedEdge ? "is-dimmed" : "",
+		edgeKind === "message" ? "is-message" : "",
+		edgeKind === "intel" ? "is-intel" : "",
 	]
 		.filter(Boolean)
 		.join(" ");
@@ -159,7 +212,7 @@ export function GlowEdge({
 		position: "absolute",
 		transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY + labelOffsetY}px)`,
 		pointerEvents: "all",
-		opacity: dimmedEdge ? "var(--edge-dim-opacity, 0.34)" : 1,
+		opacity: dimmedEdge ? "var(--edge-dim-opacity, 0.34)" : edgeKind === "intel" ? intelOpacity : 1,
 		padding: emphasized ? "4px 9px" : "3px 7px",
 		borderRadius: "var(--radius-pill)",
 		border: `1px solid ${
@@ -175,11 +228,21 @@ export function GlowEdge({
 		boxShadow: isLineageFocus
 			? "0 0 0 1px rgba(var(--cyan-rgb), 0.16), 0 4px 12px var(--shadow-color), var(--surface-highlight)"
 			: "0 2px 8px var(--shadow-color), var(--surface-highlight)",
-		color: isLineageFocus
-			? "var(--cyan)"
-			: emphasized
-				? "var(--text)"
-				: "var(--text-secondary)",
+		color:
+			edgeKind === "message"
+				? "#c4b5fd"
+				: edgeKind === "intel"
+					? "var(--cyan)"
+					: isLineageFocus
+						? "var(--cyan)"
+						: emphasized
+							? "var(--text)"
+							: "var(--text-secondary)",
+		...(edgeKind === "message"
+			? { border: "1px solid rgba(167, 139, 250, 0.6)", background: "rgba(76, 29, 149, 0.55)" }
+			: edgeKind === "intel"
+				? { border: "1px solid rgba(var(--cyan-rgb), 0.45)", background: "rgba(8, 51, 68, 0.72)" }
+				: {}),
 		fontFamily: "var(--font-mono)",
 		fontSize: 10.5,
 		fontWeight: 600,
@@ -202,9 +265,13 @@ export function GlowEdge({
 		whiteSpace: "nowrap",
 	};
 
-	const showPhoton = isLive || isLineageFocus || hovered || Boolean(selected);
+	const showPhoton = isLive || isLineageFocus || hovered || Boolean(selected) || pinned || intelActive;
 	const photonColor =
-		isLive || relation === "affects" || relation === "exploits"
+		edgeKind === "intel"
+			? "#22d3ee"
+			: edgeKind === "message"
+				? "#a78bfa"
+				: isLive || relation === "affects" || relation === "exploits"
 			? "var(--signal-crimson, #ff2e4c)"
 			: "var(--accent, #f3f4f6)";
 
@@ -217,6 +284,7 @@ export function GlowEdge({
 					stroke="transparent"
 					strokeWidth={14}
 					className="react-flow__edge-interaction"
+					onClick={() => setPinned((v) => !v)}
 				/>
 				<BaseEdge
 					id={id}

@@ -507,9 +507,9 @@ test("Runtime guards: uncapped productive calls + duplicate loop detector + tool
 		includeBlackboard: true,
 		toolpackManager: runtime.toolpackManager,
 	});
-	assert.match(staticPrompt, /working_rhythm_and_canvas_discipline/);
-	assert.match(staticPrompt, /自主打穿到底/);
-	assert.match(staticPrompt, /严禁全程哑巴/);
+	assert.match(staticPrompt, /parent_child_duality_discipline/);
+	assert.match(staticPrompt, /父子二象树形协作纪律/);
+	assert.match(staticPrompt, /Flag 回写/);
 
 	dbMod.upsertOpsNode({
 		id: "finding_confirmed_regression_1",
@@ -535,8 +535,8 @@ test("Canvas Hints & Verdicts propagate to main-session turn context and live-st
 		includeBlackboard: true,
 		toolpackManager: runtime.toolpackManager,
 	});
-	assert.match(staticPrompt, /分支的双重角色/);
-	assert.match(staticPrompt, /单兵（CTF\/单目标深挖）与集群（SRC\/多攻击面）调配/);
+	assert.match(staticPrompt, /父子二象树形协作纪律/);
+	assert.match(staticPrompt, /subagent_spawn\(board_scope="new"\)/);
 
 	// 2. Create an analysis branch node and attach a human hint + verdict via HTTP routes
 	const nodeId = "analysis_main_hint_test_1";

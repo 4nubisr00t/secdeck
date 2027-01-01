@@ -3,20 +3,27 @@ import { type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
 import {
 	type OpsNodeRow,
+	type OpsEdgeRow,
+	defaultScopeRootId,
 	getOpsNodeById,
+	getSubagentRunById,
 	getWorkspaceById,
 	getWorkspaceBoardRev,
+	isDescendantScope,
 	listBoardDeltaSince,
 	listOpsBoardFacts,
 	listOpsEdgesByWorkspace,
+	updateOpsNodeRow,
 	upsertOpsEdge,
 	upsertOpsNode,
 } from "./db.js";
 import {
 	getBoardFactFilePath,
+	getScopedBoardFactFilePath,
 	parseNodeMeta,
 	readBoardFactMirror,
 	syncBoardFactMirror,
+	syncScopeMirror,
 } from "./agent-tree/board-mirror.js";
 import { parseNodeHumanHints } from "./graph-projection.js";
 import type { OpsGraphManager } from "./ops-graph.js";
@@ -33,6 +40,66 @@ export type BoardFactKind =
 	| "help";
 export type BoardClosureState = "confirmed" | "ruled_out" | "open_proof_gap";
 export type BoardFlagStatus = "recorded" | "submitted" | "rejected";
+export type BoardEdgeKind = "causal" | "intel" | "message";
+export type BoardFactVisibility = "scope" | "global";
+export type BoardFactRelation = "discovers" | "leads_to" | "combines" | "refutes" | "unlocks" | "proves";
+
+/** Resolves the caller's current battle-room scope (subagent run -> board_scope_id, root -> scope_root). */
+export function resolveCallerScopeId(workspaceId: string, runId?: string | null): string {
+	if (runId) {
+		const run = getSubagentRunById(runId);
+		if (run?.workspace_id === workspaceId && run.board_scope_id) return run.board_scope_id;
+	}
+	return defaultScopeRootId(workspaceId);
+}
+
+function scopeLinkIds(workspaceId: string, scopeId: string): Set<string> {
+	const out = new Set<string>();
+	const scopeNode = getOpsNodeById(scopeId);
+	if (!scopeNode || scopeNode.workspace_id !== workspaceId) return out;
+	const meta = parseNodeMeta(scopeNode);
+	for (const key of ["handoffFactIds", "transferredFactIds"]) {
+		const list = meta[key];
+		if (Array.isArray(list)) {
+			for (const id of list) if (typeof id === "string" && id) out.add(id);
+		}
+	}
+	return out;
+}
+
+function extractFlagTokens(text: string): string[] {
+	const tokens = new Set<string>();
+	const compact = String(text || "").trim().toLowerCase();
+	if (compact) tokens.add(compact);
+	for (const m of String(text || "").matchAll(/[A-Za-z0-9_-]*\{[^{}\s]{2,}\}/g)) {
+		const t = m[0].toLowerCase().trim();
+		if (t.length >= 4) tokens.add(t);
+	}
+	return [...tokens];
+}
+
+function findExistingFlagFact(
+	workspaceId: string,
+	scopeId: string,
+	title: string,
+	description: string,
+): OpsNodeRow | undefined {
+	const wanted = extractFlagTokens(title);
+	const wantedDesc = extractFlagTokens(description);
+	const allWanted = [...new Set([...wanted, ...wantedDesc])];
+	const titleNorm = title.trim().toLowerCase();
+	for (const node of listOpsBoardFacts(workspaceId)) {
+		if ((node.scope_id || defaultScopeRootId(workspaceId)) !== scopeId) continue;
+		const meta = parseNodeMeta(node);
+		if (meta.kind !== "flag") continue;
+		if (node.label.trim().toLowerCase() === titleNorm) return node;
+		const existingTokens = extractFlagTokens(`${node.label} ${node.summary || ""}`);
+		if (allWanted.some((w) => w.length >= 4 && existingTokens.some((e) => e === w || e.includes(w) || w.includes(e)))) {
+			return node;
+		}
+	}
+	return undefined;
+}
 
 const BOARD_FACT_KINDS: BoardFactKind[] = [
 	"host",
@@ -86,7 +153,9 @@ export interface BoardFactCommitResult {
 	nodeId: string;
 	node: OpsNodeRow;
 	edge?: ReturnType<typeof upsertOpsEdge>;
+	edges?: OpsEdgeRow[];
 	factPath: string;
+	scopedFactPath?: string;
 	boardRev: number;
 	kind: BoardFactKind;
 	closureState: BoardClosureState;
@@ -113,6 +182,14 @@ export interface BoardFactCommitOptions {
 	artifacts?: string[];
 	opsGraph?: OpsGraphManager;
 	broadcast?: (event: unknown) => void;
+	/** Optional explicit caller Scope id (defaults to run.board_scope_id or workspace scope_root). */
+	scopeId?: string | null;
+	/** 1..N prerequisite Facts (single-chain causality or multi-parent DAG convergence). */
+	derivedFrom?: string[];
+	/** Optional causal relation label ("leads_to" | "combines" | "discovers" | "proves" | "refutes" | "unlocks"). */
+	relation?: string;
+	/** "scope" (default) stays inside the caller room; "global" is visible across sibling rooms. */
+	visibility?: string;
 }
 
 function compactSingleLine(value: unknown, max = 800): string {
@@ -148,6 +225,8 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 	const doc = typeof opts.doc === "string" ? opts.doc : "";
 	const closureState = normalizeClosureState(opts.closureState, kind, opts.verified);
 	const flagStatus = kind === "flag" ? normalizeFlagStatus(opts.flagStatus) : undefined;
+	const visibility: BoardFactVisibility = opts.visibility === "global" ? "global" : "scope";
+	const callerScopeId = opts.scopeId?.trim() || resolveCallerScopeId(opts.workspaceId, opts.runId);
 	const nodeType = factNodeType(kind);
 	const tags = Array.from(new Set((opts.tags ?? []).map((t) => compactSingleLine(t, 48)).filter(Boolean))).slice(0, 16);
 	const seed = `${opts.workspaceId}:${opts.sessionId || ""}:${opts.runId || opts.role || "root"}:${kind}:${title.toLowerCase()}`;
@@ -156,6 +235,75 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 	const effectiveStatus =
 		closureState === "ruled_out" && kind === "dead_end" ? "dead_end" : closureState;
 	const artifacts = (opts.artifacts ?? []).map((a) => String(a || "").trim()).filter(Boolean).slice(0, 24);
+	opts.opsGraph?.ensureScopeNodes(opts.workspaceId);
+
+	// ── Bug 4b fix: flag_status submitted/rejected writes back to the existing flag card in place ──
+	if (kind === "flag" && (flagStatus === "submitted" || flagStatus === "rejected")) {
+		const sameFlag = findExistingFlagFact(opts.workspaceId, callerScopeId, title, description);
+		if (sameFlag) {
+			const prevMeta = parseNodeMeta(sameFlag);
+			const nextMeta = {
+				...prevMeta,
+				fact: true,
+				kind: "flag",
+				flag_status: flagStatus,
+				closure_state: closureState,
+				...(visibility === "global" ? { visibility } : {}),
+			};
+			const updatedNode = upsertOpsNode({
+				id: sameFlag.id,
+				workspace_id: opts.workspaceId,
+				session_id: opts.sessionId ?? sameFlag.session_id ?? null,
+				owner_leader_id: opts.ownerLeaderId ?? sameFlag.owner_leader_id ?? null,
+				subagent_run_id: sameFlag.subagent_run_id ?? opts.runId ?? null,
+				node_type: "finding",
+				subtype: "flag",
+				label: sameFlag.label,
+				status: flagStatus,
+				summary: description.length > 0 ? description : sameFlag.summary,
+				body_md: doc || sameFlag.body_md,
+				meta: nextMeta,
+				scope_id: sameFlag.scope_id || callerScopeId,
+			});
+			const mirror = syncBoardFactMirror(opts.workspaceId, sameFlag.id);
+			const factPath = mirror.factPath ?? getBoardFactFilePath(ws.root_dir, sameFlag.id);
+			const scopedFactPath = getScopedBoardFactFilePath(ws.root_dir, updatedNode.scope_id || callerScopeId, sameFlag.id);
+			const boardRev = getWorkspaceBoardRev(opts.workspaceId);
+			if (opts.broadcast) {
+				opts.broadcast({
+					type: "ops_graph_delta",
+					workspaceId: opts.workspaceId,
+					patch: { upsertNodes: [updatedNode] },
+					boardRev,
+					source: "board_commit_fact_flag_writeback",
+				});
+				opts.broadcast({
+					type: "board_fact_committed",
+					workspaceId: opts.workspaceId,
+					sessionId: opts.sessionId ?? updatedNode.session_id ?? null,
+					nodeId: sameFlag.id,
+					kind,
+					title: updatedNode.label,
+					closureState,
+					flagStatus,
+					runId: opts.runId ?? null,
+					boardRev,
+				});
+			}
+			return {
+				nodeId: sameFlag.id,
+				node: updatedNode,
+				factPath,
+				scopedFactPath,
+				boardRev,
+				kind,
+				closureState,
+				flagStatus,
+			};
+		}
+	}
+
+	const derivedFrom = Array.from(new Set((opts.derivedFrom ?? []).map((id) => String(id || "").trim()).filter(Boolean)));
 	const meta = {
 		...parseNodeMeta(existing),
 		fact: true,
@@ -163,6 +311,9 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 		title,
 		description,
 		closure_state: closureState,
+		visibility,
+		...(derivedFrom.length > 0 ? { derived_from: derivedFrom } : {}),
+		...(opts.relation ? { relation: opts.relation } : {}),
 		...(flagStatus ? { flag_status: flagStatus } : {}),
 		tags,
 		runId: opts.runId ?? opts.sessionId ?? null,
@@ -182,6 +333,7 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 		summary: description,
 		body_md: doc,
 		meta,
+		scope_id: existing?.scope_id || callerScopeId,
 		domain_payload_json: JSON.stringify({
 			extracted_data: { description, ...(artifacts.length ? { artifacts } : {}) },
 			...(artifacts[0] ? { source_ref: artifacts[0] } : {}),
@@ -189,25 +341,82 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 		}),
 	});
 
-	opts.opsGraph?.ensureScopeNodes(opts.workspaceId);
-	let edge: ReturnType<typeof upsertOpsEdge> | undefined;
-	let anchorId = opts.parentNodeId?.trim() || opts.opsGraph?.getScopeRootId(opts.workspaceId) || "";
-	if (anchorId) {
-		const anchor = getOpsNodeById(anchorId);
-		if (!anchor || anchor.workspace_id !== opts.workspaceId || anchor.id === nodeId) anchorId = "";
+	// ── Strict 3-kind edges (causal / intel): explicit derived_from DAG or honest same-scope default anchor ──
+	const writtenEdges: OpsEdgeRow[] = [];
+	const linkIds = scopeLinkIds(opts.workspaceId, callerScopeId);
+	const validSources: OpsNodeRow[] = [];
+	for (const srcId of derivedFrom) {
+		if (srcId === nodeId) continue;
+		const src = getOpsNodeById(srcId);
+		if (!src || src.workspace_id !== opts.workspaceId) continue;
+		const srcScope = src.scope_id || defaultScopeRootId(opts.workspaceId);
+		const srcMeta = parseNodeMeta(src);
+		const visible = srcScope === callerScopeId || linkIds.has(src.id) || srcMeta.visibility === "global";
+		if (visible) validSources.push(src);
 	}
-	if (anchorId) {
-		edge = upsertOpsEdge({
-			workspace_id: opts.workspaceId,
-			source_id: anchorId,
-			target_id: nodeId,
-			relation: factRelation(kind),
-			label: kind,
-		});
+	if (validSources.length > 0) {
+		const relation =
+			opts.relation || (validSources.length > 1 ? "combines" : "leads_to");
+		for (const src of validSources) {
+			const causal = upsertOpsEdge({
+				workspace_id: opts.workspaceId,
+				source_id: src.id,
+				target_id: nodeId,
+				relation,
+				label: kind,
+				meta: { edgeKind: "causal", relation, fact_kind: kind },
+			});
+			if (causal) writtenEdges.push(causal);
+			const srcAuthor = src.subagent_run_id || null;
+			if ((srcAuthor || null) !== (opts.runId || null)) {
+				const intel = upsertOpsEdge({
+					workspace_id: opts.workspaceId,
+					source_id: src.id,
+					target_id: nodeId,
+					relation: "adopts_intel",
+					label: "采纳情报",
+					meta: { edgeKind: "intel", relation: "adopts_intel", sourceRunId: srcAuthor, adoptedByRunId: opts.runId ?? null },
+				});
+				if (intel) writtenEdges.push(intel);
+			}
+		}
+	} else {
+		let anchorId = opts.parentNodeId?.trim() || "";
+		if (anchorId) {
+			const anchor = getOpsNodeById(anchorId);
+			if (!anchor || anchor.workspace_id !== opts.workspaceId || anchor.id === nodeId) anchorId = "";
+		}
+		if (!anchorId) {
+			const scopedFacts = listOpsBoardFacts(opts.workspaceId)
+				.filter((n) => (n.scope_id || defaultScopeRootId(opts.workspaceId)) === callerScopeId && n.id !== nodeId)
+				.sort((a, b) => b.updated_at - a.updated_at);
+			anchorId = scopedFacts[0]?.id || "";
+		}
+		if (!anchorId && opts.runId) {
+			const run = getSubagentRunById(opts.runId);
+			const branch = run?.branch_node_id ? getOpsNodeById(run.branch_node_id) : undefined;
+			if (branch && branch.workspace_id === opts.workspaceId && branch.id !== nodeId) anchorId = branch.id;
+		}
+		if (!anchorId) {
+			const rootNode = getOpsNodeById(defaultScopeRootId(opts.workspaceId));
+			if (rootNode && rootNode.workspace_id === opts.workspaceId && rootNode.id !== nodeId) anchorId = rootNode.id;
+		}
+		if (anchorId) {
+			const edge = upsertOpsEdge({
+				workspace_id: opts.workspaceId,
+				source_id: anchorId,
+				target_id: nodeId,
+				relation: factRelation(kind),
+				label: kind,
+				meta: { edgeKind: "causal", relation: factRelation(kind), fact_kind: kind },
+			});
+			if (edge) writtenEdges.push(edge);
+		}
 	}
 
 	const mirror = syncBoardFactMirror(opts.workspaceId, nodeId);
 	const factPath = mirror.factPath ?? getBoardFactFilePath(ws.root_dir, nodeId);
+	const scopedFactPath = getScopedBoardFactFilePath(ws.root_dir, node.scope_id || callerScopeId, nodeId);
 	const boardRev = getWorkspaceBoardRev(opts.workspaceId);
 	if (opts.broadcast) {
 		// 1ms fan-out: compact delta first (canvas updates at 0 LLM cost), then a domain signal for Root observers.
@@ -216,7 +425,7 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 			workspaceId: opts.workspaceId,
 			patch: {
 				upsertNodes: [node],
-				...(edge ? { upsertEdges: [edge] } : {}),
+				...(writtenEdges.length > 0 ? { upsertEdges: writtenEdges } : {}),
 			},
 			boardRev,
 			source: "board_commit_fact",
@@ -234,16 +443,89 @@ export function commitBoardFact(opts: BoardFactCommitOptions): BoardFactCommitRe
 			boardRev,
 		});
 	}
-	return { nodeId, node, edge, factPath, boardRev, kind, closureState, flagStatus };
+	return {
+		nodeId,
+		node,
+		edge: writtenEdges[0],
+		edges: writtenEdges,
+		factPath,
+		scopedFactPath,
+		boardRev,
+		kind,
+		closureState,
+		flagStatus,
+	};
 }
 
-export function recallBoardFacts(workspaceId: string, query: string, limit = 6): OpsNodeRow[] {
+export interface BoardRecallOptions {
+	/** Caller's own battle-room Scope id (defaults to workspace scope_root). */
+	callerScopeId?: string | null;
+	/** Explicit target scope to inspect downward (must be caller scope or a descendant). */
+	scopeId?: string | null;
+}
+
+export function resolveRecallScope(
+	workspaceId: string,
+	callerScopeId: string,
+	requestedScopeId?: string | null,
+): { ok: true; scopeId: string; inspected: boolean } | { ok: false; error: string } {
+	const caller = callerScopeId || defaultScopeRootId(workspaceId);
+	const requested = String(requestedScopeId || "").trim();
+	if (!requested) return { ok: true, scopeId: caller, inspected: false };
+	if (requested === caller || isDescendantScope(workspaceId, caller, requested)) {
+		return { ok: true, scopeId: requested, inspected: true };
+	}
+	return {
+		ok: false,
+		error: `越权查阅被拒：Scope ${requested} 既不是当前 Scope ${caller} 也不是其后代子房间（同级兄弟 Scope 零泄露）。`,
+	};
+}
+
+function visibleRecallScopeFilter(
+	workspaceId: string,
+	callerScopeId: string,
+	targetScopeId: string | null,
+): (node: OpsNodeRow, meta: Record<string, unknown>) => boolean {
+	if (targetScopeId) {
+		return (node) => (node.scope_id || defaultScopeRootId(workspaceId)) === targetScopeId;
+	}
+	const links = scopeLinkIds(workspaceId, callerScopeId);
+	return (node, meta) => {
+		const scope = node.scope_id || defaultScopeRootId(workspaceId);
+		return scope === callerScopeId || links.has(node.id) || meta.visibility === "global";
+	};
+}
+
+/**
+ * Pull/push-separated recall:
+ * - default: caller's own scope + handoff/transferred + global facts (sibling scope 0 leakage);
+ * - explicit `scopeId`: validated downward inspection of the target scope (empty query lists ALL facts).
+ */
+export function recallBoardFacts(
+	workspaceId: string,
+	query: string,
+	limit = 6,
+	opts?: BoardRecallOptions,
+): OpsNodeRow[] {
+	const callerScopeId = opts?.callerScopeId || defaultScopeRootId(workspaceId);
+	const requested = String(opts?.scopeId || "").trim();
+	let targetScopeId: string | null = null;
+	if (requested) {
+		const resolved = resolveRecallScope(workspaceId, callerScopeId, requested);
+		if (!resolved.ok) return [];
+		targetScopeId = resolved.scopeId;
+	}
 	const needle = compactSingleLine(query, 200).toLowerCase();
-	if (!needle) return [];
-	const tokens = Array.from(new Set(needle.split(/\s+/).filter((t) => t.length > 0)));
+	const tokens = needle ? Array.from(new Set(needle.split(/\s+/).filter((t) => t.length > 0))) : [];
+	const allow = visibleRecallScopeFilter(workspaceId, callerScopeId, targetScopeId);
 	const scored: Array<{ node: OpsNodeRow; score: number }> = [];
 	for (const node of listOpsBoardFacts(workspaceId)) {
 		const meta = parseNodeMeta(node);
+		if (!allow(node, meta)) continue;
+		if (!needle) {
+			scored.push({ node, score: 0 });
+			continue;
+		}
 		const title = node.label.toLowerCase();
 		const desc = (node.summary || String(meta.description || "")).toLowerCase();
 		const tags = (Array.isArray(meta.tags) ? meta.tags.join(" ") : String(meta.tags || "")).toLowerCase();
@@ -259,7 +541,15 @@ export function recallBoardFacts(workspaceId: string, query: string, limit = 6):
 		if (score > 0) scored.push({ node, score });
 	}
 	scored.sort((a, b) => b.score - a.score || b.node.updated_at - a.node.updated_at);
-	return scored.slice(0, Math.max(1, Math.min(20, Math.floor(limit)))).map((s) => s.node);
+	const max = targetScopeId && !needle ? 40 : 20;
+	return scored.slice(0, Math.max(1, Math.min(max, Math.floor(limit)))).map((s) => s.node);
+}
+
+function renderRecallLine(workspaceId: string, node: OpsNodeRow): string {
+	const m = parseNodeMeta(node);
+	const scope = node.scope_id || defaultScopeRootId(workspaceId);
+	const flag = m.flag_status ? ` flag=${m.flag_status}` : "";
+	return `- ${node.id} [${m.kind || node.subtype}/${m.closure_state || node.status}${flag}] ${node.label}: ${node.summary} | scope=${scope} | md=.secdeck/board/facts/${node.id}.md`;
 }
 
 export function readBoardFactDoc(nodeId: string): { node: OpsNodeRow; doc: string; mirrorPath?: string } | null {
@@ -294,6 +584,9 @@ export function buildBoardDeltaPrompt(
 	opts?: {
 		sessionId?: string | null;
 		excludeRunId?: string | null;
+		runId?: string | null;
+		/** Caller's battle-room scope (defaults to run.board_scope_id or scope_root). */
+		scopeId?: string | null;
 		maxChars?: number;
 	},
 ): { latestRev: number; text: string } {
@@ -301,9 +594,19 @@ export function buildBoardDeltaPrompt(
 	if (delta.latestRev <= sinceRev) {
 		return { latestRev: delta.latestRev, text: "" };
 	}
+	// Selective scope projection: never leak sibling-room facts through the tail <board_delta>.
+	const callerScopeId =
+		opts?.scopeId?.trim() || resolveCallerScopeId(workspaceId, opts?.runId ?? opts?.excludeRunId ?? null);
+	const linkIds = scopeLinkIds(workspaceId, callerScopeId);
+	const scopedDeltaNodes = delta.nodes.filter((n) => {
+		const scope = n.scope_id || defaultScopeRootId(workspaceId);
+		if (scope === callerScopeId) return true;
+		if (linkIds.has(n.id)) return true;
+		return parseNodeMeta(n).visibility === "global";
+	});
 
 	const lines: string[] = [];
-	for (const n of delta.nodes.slice(0, 8)) {
+	for (const n of scopedDeltaNodes.slice(0, 8)) {
 		if (n.claimed_by_run_id && n.claimed_by_run_id !== opts?.excludeRunId) {
 			lines.push(`- [INTENT LOCKED] ${n.label} (${n.id}) 已由 ${n.claimed_by_role || "worker"} 认领，勿撞车`);
 		} else if (n.status === "dead_end" || n.status === "false_positive" || n.human_verdict === "refuted") {
@@ -475,6 +778,15 @@ export function createBoardCommitTool(opts: {
 			),
 			verified: Type.Optional(Type.Boolean({ description: "True if verified by real execution (default true)." })),
 			parent_node_id: Type.Optional(Type.String({ description: "Optional parent Board node ID." })),
+			derived_from: Type.Optional(
+				Type.Array(Type.String(), { description: "1~N 前置 Fact ID：单链因果或多线索汇合 DAG；跨节点采纳自动记 intel 边。" }),
+			),
+			relation: Type.Optional(
+				Type.String({ description: "causal 关系：discovers | leads_to | combines | refutes | unlocks | proves" }),
+			),
+			visibility: Type.Optional(
+				Type.String({ description: "scope（默认，仅当前作战室可见）| global（跨房共享情报）" }),
+			),
 		}),
 		async execute(_id, params) {
 			const description = params.description ?? params.value ?? params.title;
@@ -497,6 +809,9 @@ export function createBoardCommitTool(opts: {
 				verified: params.verified,
 				closureState: params.closure_state,
 				flagStatus: params.flag_status,
+				derivedFrom: params.derived_from,
+				relation: params.relation,
+				visibility: params.visibility,
 				opsGraph: opts.opsGraph,
 				broadcast: opts.broadcast,
 			});
@@ -512,11 +827,13 @@ export function createBoardCommitTool(opts: {
 					nodeId: res.nodeId,
 					boardRev: res.boardRev,
 					factPath: res.factPath,
+					scopedFactPath: res.scopedFactPath,
 					kind: res.kind,
 					closureState: res.closureState,
 					flagStatus: res.flagStatus,
 					isDeadEnd: res.kind === "dead_end",
 					node: res.node,
+					edgeCount: res.edges?.length ?? 0,
 				},
 			};
 		},
@@ -527,27 +844,55 @@ function resolveBoardToolWorkspace(opts: { workspaceId: string } | string): stri
 	return typeof opts === "string" ? opts : opts.workspaceId;
 }
 
-/** Deterministic keyword/substring retrieval over title/description/tags — zero LLM cost. */
-export function createBoardRecallTool(opts: { workspaceId: string } | string): ToolDefinition {
+/**
+ * Deterministic keyword/substring retrieval over title/description/tags — zero LLM cost.
+ * Default searches only the caller's own scope; passing scope_id pierces descendants for inspection.
+ */
+export function createBoardRecallTool(
+	opts: { workspaceId: string; runId?: string | null } | string,
+): ToolDefinition {
 	const workspaceId = resolveBoardToolWorkspace(opts);
+	const runId = typeof opts === "string" ? null : (opts.runId ?? null);
 	return defineTool({
 		name: "board_recall",
 		label: "检索共享 Board",
 		description:
-			"确定性关键词/子串检索共享黑板 Facts（title/description/tags），返回匹配的节点 ID；完整 doc 用 board_doc(node_id) 按需读取。",
+			"确定性检索共享黑板 Facts：默认仅查当前 Scope + handoff/transferred/global（同级兄弟 Scope 0 泄露）；显式 scope_id 可向下穿透巡视后代子房间（query 留空即列出该房间全部 Fact 含 dead_end）。完整 doc 用 board_doc(node_id)。",
 		parameters: Type.Object({
-			query: Type.String({ description: "关键词或子串（中文/英文均可）" }),
+			query: Type.Optional(Type.String({ description: "关键词或子串（中文/英文均可；留空列出目标 Scope 全部 Facts）" })),
+			scope_id: Type.Optional(Type.String({ description: "可选：向下巡视的子 Scope ID（须为当前 Scope 或其后代）" })),
 			limit: Type.Optional(Type.Number({ description: "最多返回条数（默认 6，最大 20）" })),
 		}),
-		async execute(_id, params) {
-			const hits = recallBoardFacts(workspaceId, params.query, params.limit ?? 6);
-			const lines = hits.map((n) => {
-				const m = parseNodeMeta(n);
-				return `- ${n.id} [${m.kind || n.subtype}/${m.closure_state || n.status}] ${n.label}: ${n.summary}`;
+		async execute(_id, params): Promise<any> {
+			const callerScopeId = resolveCallerScopeId(workspaceId, runId);
+			const requested = params.scope_id?.trim() || null;
+			const resolved = resolveRecallScope(workspaceId, callerScopeId, requested);
+			if (!resolved.ok) {
+				return {
+					content: [{ type: "text", text: resolved.error }],
+					details: { ok: false, ids: [], count: 0, error: resolved.error, callerScopeId },
+					isError: true,
+				};
+			}
+			const emptyQuery = !String(params.query ?? "").trim();
+			const hits = recallBoardFacts(workspaceId, params.query ?? "", params.limit ?? (requested || emptyQuery ? 20 : 6), {
+				callerScopeId,
+				scopeId: requested,
 			});
+			const lines = hits.map((n) => renderRecallLine(workspaceId, n));
+			const header = requested
+				? `Scope ${resolved.scopeId} Facts (${hits.length})：`
+				: "";
 			return {
-				content: [{ type: "text", text: hits.length > 0 ? lines.join("\n") : "未命中共享 Board Facts。" }],
-				details: { ids: hits.map((n) => n.id), count: hits.length },
+				content: [{ type: "text", text: hits.length > 0 ? [header, ...lines].filter(Boolean).join("\n") : "未命中共享 Board Facts。" }],
+				details: {
+					ok: true,
+					ids: hits.map((n) => n.id),
+					count: hits.length,
+					scopeId: resolved.scopeId,
+					callerScopeId,
+					inspected: resolved.inspected,
+				},
 			};
 		},
 	}) as unknown as ToolDefinition;
@@ -580,6 +925,121 @@ export function createBoardDocTool(opts?: { workspaceId?: string } | string): To
 					},
 				],
 				details: { ok: true, nodeId: res.node.id, doc: res.doc, mirrorPath: res.mirrorPath, node: res.node },
+			};
+		},
+	}) as unknown as ToolDefinition;
+}
+
+/**
+ * Core primitive `board_transfer_intel(fact_id, target_scope_id, note?)`:
+ * pushes one Fact from the caller's scope/subtree into a descendant scope's transferredFactIds and
+ * draws one cyan `intel` edge (source fact -> target scope folder).
+ */
+export function createBoardTransferIntelTool(opts: {
+	workspaceId: string;
+	runId?: string | null;
+	opsGraph?: OpsGraphManager;
+	broadcast?: (event: unknown) => void;
+}): ToolDefinition {
+	const workspaceId = opts.workspaceId;
+	return defineTool({
+		name: "board_transfer_intel",
+		label: "跨房投递情报",
+		description:
+			"把当前 Scope（或其后代）中的一条 Fact 精准投递给后代子 Scope：追加到目标 Scope 的 transferredFactIds 并画一条 intel 青色虚线，同步刷新磁盘镜像与 ops_graph_delta。用于父节点把某房间线索交给另一子房间。",
+		parameters: Type.Object({
+			fact_id: Type.String({ description: "要投递的 Fact 节点 ID（须在当前 Scope 或其后代内）" }),
+			target_scope_id: Type.String({ description: "目标子 Scope ID（须为当前 Scope 或其后代）" }),
+			note: Type.Optional(Type.String({ description: "可选情报摘要便签，随 intel 边展示。" })),
+		}),
+		async execute(_id, params): Promise<any> {
+			const callerScopeId = resolveCallerScopeId(workspaceId, opts.runId ?? null);
+			const fact = getOpsNodeById(String(params.fact_id || "").trim());
+			if (!fact || fact.workspace_id !== workspaceId) {
+				const msg = `Fact not found: ${params.fact_id}`;
+				return { content: [{ type: "text", text: msg }], details: { ok: false, error: msg }, isError: true };
+			}
+			const factMeta = parseNodeMeta(fact);
+			if (factMeta.fact !== true) {
+				const msg = `Node ${fact.id} 不是 Fact 方框，无法投递情报。`;
+				return { content: [{ type: "text", text: msg }], details: { ok: false, error: msg }, isError: true };
+			}
+			const factScope = fact.scope_id || defaultScopeRootId(workspaceId);
+			const readable =
+				factScope === callerScopeId ||
+				isDescendantScope(workspaceId, callerScopeId, factScope) ||
+				scopeLinkIds(workspaceId, callerScopeId).has(fact.id) ||
+				factMeta.visibility === "global";
+			if (!readable) {
+				const msg = `越权读取被拒：Fact ${fact.id} 属于 Scope ${factScope}，不在当前 Scope ${callerScopeId} 或其子树内。`;
+				return { content: [{ type: "text", text: msg }], details: { ok: false, error: msg, callerScopeId, factScope }, isError: true };
+			}
+			const targetId = String(params.target_scope_id || "").trim();
+			const target = targetId ? getOpsNodeById(targetId) : undefined;
+			if (!target || target.workspace_id !== workspaceId || target.node_type !== "scope") {
+				const msg = `Target scope not found: ${targetId}`;
+				return { content: [{ type: "text", text: msg }], details: { ok: false, error: msg }, isError: true };
+			}
+			const deliverable = target.id === callerScopeId || isDescendantScope(workspaceId, callerScopeId, target.id);
+			if (!deliverable) {
+				const msg = `越权投递被拒：只能向当前 Scope ${callerScopeId} 或其子 Scope 投递，目标 ${target.id} 不在其下。`;
+				return { content: [{ type: "text", text: msg }], details: { ok: false, error: msg, callerScopeId, targetScopeId: target.id }, isError: true };
+			}
+			const targetMeta = parseNodeMeta(target);
+			const prevTransferred = Array.isArray(targetMeta.transferredFactIds)
+				? (targetMeta.transferredFactIds as unknown[]).map(String)
+				: [];
+			const nextTransferred = Array.from(new Set([...prevTransferred, fact.id]));
+			const updatedScope = upsertOpsNode({
+				id: target.id,
+				workspace_id: workspaceId,
+				node_type: "scope",
+				subtype: target.subtype,
+				label: target.label,
+				status: target.status,
+				summary: target.summary,
+				body_md: target.body_md,
+				meta: { ...targetMeta, transferredFactIds: nextTransferred },
+				scope_id: target.scope_id || defaultScopeRootId(workspaceId),
+				parent_scope_id: target.parent_scope_id ?? null,
+			});
+			const note = compactSingleLine(params.note ?? "", 200);
+			const edge = upsertOpsEdge({
+				workspace_id: workspaceId,
+				source_id: fact.id,
+				target_id: target.id,
+				relation: "transfers_intel",
+				label: note || "情报投递",
+				meta: { edgeKind: "intel", relation: "transfers_intel", note, factId: fact.id, sourceScopeId: factScope },
+			});
+			opts.opsGraph?.ensureScopeNodes(workspaceId);
+			syncScopeMirror(workspaceId, target.id);
+			const boardRev = getWorkspaceBoardRev(workspaceId);
+			opts.broadcast?.({
+				type: "ops_graph_delta",
+				workspaceId,
+				patch: {
+					upsertNodes: [updatedScope],
+					...(edge ? { upsertEdges: [edge] } : {}),
+				},
+				boardRev,
+				source: "board_transfer_intel",
+			});
+			return {
+				content: [
+					{
+						type: "text",
+						text: `已将情报 ${fact.id}「${fact.label}」投递给 Scope ${target.id}「${target.label}」（transferred=${nextTransferred.length}，intel 边 ${edge?.id ?? "-"}，rev=${boardRev}）。`,
+					},
+				],
+				details: {
+					ok: true,
+					factId: fact.id,
+					targetScopeId: target.id,
+					transferredFactIds: nextTransferred,
+					edgeId: edge?.id ?? null,
+					boardRev,
+				},
 			};
 		},
 	}) as unknown as ToolDefinition;

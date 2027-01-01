@@ -51,6 +51,9 @@ export interface OpsCanvasToolbarProps {
 	onExport: (format: "markdown" | "html" | "sarif") => void;
 	verdictBusy: boolean;
 	onSetVerdict: (nodeId: string, verdict: HumanVerdict) => void;
+	/** Root -> active scope breadcrumb (only rendered when the workspace has child scopes). */
+	scopePath?: Array<{ id: string; label: string }>;
+	onEnterScope?: (scopeId: string) => void;
 }
 
 /**
@@ -63,6 +66,7 @@ export function OpsCanvasToolbar({
 	groupBusy, groupComposerOpen, groupLabel, onGroupLabelChange,
 	onGroupSelected, onToggleGroupComposer, onCancelGroupComposer, onConfirmGroup,
 	onExport, verdictBusy, onSetVerdict,
+	scopePath, onEnterScope,
 }: OpsCanvasToolbarProps) {
 	const opsViewMode = useWorkbenchStore((s) => s.opsViewMode);
 	const setOpsViewMode = useWorkbenchStore((s) => s.setOpsViewMode);
@@ -148,6 +152,26 @@ export function OpsCanvasToolbar({
 						全工作区
 					</button>
 				</div>
+
+				{scopePath && scopePath.length > 1 && (
+					<nav className="canvas-scope-breadcrumb" id="scopeBreadcrumb" aria-label="Scope 面包屑路径">
+						{scopePath.map((crumb, idx) => (
+							<span className="scope-crumb-wrap" key={crumb.id}>
+								{idx > 0 && <span className="scope-crumb-sep" aria-hidden="true">/</span>}
+								<button
+									type="button"
+									className={`scope-crumb${idx === scopePath.length - 1 ? " is-active" : ""}`}
+									title={idx === 0 ? "返回全盘沙盘" : `下钻/返回 ${crumb.label}`}
+									data-scope-crumb={idx}
+									data-scope-id={crumb.id}
+									onClick={() => onEnterScope?.(crumb.id)}
+								>
+									{crumb.label}
+								</button>
+							</span>
+						))}
+					</nav>
+				)}
 
 				{!ultraCompactHud && (
 					<>

@@ -61,7 +61,8 @@ db.exec(`
     spawn_mode TEXT NOT NULL DEFAULT 'spawn',
     forked_from_run_id TEXT,
     working_dir TEXT,
-    skill_name TEXT
+    skill_name TEXT,
+    board_scope_id TEXT
   );
 
   CREATE TABLE IF NOT EXISTS audit_logs (
@@ -223,7 +224,9 @@ db.exec(`
     is_collapsed INTEGER NOT NULL DEFAULT 0,
     human_verdict TEXT NOT NULL DEFAULT 'unreviewed',
     human_hints_json TEXT NOT NULL DEFAULT '[]',
-    domain_payload_json TEXT NOT NULL DEFAULT '{}'
+    domain_payload_json TEXT NOT NULL DEFAULT '{}',
+    scope_id TEXT,
+    parent_scope_id TEXT
   );
 
   CREATE TABLE IF NOT EXISTS ops_edges (
@@ -233,6 +236,7 @@ db.exec(`
     target_id TEXT NOT NULL REFERENCES ops_nodes(id) ON DELETE CASCADE,
     relation TEXT NOT NULL DEFAULT 'relates',
     label TEXT NOT NULL DEFAULT '',
+    meta_json TEXT NOT NULL DEFAULT '{}',
     created_at INTEGER NOT NULL,
     UNIQUE(workspace_id, source_id, target_id, relation)
   );
@@ -341,6 +345,10 @@ export function applySchemaMigrations(): void {
 	ensureColumn("ops_nodes", "claimed_by_role", "TEXT");
 	ensureColumn("ops_nodes", "claim_expires_at", "INTEGER");
 	ensureColumn("ops_nodes", "board_rev", "INTEGER NOT NULL DEFAULT 1");
+	ensureColumn("ops_nodes", "scope_id", "TEXT");
+	ensureColumn("ops_nodes", "parent_scope_id", "TEXT");
+	ensureColumn("ops_edges", "meta_json", "TEXT NOT NULL DEFAULT '{}'");
+	db.exec("CREATE INDEX IF NOT EXISTS idx_ops_nodes_scope ON ops_nodes(workspace_id, scope_id);");
 	ensureColumn("capability_ledger", "board_rev", "INTEGER NOT NULL DEFAULT 1");
 
 	ensureColumn("subagent_runs", "anchor_node_id", "TEXT");
@@ -351,9 +359,30 @@ export function applySchemaMigrations(): void {
 	ensureColumn("subagent_runs", "skill_name", "TEXT");
 	ensureColumn("subagent_runs", "parent_run_id", "TEXT");
 	ensureColumn("subagent_runs", "depth", "INTEGER NOT NULL DEFAULT 1");
+	ensureColumn("subagent_runs", "board_scope_id", "TEXT");
 
 	// Durable Workflow Resume: persist full step specs + original input
 	ensureColumn("workflow_runs", "spec_json", "TEXT");
+
+	// Milestone 5: recursive scope tree backfill (legacy rows belong to the workspace scope_root).
+	db.exec(`
+    UPDATE ops_nodes
+    SET scope_id = CASE
+      WHEN node_type = 'scope' AND id LIKE 'scope_root_%' THEN id
+      ELSE 'scope_root_' || substr(workspace_id, 1, 8)
+    END
+    WHERE scope_id IS NULL OR scope_id = '';
+
+    UPDATE ops_nodes
+    SET parent_scope_id = 'scope_root_' || substr(workspace_id, 1, 8)
+    WHERE node_type = 'scope'
+      AND id NOT LIKE 'scope_root_%'
+      AND (parent_scope_id IS NULL OR parent_scope_id = '');
+
+    UPDATE subagent_runs
+    SET board_scope_id = 'scope_root_' || substr(workspace_id, 1, 8)
+    WHERE board_scope_id IS NULL OR board_scope_id = '';
+  `);
 }
 
 applySchemaMigrations();

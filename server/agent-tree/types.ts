@@ -58,6 +58,12 @@ export interface LaunchNodeBranchParams {
 	async?: boolean;
 	run_in_background?: boolean;
 	anchorNodeId?: string | null;
+	/** "new" opens a child scope room; "inherit" shares the parent scope's causal graph. */
+	boardScope?: "new" | "inherit" | string;
+	/** Optional title for a newly opened child scope room. */
+	scope_title?: string;
+	/** Explicit anchor Fact id (must exist inside the parent scope). */
+	anchorFactId?: string | null;
 	branchTitle?: string;
 	spawnMode?: SubagentSpawnMode | string;
 	skill?: string;
@@ -71,6 +77,7 @@ export interface LaunchNodeBranchResult {
 	runId: string;
 	branchNodeId: string | null;
 	anchorNodeId: string | null;
+	scopeId?: string | null;
 	role: string;
 	status: string;
 	error: string;

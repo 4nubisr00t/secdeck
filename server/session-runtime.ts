@@ -25,6 +25,7 @@ import {
 	deleteSessionRow,
 	getAppSetting,
 	getSessionById,
+	getSubagentRunById,
 	getWorkspaceById,
 	insertSession,
 	listDeferredTasksBySession,
@@ -58,7 +59,9 @@ import { SessionStreamStore } from "./stream-store.js";
 import { abortAllActiveSubagents, createSubagentTools } from "./subagent-runner.js";
 import { aggregateUsageTree, type TreeUsageSummary } from "./agent-tree/usage.js";
 import { touchNodeMeaningful } from "./agent-tree/node-registry.js";
-import { WarBoardManager } from "./agent-tree/war-board.js";
+import { WarBoardManager, renderWarBoard } from "./agent-tree/war-board.js";
+import { scheduleParentWake } from "./agent-tree/parent-wake.js";
+import type { SubagentRunnerDeps } from "./agent-tree/types.js";
 import { asProviderError, classifyProviderFailure, sanitizeProviderMessage } from "./runtime/provider-errors.js";
 import { disposeAllWorkspaceTerminals } from "./terminal-manager.js";
 import { extractLatestTodosFromMessages } from "./todo-tool.js";
@@ -118,7 +121,10 @@ export class SessionRuntimeManager {
 	private loading = new Map<string, Promise<ActiveSessionEntry>>();
 	private retryAbortControllers = new Map<string, AbortController>();
 	private lastHumanPromptAt = new Map<string, number>();
-	private pendingRootWakes = new Map<string, Array<{ reason: string; message: string }>>();
+	private pendingRootWakes = new Map<
+		string,
+		{ workspaceId: string; reason: string; meta: Record<string, unknown>; at: number }
+	>();
 	private patrolTimer: ReturnType<typeof setInterval> | null = null;
 
 	constructor() {
@@ -172,7 +178,7 @@ export class SessionRuntimeManager {
 				};
 			},
 			getActiveChildCount: (sessionId) =>
-				listSubagentRunsBySession(sessionId).filter((r) => r.status === "running").length,
+				listSubagentRunsBySession(sessionId).filter((r) => ["running", "waiting_children"].includes(r.status)).length,
 		});
 		this.patrolTimer = setInterval(() => {
 			try {
@@ -184,10 +190,20 @@ export class SessionRuntimeManager {
 		this.patrolTimer.unref?.();
 
 		this.deferredCoordinator.setDeliverHandler(async (parentSessionId, message) => {
+			// Dedupe: same runId just landed a flag then completed -> deferred_result supersedes the queued war-board wake.
+			const pendingWake = this.pendingRootWakes.get(parentSessionId);
+			if (pendingWake) {
+				const wakeRunId = typeof pendingWake.meta.runId === "string" ? pendingWake.meta.runId : "";
+				const within5s = Date.now() - pendingWake.at < 5_000;
+				if (wakeRunId && within5s && message.includes(`(${wakeRunId})`)) {
+					this.pendingRootWakes.delete(parentSessionId);
+				}
+			}
 			const entry = await this.getOrLoadSession(parentSessionId);
-			const behavior = entry.agentSession.isStreaming ? "followUp" : undefined;
-			await entry.agentSession.prompt(message, behavior ? { streamingBehavior: behavior } : undefined);
+			if (entry.agentSession.isStreaming) throw new Error("session busy; deferred batch stays queued");
+			await entry.agentSession.prompt(message);
 		});
+		this.deferredCoordinator.setIsSessionBusy((sessionId) => this.isSessionBusy(sessionId));
 		this.deferredCoordinator.start();
 	}
 
@@ -316,6 +332,17 @@ export class SessionRuntimeManager {
 			if (rec.type === "board_fact_committed" && typeof rec.runId === "string" && rec.runId) {
 				touchNodeMeaningful(rec.runId);
 				const kind = String(rec.kind || "");
+				const factRun = getSubagentRunById(rec.runId);
+				if (factRun?.parent_run_id) {
+					scheduleParentWake(
+						this.buildParentWakeDeps(workspaceId, factRun.parent_session_id),
+						factRun.parent_run_id,
+						`[子节点黑板事件] ${kind}: ${String(rec.title || "")} (${String(rec.nodeId || "")})`,
+					);
+					const envelope = this.eventBus.publish(workspaceId, event);
+					this.emitEnvelopeToSubscribers(workspaceId, envelope.event);
+					return;
+				}
 				if (kind === "help") {
 					this.warBoard.notifyAgentMessage(rec.runId, `[HELP] ${String(rec.title || "")}`);
 				} else {
@@ -329,6 +356,17 @@ export class SessionRuntimeManager {
 				}
 			}
 			if (rec.type === "loop_stall" && typeof rec.runId === "string" && rec.runId) {
+				const stalledRun = getSubagentRunById(rec.runId);
+				if (stalledRun?.parent_run_id) {
+					scheduleParentWake(
+						this.buildParentWakeDeps(workspaceId, stalledRun.parent_session_id),
+						stalledRun.parent_run_id,
+						`[循环/卡顿告警] run=${rec.runId} tool=${String(rec.toolName || "-")} count=${String(rec.count ?? "?")}`,
+					);
+					const envelope = this.eventBus.publish(workspaceId, event);
+					this.emitEnvelopeToSubscribers(workspaceId, envelope.event);
+					return;
+				}
 				this.warBoard.notifyLoopStall(rec.runId, {
 					toolName: typeof rec.toolName === "string" ? rec.toolName : undefined,
 					argsPrefix: typeof rec.argsPrefix === "string" ? rec.argsPrefix : undefined,
@@ -338,16 +376,24 @@ export class SessionRuntimeManager {
 			}
 		}
 		const envelope = this.eventBus.publish(workspaceId, event);
+		this.emitEnvelopeToSubscribers(workspaceId, envelope.event);
+	}
+
+	private emitEnvelopeToSubscribers(workspaceId: string, event: unknown): void {
 		for (const entry of this.active.values()) {
 			if (entry.workspaceId !== workspaceId) continue;
 			for (const cb of entry.subscribers) {
 				try {
-					cb(envelope.event);
+					cb(event);
 				} catch (err) {
 					console.warn("[session-runtime] session event subscriber threw", err instanceof Error ? err.message : String(err));
 				}
 			}
 		}
+	}
+
+	private buildParentWakeDeps(workspaceId: string, parentSessionId: string): SubagentRunnerDeps {
+		return this.createSubagentRunnerDeps({ workspaceId, parentSessionId });
 	}
 
 	/** Live SessionManager of a loaded Root/parent session, used by fork snapshots. */
@@ -363,6 +409,13 @@ export class SessionRuntimeManager {
 		return Date.now() - lastHuman > 5_000;
 	}
 
+	/** Busy probe for DeferredResultCoordinator (streaming / loading = queue batches, never followUp-drip). */
+	isSessionBusy(sessionId: string): boolean {
+		if (this.loading.has(sessionId)) return true;
+		const entry = this.active.get(sessionId);
+		return Boolean(entry?.agentSession.isStreaming);
+	}
+
 	/** Used by send_message for direct child -> parent live steering, or cold wake when idle. */
 	async wakeSession(sessionId: string, message: string): Promise<void> {
 		const entry = await this.getOrLoadSession(sessionId);
@@ -373,50 +426,60 @@ export class SessionRuntimeManager {
 		workspaceId: string,
 		sessionId: string,
 		reason: string,
-		board: string,
+		_board: string,
 		meta?: Record<string, unknown>,
 	): Promise<void> {
-		// Observer event first so CLI/UI can render the exact compact board that was delivered.
-		this.broadcastWorkspaceEvent(workspaceId, {
-			type: "war_board_wake",
-			workspaceId,
-			sessionId,
-			reason,
-			meta: meta ?? {},
-			board,
-		});
-		const message = `[Root War Board wake · ${reason}]\n${board}`;
-		if (!this.isRootIdle(sessionId)) {
-			const q = this.pendingRootWakes.get(sessionId) ?? [];
-			// Preserve help/fact/message signals; collapse repeated patrol wakes.
-			if (reason !== "patrol" || q.length === 0) q.push({ reason, message });
-			this.pendingRootWakes.set(sessionId, q.slice(-4));
+		// Lazy War Board: only the latest queued wake per session is kept (new event overwrites old queue);
+		// renderWarBoard() runs at delivery time so the snapshot is never stale.
+		if (this.isSessionBusy(sessionId) || !this.isRootIdle(sessionId)) {
+			this.pendingRootWakes.set(sessionId, { workspaceId, reason, meta: meta ?? {}, at: Date.now() });
 			return;
 		}
-		try {
-			const entry = await this.getOrLoadSession(sessionId);
-			if (entry.agentSession.isStreaming) {
-				const q = this.pendingRootWakes.get(sessionId) ?? [];
-				q.push({ reason, message });
-				this.pendingRootWakes.set(sessionId, q.slice(-4));
-				return;
-			}
-			await entry.agentSession.prompt(message);
-		} catch (err) {
-			console.warn("[session-runtime] best-effort wake prompt failed for session", err instanceof Error ? err.message : String(err));
-		}
+		await this.deliverWarBoardWake(sessionId, { workspaceId, reason, meta: meta ?? {}, at: Date.now() });
 	}
 
 	private flushPendingRootWakes(sessionId: string): void {
-		const queue = this.pendingRootWakes.get(sessionId);
-		if (!queue?.length) return;
-		const entry = this.active.get(sessionId);
-		if (!entry || entry.agentSession.isStreaming || !this.isRootIdle(sessionId)) return;
-		this.pendingRootWakes.delete(sessionId);
-		const message = queue.map((q) => q.message).join("\n\n---\n\n");
-		void entry.agentSession.prompt(message).catch(() => {
-			this.pendingRootWakes.set(sessionId, queue);
+		const slot = this.pendingRootWakes.get(sessionId);
+		if (!slot) return;
+		void this.deliverWarBoardWake(sessionId, slot).catch((err) => {
+			console.warn("[session-runtime] pending war-board wake failed", err instanceof Error ? err.message : String(err));
 		});
+	}
+
+	private async deliverWarBoardWake(
+		sessionId: string,
+		slot: { workspaceId: string; reason: string; meta: Record<string, unknown>; at: number },
+	): Promise<void> {
+		let entry = this.active.get(sessionId);
+		if (!entry) {
+			try {
+				entry = await this.getOrLoadSession(sessionId);
+			} catch (err) {
+				console.warn("[session-runtime] failed to load session for war-board wake", err instanceof Error ? err.message : String(err));
+				return;
+			}
+		}
+		if (!entry || entry.agentSession.isStreaming || !this.isRootIdle(sessionId)) {
+			if (!this.pendingRootWakes.has(sessionId)) this.pendingRootWakes.set(sessionId, slot);
+			return;
+		}
+		this.pendingRootWakes.delete(sessionId);
+		const board = renderWarBoard(slot.workspaceId, sessionId);
+		this.broadcastWorkspaceEvent(slot.workspaceId, {
+			type: "war_board_wake",
+			workspaceId: slot.workspaceId,
+			sessionId,
+			reason: slot.reason,
+			meta: slot.meta,
+			board,
+		});
+		const message = `[Root War Board wake · ${slot.reason}]\n${board}`;
+		try {
+			await entry.agentSession.prompt(message);
+		} catch (err) {
+			console.warn("[session-runtime] best-effort war-board wake prompt failed", err instanceof Error ? err.message : String(err));
+			if (!this.pendingRootWakes.has(sessionId)) this.pendingRootWakes.set(sessionId, slot);
+		}
 	}
 
 	updateSessionPatrol(
@@ -699,6 +762,16 @@ export class SessionRuntimeManager {
 					contextUsage: buildContextUsage(agentSession),
 					stats,
 				});
+				// Session turn ended: release coalesced deferred batches as ONE merged wakeup.
+				// Slight defer lets Pi flip `isStreaming` to false before the busy probe runs.
+				const idleNotifyTimer = setTimeout(() => {
+					try {
+						this.deferredCoordinator.notifySessionIdle(row.id);
+					} catch (err) {
+						console.warn("[session-runtime] deferred idle notify failed", err instanceof Error ? err.message : String(err));
+					}
+				}, 40);
+				idleNotifyTimer.unref?.();
 				const timer = setTimeout(() => this.flushPendingRootWakes(row.id), 150);
 				timer.unref?.();
 			}

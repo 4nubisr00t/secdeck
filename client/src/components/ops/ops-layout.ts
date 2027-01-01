@@ -5,7 +5,47 @@ import type { OpsEdge, OpsGraphSnapshot, OpsNode, OpsNodeType } from "../../type
 
 export const NODE_WIDTH = 296;
 export const MIN_NODE_GAP = 18;
+export const AGENT_CIRCLE_WIDTH = 128;
+export const AGENT_CIRCLE_HEIGHT = 116;
+export const SCOPE_FOLDER_WIDTH = 276;
+export const SCOPE_FOLDER_HEIGHT = 138;
 export type FlowRankDir = "LR" | "TB";
+export type FlowNodeKind = "opsCard" | "agentCircle" | "scopeFolder";
+
+export function readOpsNodeMeta(node: Pick<OpsNode, "meta_json">): Record<string, unknown> {
+	if (!node.meta_json) return {};
+	try {
+		const parsed: unknown = JSON.parse(node.meta_json);
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+			? (parsed as Record<string, unknown>)
+			: {};
+	} catch {
+		return {};
+	}
+}
+
+export function isAgentCircleNode(node: Pick<OpsNode, "node_type" | "meta_json">): boolean {
+	if (node.node_type === "scope") return false;
+	if (node.node_type === "agent") return true;
+	return readOpsNodeMeta(node).branch === true;
+}
+
+export function resolveFlowNodeKind(node: OpsNode): FlowNodeKind {
+	if (node.node_type === "scope") return "scopeFolder";
+	if (isAgentCircleNode(node)) return "agentCircle";
+	return "opsCard";
+}
+
+export function resolveNodeBoxSize(node: OpsNode): { width: number; height: number; kind: FlowNodeKind } {
+	const kind = resolveFlowNodeKind(node);
+	if (kind === "scopeFolder") {
+		return { width: SCOPE_FOLDER_WIDTH, height: SCOPE_FOLDER_HEIGHT, kind };
+	}
+	if (kind === "agentCircle") {
+		return { width: AGENT_CIRCLE_WIDTH, height: AGENT_CIRCLE_HEIGHT, kind };
+	}
+	return { width: NODE_WIDTH, height: estimateNodeHeight(node), kind };
+}
 
 export interface LayoutBox {
 	id: string;
@@ -18,6 +58,286 @@ export interface LayoutBox {
 export interface FlowLayout {
 	positions: Map<string, { x: number; y: number }>;
 	validEdges: OpsEdge[];
+}
+
+export type FlowEdgeKind = "causal" | "intel" | "message";
+
+export function parseEdgeMeta(edge: Pick<OpsEdge, "meta_json">): Record<string, unknown> {
+	if (!edge.meta_json) return {};
+	try {
+		const parsed: unknown = JSON.parse(edge.meta_json);
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+			? (parsed as Record<string, unknown>)
+			: {};
+	} catch {
+		return {};
+	}
+}
+
+export function resolveEdgeKind(edge: Pick<OpsEdge, "relation" | "meta_json">): FlowEdgeKind {
+	const meta = parseEdgeMeta(edge);
+	if (meta.edgeKind === "causal" || meta.edgeKind === "intel" || meta.edgeKind === "message") {
+		return meta.edgeKind;
+	}
+	if (edge.relation === "message") return "message";
+	if (edge.relation === "transfers_intel" || edge.relation === "adopts_intel") return "intel";
+	return "causal";
+}
+
+export interface ScopeBreadcrumbItem {
+	id: string;
+	label: string;
+}
+
+export interface ScopeStatsSummary {
+	agents: number;
+	runningAgents: number;
+	waitingAgents: number;
+	failedAgents: number;
+	totalAgents: number;
+	facts: number;
+	flag: number;
+	vuln: number;
+	cred: number;
+	dead_end: number;
+	help: number;
+}
+
+/**
+ * Folder status must agree with the active-circle count: a folder that still claims `running`
+ * while `● 0` active agents remain degrades to the real settled state of its nodes.
+ */
+export function resolveScopeFolderStatus(rawStatus: string, stats: ScopeStatsSummary): string {
+	const runningFamily = ["running", "waiting_children", "in_progress"].includes(rawStatus);
+	if (stats.agents > 0) {
+		if (stats.runningAgents > 0) return "running";
+		if (stats.waitingAgents > 0) return "waiting_children";
+		return rawStatus;
+	}
+	if (!runningFamily) return rawStatus;
+	if (stats.totalAgents > 0 && stats.failedAgents >= stats.totalAgents) return "failed";
+	if (stats.totalAgents > 0 || stats.facts > 0) return "completed";
+	return "idle";
+}
+
+function findRootScopeId(nodes: OpsNode[]): string | null {
+	const scopes = nodes.filter((n) => n.node_type === "scope");
+	const root = scopes.find((n) => !n.parent_scope_id) || scopes.find((n) => n.id.startsWith("scope_root_"));
+	return root?.id ?? null;
+}
+
+/** Root -> active scope breadcrumb path (root crumb is always labelled 全盘沙盘). */
+export function computeScopeBreadcrumb(
+	snapshot: Pick<OpsGraphSnapshot, "nodes"> | null | undefined,
+	activeScopeId: string | null | undefined,
+): ScopeBreadcrumbItem[] {
+	if (!snapshot) return [];
+	const scopes = snapshot.nodes.filter((n) => n.node_type === "scope");
+	const rootId = findRootScopeId(snapshot.nodes);
+	if (!rootId) return [];
+	const byId = new Map(scopes.map((s) => [s.id, s]));
+	let cursor = activeScopeId && byId.has(activeScopeId) ? activeScopeId : rootId;
+	const chain: OpsNode[] = [];
+	const visited = new Set<string>();
+	while (cursor && !visited.has(cursor)) {
+		visited.add(cursor);
+		const node = byId.get(cursor);
+		if (!node) break;
+		chain.unshift(node);
+		cursor = node.parent_scope_id || "";
+	}
+	if (chain.length === 0) return [{ id: rootId, label: "全盘沙盘" }];
+	// If the active scope is an orphan (not connected to root), show root + the scope itself.
+	if (chain[0].id !== rootId) {
+		const rootNode = byId.get(rootId);
+		chain.unshift(rootNode || { id: rootId, label: "全盘沙盘" } as OpsNode);
+	}
+	return chain.map((s, idx) => ({ id: s.id, label: idx === 0 ? "全盘沙盘" : s.label || s.id }));
+}
+
+export function computeScopeStatsById(snapshot: Pick<OpsGraphSnapshot, "nodes"> | null | undefined): Record<string, ScopeStatsSummary> {
+	const out: Record<string, ScopeStatsSummary> = {};
+	if (!snapshot) return out;
+	const scopes = snapshot.nodes.filter((n) => n.node_type === "scope");
+	const byId = new Map(scopes.map((s) => [s.id, s]));
+	for (const scope of scopes) {
+		const stats: ScopeStatsSummary = {
+			agents: 0,
+			runningAgents: 0,
+			waitingAgents: 0,
+			failedAgents: 0,
+			totalAgents: 0,
+			facts: 0,
+			flag: 0,
+			vuln: 0,
+			cred: 0,
+			dead_end: 0,
+			help: 0,
+		};
+		const subtree = new Set<string>([scope.id]);
+		let grew = true;
+		while (grew) {
+			grew = false;
+			for (const s of scopes) {
+				if (s.parent_scope_id && subtree.has(s.parent_scope_id) && !subtree.has(s.id)) {
+					subtree.add(s.id);
+					grew = true;
+				}
+			}
+		}
+		for (const n of snapshot.nodes) {
+			if (!n.scope_id || !subtree.has(n.scope_id)) continue;
+			const meta = readOpsNodeMeta(n);
+			if (n.node_type === "agent" || meta.branch === true) {
+				stats.totalAgents += 1;
+				if (["running", "in_progress"].includes(n.status)) {
+					stats.runningAgents += 1;
+					stats.agents += 1;
+				} else if (n.status === "waiting_children") {
+					stats.waitingAgents += 1;
+					stats.agents += 1;
+				} else if (["failed", "dead_end", "aborted"].includes(n.status)) {
+					stats.failedAgents += 1;
+				}
+			}
+			if (meta.fact === true) {
+				stats.facts += 1;
+				const kind = String(meta.kind || n.subtype || "");
+				if (kind === "flag") stats.flag += 1;
+				else if (kind === "vuln") stats.vuln += 1;
+				else if (kind === "cred") stats.cred += 1;
+				else if (kind === "dead_end") stats.dead_end += 1;
+				else if (kind === "help") stats.help += 1;
+			}
+		}
+		out[scope.id] = stats;
+	}
+	return out;
+}
+
+/**
+ * Deterministic visible slice for the bipartite scoped canvas:
+ * - active scope + expanded descendant scopes' contents;
+ * - child scopes of active/expanded scopes rendered as folder cards;
+ * - edges re-mapped onto visible scope folder cards when endpoints are folded (cross-room intel aggregation).
+ */
+export function selectVisibleScopedGraph(
+	snapshot: Pick<OpsGraphSnapshot, "nodes" | "edges"> | null | undefined,
+	activeScopeId: string | null | undefined,
+	expandedScopeIds: string[] | Set<string> | null | undefined,
+): { nodes: OpsNode[]; edges: OpsEdge[] } {
+	if (!snapshot) return { nodes: [], edges: [] };
+	const scopeNodes = snapshot.nodes.filter((n) => n.node_type === "scope");
+	if (scopeNodes.length === 0) return { nodes: snapshot.nodes, edges: snapshot.edges };
+	const scopeById = new Map(scopeNodes.map((s) => [s.id, s]));
+	const rootId = findRootScopeId(snapshot.nodes) || scopeNodes[0].id;
+	const active = activeScopeId && scopeById.has(activeScopeId) ? activeScopeId : rootId;
+	const expanded = expandedScopeIds instanceof Set ? expandedScopeIds : new Set(expandedScopeIds ?? []);
+
+	const openScopes = new Set<string>([active]);
+	let grew = true;
+	while (grew) {
+		grew = false;
+		for (const s of scopeNodes) {
+			if (openScopes.has(s.id)) continue;
+			const parent = s.parent_scope_id || "";
+			if (parent && openScopes.has(parent) && expanded.has(s.id)) {
+				openScopes.add(s.id);
+				grew = true;
+			}
+		}
+	}
+	const visibleNodes = snapshot.nodes.filter((n) => {
+		if (n.node_type === "scope") {
+			if (n.id === active) return false;
+			return Boolean(n.parent_scope_id && openScopes.has(n.parent_scope_id));
+		}
+		return Boolean(n.scope_id && openScopes.has(n.scope_id));
+	});
+	const nodeById = new Map(snapshot.nodes.map((n) => [n.id, n]));
+	const visibleIds = new Set(visibleNodes.map((n) => n.id));
+	const visibleFolders = new Set(visibleNodes.filter((n) => n.node_type === "scope").map((n) => n.id));
+	const proxyFor = (nodeId: string): string | null => {
+		if (visibleIds.has(nodeId)) return nodeId;
+		const node = nodeById.get(nodeId);
+		if (!node) return null;
+		let scopeId = node.node_type === "scope" ? node.parent_scope_id || "" : node.scope_id || "";
+		let guard = 0;
+		while (scopeId && guard < 64) {
+			guard += 1;
+			if (visibleFolders.has(scopeId)) return scopeId;
+			const parentScope = scopeById.get(scopeId);
+			if (!parentScope) return null;
+			scopeId = parentScope.parent_scope_id || "";
+		}
+		return null;
+	};
+
+	const resultEdges: OpsEdge[] = [];
+	const seenDirect = new Set<string>();
+	const aggregated = new Map<
+		string,
+		{ edge: OpsEdge; src: string; dst: string; kind: FlowEdgeKind; count: number; notes: string[] }
+	>();
+	for (const edge of snapshot.edges) {
+		const src = proxyFor(edge.source_id);
+		const dst = proxyFor(edge.target_id);
+		if (!src || !dst || src === dst) continue;
+		const kind = resolveEdgeKind(edge);
+		const meta = parseEdgeMeta(edge);
+		const proxied = src !== edge.source_id || dst !== edge.target_id;
+		if (kind === "message" && !proxied) {
+			if (seenDirect.has(edge.id)) continue;
+			seenDirect.add(edge.id);
+			resultEdges.push(edge);
+			continue;
+		}
+		if (kind === "intel") {
+			const key = `${src}->${dst}:intel`;
+			const note = String(meta.note || meta.lastPreview || edge.label || "").trim();
+			const agg = aggregated.get(key);
+			if (agg) {
+				agg.count += 1;
+				if (note) agg.notes.push(note);
+			} else {
+				aggregated.set(key, { edge, src, dst, kind, count: 1, notes: note ? [note] : [] });
+			}
+			continue;
+		}
+		const key = `${src}->${dst}:${kind}:${edge.relation}:${edge.id}`;
+		if (seenDirect.has(key)) continue;
+		seenDirect.add(key);
+		if (proxied) {
+			const aggKey = `${src}->${dst}:${kind}`;
+			const agg = aggregated.get(aggKey);
+			if (agg) {
+				agg.count += 1;
+				if (edge.label) agg.notes.push(edge.label);
+			} else {
+				aggregated.set(aggKey, { edge, src, dst, kind, count: 1, notes: edge.label ? [edge.label] : [] });
+			}
+		} else {
+			resultEdges.push(edge);
+		}
+	}
+	for (const agg of aggregated.values()) {
+		const meta = parseEdgeMeta(agg.edge);
+		const preview = agg.notes.join(" | ").slice(0, 240);
+		resultEdges.push({
+			...agg.edge,
+			id: `agg_${agg.kind}_${agg.count}_${agg.src}_${agg.dst}`,
+			source_id: agg.src,
+			target_id: agg.dst,
+			label: agg.kind === "message" ? agg.edge.label || "消息" : preview || agg.edge.label || agg.kind,
+			meta_json: JSON.stringify({
+				...meta,
+				edgeKind: agg.kind,
+				aggregatedCount: agg.count,
+				...(preview ? { lastPreview: preview } : {}),
+			}),
+		});
+	}
+	return { nodes: visibleNodes, edges: resultEdges };
 }
 
 export interface LineageFocus {
@@ -119,17 +439,18 @@ export function computeFlowLayout(
 	g.setGraph({
 		rankdir,
 		nodesep: isVertical ? 28 : 34,
-		ranksep: isVertical ? 68 : 64,
+		// Wider LR rank gap keeps `消息 ×N` / intel capsules clear of neighbouring node borders/badges.
+		ranksep: isVertical ? 68 : 124,
 		marginx: isVertical ? 16 : 20,
 		marginy: isVertical ? 16 : 20,
 	});
 
 	const visibleIds = new Set(rawNodes.map((n) => n.id));
-	const heightById = new Map<string, number>();
+	const sizeById = new Map<string, { width: number; height: number }>();
 	for (const n of rawNodes) {
-		const height = estimateNodeHeight(n);
-		heightById.set(n.id, height);
-		g.setNode(n.id, { width: NODE_WIDTH, height });
+		const { width, height } = resolveNodeBoxSize(n);
+		sizeById.set(n.id, { width, height });
+		g.setNode(n.id, { width, height });
 	}
 	const validEdges = rawEdges.filter(
 		(e) => visibleIds.has(e.source_id) && visibleIds.has(e.target_id),
@@ -141,14 +462,14 @@ export function computeFlowLayout(
 	dagre.layout(g);
 
 	const boxes: LayoutBox[] = rawNodes.map((n) => {
-		const height = heightById.get(n.id) ?? 132;
+		const size = sizeById.get(n.id) ?? { width: NODE_WIDTH, height: 132 };
 		const pos = g.node(n.id);
 		return {
 			id: n.id,
-			x: (pos?.x ?? 0) - NODE_WIDTH / 2,
-			y: (pos?.y ?? 0) - height / 2,
-			width: NODE_WIDTH,
-			height,
+			x: (pos?.x ?? 0) - size.width / 2,
+			y: (pos?.y ?? 0) - size.height / 2,
+			width: size.width,
+			height: size.height,
 		};
 	});
 
@@ -173,14 +494,17 @@ export function computeFlowLayout(
 			rank.sort((a, b) => a.x - b.x);
 			for (let offset = 0; offset < rank.length; offset += 2) {
 				const slice = rank.slice(offset, offset + 2);
-				const rowWidth = slice.length * NODE_WIDTH + Math.max(0, slice.length - 1) * colGap;
+				const rowWidth =
+					slice.reduce((sum, box) => sum + box.width, 0) + Math.max(0, slice.length - 1) * colGap;
 				const startX = 16 + (twoColSpan - rowWidth) / 2;
 				let maxH = 0;
-				slice.forEach((box, idx) => {
-					box.x = startX + idx * (NODE_WIDTH + colGap);
+				let cursorX = startX;
+				for (const box of slice) {
+					box.x = cursorX;
+					cursorX += box.width + colGap;
 					box.y = cursorY;
 					maxH = Math.max(maxH, box.height);
-				});
+				}
 				cursorY += maxH + rowGap;
 			}
 		}
@@ -264,38 +588,77 @@ export function buildFlowElements(
 	rawNodes: OpsNode[],
 	layout: FlowLayout,
 	onToggleGroupCollapse?: (groupNodeId: string, collapsed: boolean) => void,
+	extra?: {
+		activeScopeId?: string | null;
+		expandedScopeIds?: string[];
+		onToggleExpandScope?: (scopeId: string) => void;
+		onEnterScope?: (scopeId: string) => void;
+		scopeStats?: Record<string, ScopeStatsSummary>;
+	},
 ): { nodes: Node[]; edges: Edge[] } {
+	const expandedSet = new Set(extra?.expandedScopeIds ?? []);
 	const nodes: Node[] = rawNodes.map((n) => {
 		const pos = layout.positions.get(n.id) ?? { x: 0, y: 0 };
+		const size = resolveNodeBoxSize(n);
+		const meta = readOpsNodeMeta(n);
 		return {
 			id: n.id,
-			type: "opsCard",
+			type: size.kind,
 			position: pos,
-			initialWidth: NODE_WIDTH,
-			initialHeight: estimateNodeHeight(n),
+			initialWidth: size.width,
+			initialHeight: size.height,
 			data: {
 				raw: n,
 				isSelected: false,
 				...(onToggleGroupCollapse ? { onToggleGroupCollapse } : {}),
+				...(size.kind === "scopeFolder"
+					? {
+							expanded: expandedSet.has(n.id),
+							active: extra?.activeScopeId === n.id,
+							scopeStats: extra?.scopeStats?.[n.id] ?? {
+								agents: 0,
+								runningAgents: 0,
+								waitingAgents: 0,
+								failedAgents: 0,
+								totalAgents: 0,
+								facts: 0,
+								flag: 0,
+								vuln: 0,
+								cred: 0,
+								dead_end: 0,
+								help: 0,
+							},
+							...(extra?.onToggleExpandScope ? { onToggleExpandScope: extra.onToggleExpandScope } : {}),
+							...(extra?.onEnterScope ? { onEnterScope: extra.onEnterScope } : {}),
+						}
+					: {}),
+				...(size.kind === "agentCircle" ? { depth: meta.depth ?? null, role: meta.role ?? null } : {}),
 			},
 		};
 	});
 
 	const edges: Edge[] = layout.validEdges.map((e) => {
+		const meta = parseEdgeMeta(e);
+		const edgeKind = resolveEdgeKind(e);
 		return {
 			id: e.id,
 			source: e.source_id,
 			target: e.target_id,
 			type: "glow",
-			label: e.label || undefined,
+			label: edgeKind === "message" ? undefined : e.label || undefined,
 			data: {
 				relation: e.relation,
+				edgeKind,
+				count: typeof meta.count === "number" ? meta.count : meta.aggregatedCount ?? 1,
+				lastPreview: typeof meta.lastPreview === "string" ? meta.lastPreview : "",
+				messages: Array.isArray(meta.messages) ? meta.messages : [],
+				note: typeof meta.note === "string" ? meta.note : "",
 			},
 			markerEnd: {
 				type: MarkerType.ArrowClosed,
 				width: 14,
 				height: 14,
-				color: "var(--text-muted)",
+				color: edgeKind === "intel" ? "rgba(var(--cyan-rgb), 0.8)" : edgeKind === "message" ? "#a78bfa" : "var(--text-muted)",
 			},
 		};
 	});
@@ -374,13 +737,13 @@ export function filterGraphForView(
 
 	let visibleNodes: OpsNode[];
 	if (opsViewMode === "recon") {
-		const keep = new Set<OpsNodeType>(["scope", "asset", "report", "leader"]);
+		const keep = new Set<OpsNodeType>(["scope", "asset", "report", "leader", "agent"]);
 		visibleNodes = baseNodes.filter((n) => keep.has(n.node_type));
 	} else if (opsViewMode === "campaign") {
-		const keep = new Set<OpsNodeType>(["scope", "leader", "intent", "step", "finding", "report"]);
+		const keep = new Set<OpsNodeType>(["scope", "leader", "intent", "step", "finding", "report", "agent"]);
 		visibleNodes = baseNodes.filter((n) => keep.has(n.node_type));
 	} else if (opsViewMode === "reverse") {
-		const keep = new Set<OpsNodeType>(["leader", "analysis", "group", "finding", "intent", "scope"]);
+		const keep = new Set<OpsNodeType>(["leader", "analysis", "group", "finding", "intent", "scope", "agent"]);
 		visibleNodes = baseNodes.filter((n) => keep.has(n.node_type));
 	} else if (opsViewMode === "hot_only") {
 		const hotStatuses = new Set(["in_progress", "running", "pending", "scanning"]);
@@ -403,7 +766,7 @@ export function filterGraphForView(
 				keepOriginalIds.add(n.id);
 				queue.push(n.id);
 			}
-			if (n.node_type === "finding" || n.node_type === "scope" || n.status === "confirmed") {
+			if (n.node_type === "finding" || n.node_type === "scope" || n.node_type === "agent" || n.status === "confirmed") {
 				keepOriginalIds.add(n.id);
 			}
 		}

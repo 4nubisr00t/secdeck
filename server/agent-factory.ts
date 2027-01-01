@@ -16,7 +16,12 @@ import {
 } from "@mariozechner/pi-coding-agent";
 import type { ApprovalGateway } from "./approval-gateway.js";
 import type { BgProcessManager } from "./bg-process-manager.js";
-import { createBoardCommitTool, createBoardDocTool, createBoardRecallTool } from "./board-protocol.js";
+import {
+	createBoardCommitTool,
+	createBoardDocTool,
+	createBoardRecallTool,
+	createBoardTransferIntelTool,
+} from "./board-protocol.js";
 import type { BrowserManager } from "./browser-manager.js";
 import { PI_AGENT_DIR } from "./config.js";
 import { type WorkspaceRow, getWorkspaceById } from "./db.js";
@@ -155,6 +160,7 @@ const LEAN_RUNTIME_DIRECT_NAMES = new Set<string>([
 	"board_commit_fact",
 	"board_recall",
 	"board_doc",
+	"board_transfer_intel",
 	"load_skill",
 	"kb_search",
 	"kb_show",
@@ -290,7 +296,8 @@ export class AgentSessionFactory {
 				wslDistro: execCfg.wslDistro,
 				dockerContainer: execCfg.dockerContainer,
 				getRoleProfileId: opts.getRoleProfileId ?? (() => profile.id),
-				includeBlackboard: toolGroups.has("ops") || opts.mode === "main",
+				// Static prefix is byte-identical for Root and every child; per-child directives stay ephemeral.
+				includeBlackboard: true,
 				opsGraph: this.deps.opsGraph,
 				toolpackManager: this.deps.toolpackManager,
 				skillRegistry: this.deps.skillRegistry,
@@ -390,8 +397,14 @@ export class AgentSessionFactory {
 					opsGraph: this.deps.opsGraph,
 					broadcast: (ev) => this.deps.broadcastWorkspaceEvent(ws.id, ev),
 				}),
-				createBoardRecallTool({ workspaceId: ws.id }),
+				createBoardRecallTool({ workspaceId: ws.id, runId: opts.subagentRunId }),
 				createBoardDocTool({ workspaceId: ws.id }),
+				createBoardTransferIntelTool({
+					workspaceId: ws.id,
+					runId: opts.subagentRunId,
+					opsGraph: this.deps.opsGraph,
+					broadcast: (ev) => this.deps.broadcastWorkspaceEvent(ws.id, ev),
+				}),
 			);
 		}
 		if (toolGroups.has("toolpack")) {

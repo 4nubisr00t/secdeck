@@ -2,6 +2,22 @@ import * as crypto from "node:crypto";
 import { db, toPlain, toPlainList } from "./connection.js";
 import type { HumanVerdict, NodeHintItem, OpsEdgeRow, OpsNodeRow } from "./types.js";
 
+/** Deterministic root scope id shared by ops-graph and the projection/tree layers. */
+export function defaultScopeRootId(workspaceId: string): string {
+	return `scope_root_${workspaceId.slice(0, 8)}`;
+}
+
+function parseMetaSafe(raw: string | null | undefined): Record<string, unknown> {
+	if (!raw) return {};
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+	} catch (err) {
+		console.warn("[ops-repo] ignored malformed meta_json", err instanceof Error ? err.message : String(err));
+		return {};
+	}
+}
+
 // ── Workspace Board Revision & Atomic Intent Locks ──
 
 export function getWorkspaceBoardRev(workspaceId: string): number {
@@ -282,6 +298,8 @@ export function upsertOpsNode(input: {
 	claimed_by_run_id?: string | null;
 	claimed_by_role?: string | null;
 	claim_expires_at?: number | null;
+	scope_id?: string | null;
+	parent_scope_id?: string | null;
 }): OpsNodeRow {
 	const now = Date.now();
 	const cur = getOpsNodeById(input.id);
@@ -292,14 +310,17 @@ export function upsertOpsNode(input: {
 			: JSON.stringify({ ...(cur ? JSON.parse(cur.meta_json || "{}") : {}), ...(input.meta || {}) });
 	const isCollapsed =
 		input.is_collapsed !== undefined ? (input.is_collapsed ? 1 : 0) : (cur?.is_collapsed ?? 0);
+	const scopeId = input.scope_id ?? cur?.scope_id ?? defaultScopeRootId(input.workspace_id);
+	const parentScopeId =
+		input.parent_scope_id !== undefined ? input.parent_scope_id : (cur?.parent_scope_id ?? null);
 	db.prepare(`
     INSERT INTO ops_nodes (
       id, workspace_id, node_type, subtype, label, status, severity, priority, summary, body_md, meta_json,
       subagent_run_id, branch_session_id, session_id, group_id, is_collapsed, human_verdict, human_hints_json, domain_payload_json,
-      owner_leader_id, claimed_by_run_id, claimed_by_role, claim_expires_at, board_rev,
+      owner_leader_id, claimed_by_run_id, claimed_by_role, claim_expires_at, board_rev, scope_id, parent_scope_id,
       created_at, updated_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       node_type = excluded.node_type,
       subtype = excluded.subtype,
@@ -323,6 +344,8 @@ export function upsertOpsNode(input: {
       claimed_by_role = excluded.claimed_by_role,
       claim_expires_at = excluded.claim_expires_at,
       board_rev = excluded.board_rev,
+      scope_id = excluded.scope_id,
+      parent_scope_id = excluded.parent_scope_id,
       updated_at = excluded.updated_at
   `).run(
 		input.id,
@@ -349,6 +372,8 @@ export function upsertOpsNode(input: {
 		input.claimed_by_role !== undefined ? input.claimed_by_role : (cur?.claimed_by_role ?? null),
 		input.claim_expires_at !== undefined ? input.claim_expires_at : (cur?.claim_expires_at ?? null),
 		nextRev,
+		scopeId,
+		parentScopeId,
 		cur?.created_at ?? now,
 		now,
 	);
@@ -425,19 +450,162 @@ export function upsertOpsEdge(input: {
 	target_id: string;
 	relation?: string;
 	label?: string;
+	meta?: Record<string, unknown>;
 }): OpsEdgeRow | undefined {
 	if (!input.source_id || !input.target_id || input.source_id === input.target_id) return undefined;
 	if (!getOpsNodeById(input.source_id) || !getOpsNodeById(input.target_id)) return undefined;
 	const relation = input.relation || "relates";
 	const id = `edge_${crypto.createHash("sha1").update(`${input.workspace_id}:${input.source_id}:${input.target_id}:${relation}`).digest("hex").slice(0, 14)}`;
 	const now = Date.now();
+	const metaJson = JSON.stringify(input.meta ?? {});
 	db.prepare(`
-    INSERT INTO ops_edges (id, workspace_id, source_id, target_id, relation, label, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO ops_edges (id, workspace_id, source_id, target_id, relation, label, meta_json, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(workspace_id, source_id, target_id, relation) DO UPDATE SET
-      label = CASE WHEN excluded.label != '' THEN excluded.label ELSE ops_edges.label END
-  `).run(id, input.workspace_id, input.source_id, input.target_id, relation, input.label || "", now);
+      label = CASE WHEN excluded.label != '' THEN excluded.label ELSE ops_edges.label END,
+      meta_json = CASE WHEN excluded.meta_json != '{}' THEN excluded.meta_json ELSE ops_edges.meta_json END
+  `).run(id, input.workspace_id, input.source_id, input.target_id, relation, input.label || "", metaJson, now);
 	return toPlain<OpsEdgeRow>(db.prepare("SELECT * FROM ops_edges WHERE id = ?").get(id));
+}
+
+/** Folded message edge: unique (source -> target, relation='message'), count++ + last 20 previews. */
+export function upsertMessageEdge(input: {
+	workspace_id: string;
+	source_id: string;
+	target_id: string;
+	preview: string;
+	label?: string;
+}): OpsEdgeRow | undefined {
+	if (!input.source_id || !input.target_id || input.source_id === input.target_id) return undefined;
+	if (!getOpsNodeById(input.source_id) || !getOpsNodeById(input.target_id)) return undefined;
+	const existing = db
+		.prepare(
+			"SELECT * FROM ops_edges WHERE workspace_id = ? AND source_id = ? AND target_id = ? AND relation = 'message'",
+		)
+		.get(input.workspace_id, input.source_id, input.target_id) as OpsEdgeRow | undefined;
+	const prev = parseMetaSafe(existing?.meta_json);
+	const prevHistory = Array.isArray(prev.messages) ? (prev.messages as Array<{ at?: number; preview?: string }>) : [];
+	const preview = input.preview.replace(/\s+/g, " ").trim().slice(0, 160);
+	const history = [...prevHistory, { at: Date.now(), preview }].slice(-20);
+	const meta = {
+		...prev,
+		edgeKind: "message",
+		count: (typeof prev.count === "number" ? prev.count : 0) + 1,
+		lastPreview: preview,
+		messages: history,
+	};
+	return upsertOpsEdge({
+		workspace_id: input.workspace_id,
+		source_id: input.source_id,
+		target_id: input.target_id,
+		relation: "message",
+		label: input.label ?? "消息",
+		meta,
+	});
+}
+
+// ── Recursive Scope Tree Queries (Milestone 5) ──
+
+export function listOpsNodesByScope(workspaceId: string, scopeId: string): OpsNodeRow[] {
+	return toPlainList<OpsNodeRow>(
+		db
+			.prepare("SELECT * FROM ops_nodes WHERE workspace_id = ? AND scope_id = ? ORDER BY created_at ASC")
+			.all(workspaceId, scopeId),
+	);
+}
+
+export function listChildScopes(workspaceId: string, parentScopeId: string): OpsNodeRow[] {
+	return toPlainList<OpsNodeRow>(
+		db
+			.prepare(
+				"SELECT * FROM ops_nodes WHERE workspace_id = ? AND node_type = 'scope' AND parent_scope_id = ? ORDER BY created_at ASC",
+			)
+			.all(workspaceId, parentScopeId),
+	);
+}
+
+/** True when target is `ancestor` itself or any recursively nested child scope. Cycle-safe. */
+export function isDescendantScope(workspaceId: string, ancestorScopeId: string, targetScopeId: string): boolean {
+	const target = String(targetScopeId || "").trim();
+	const ancestor = String(ancestorScopeId || "").trim();
+	if (!target || !ancestor) return false;
+	if (target === ancestor) return true;
+	const visited = new Set<string>();
+	let cursor: string | null = target;
+	let guard = 0;
+	while (cursor && !visited.has(cursor) && guard < 64) {
+		guard += 1;
+		visited.add(cursor);
+		const row = getOpsNodeById(cursor);
+		if (!row || row.workspace_id !== workspaceId) return false;
+		const parent = row.node_type === "scope" ? row.parent_scope_id || null : row.scope_id || null;
+		if (!parent) return false;
+		if (parent === ancestor) return true;
+		cursor = parent;
+	}
+	return false;
+}
+
+/** Scope id plus every descendant scope id (BFS, cycle-safe). */
+export function collectScopeSubtreeIds(workspaceId: string, scopeId: string): string[] {
+	const root = String(scopeId || "").trim();
+	if (!root) return [];
+	const seen = new Set<string>([root]);
+	const queue = [root];
+	for (let i = 0; i < queue.length; i += 1) {
+		for (const child of listChildScopes(workspaceId, queue[i])) {
+			if (seen.has(child.id)) continue;
+			seen.add(child.id);
+			queue.push(child.id);
+		}
+	}
+	return queue;
+}
+
+export function getScopeSummaryCounts(
+	workspaceId: string,
+	scopeId: string,
+): {
+	scopeId: string;
+	scopeCount: number;
+	nodes: number;
+	activeAgents: number;
+	totalAgents: number;
+	facts: number;
+	flag: number;
+	vuln: number;
+	cred: number;
+	dead_end: number;
+	help: number;
+} {
+	const subtree = new Set(collectScopeSubtreeIds(workspaceId, scopeId));
+	const nodes = listOpsNodesByWorkspace(workspaceId).filter((n) => n.scope_id && subtree.has(n.scope_id));
+	let activeAgents = 0;
+	let totalAgents = 0;
+	let facts = 0;
+	const counts = { flag: 0, vuln: 0, cred: 0, dead_end: 0, help: 0 };
+	for (const n of nodes) {
+		const meta = parseMetaSafe(n.meta_json);
+		const isAgent = n.node_type === "agent" || meta.branch === true;
+		if (isAgent) {
+			totalAgents += 1;
+			if (["running", "waiting_children", "in_progress"].includes(n.status)) activeAgents += 1;
+		}
+		if (meta.fact === true) {
+			facts += 1;
+			const kind = String(meta.kind || n.subtype || "");
+			if (kind in counts) counts[kind as keyof typeof counts] += 1;
+		}
+	}
+	return {
+		scopeId,
+		scopeCount: subtree.size,
+		nodes: nodes.length,
+		activeAgents,
+		totalAgents,
+		facts,
+		...counts,
+	};
 }
 
 export function deleteOpsEdgeRow(id: string): boolean {

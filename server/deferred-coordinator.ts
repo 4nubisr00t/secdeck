@@ -34,6 +34,7 @@ function buildBatchedWakeupMessage(tasks: DeferredTaskRow[]): string {
 
 export class DeferredResultCoordinator {
 	private deliverHandler: DeferredDeliveryHandler | null = null;
+	private isSessionBusy: ((sessionId: string) => boolean) | null = null;
 	private pendingQueues = new Map<string, DeferredTaskRow[]>();
 	private coalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private deliveringSessions = new Set<string>();
@@ -41,6 +42,22 @@ export class DeferredResultCoordinator {
 
 	setDeliverHandler(handler: DeferredDeliveryHandler): void {
 		this.deliverHandler = handler;
+	}
+
+	/** Busy probe: while the target session streams, finished tasks stay queued (never followUp-dripped). */
+	setIsSessionBusy(probe: (sessionId: string) => boolean): void {
+		this.isSessionBusy = probe;
+	}
+
+	/**
+	 * Called when the target session's current turn ends: one merged `<deferred_results count="N">`
+	 * wake prompt is delivered for everything that accumulated while busy.
+	 */
+	notifySessionIdle(sessionId: string): void {
+		if (!this.deliverHandler) return;
+		void this.deliverSessionBatch(sessionId).catch((err) => {
+			console.warn("[deferred-coordinator] idle flush failed", err instanceof Error ? err.message : String(err));
+		});
 	}
 
 	start(): void {
@@ -124,6 +141,10 @@ export class DeferredResultCoordinator {
 	private async deliverSessionBatch(sessionId: string): Promise<void> {
 		if (!this.deliverHandler) return;
 		if (this.deliveringSessions.has(sessionId)) return;
+		if (this.isSessionBusy?.(sessionId)) {
+			this.scheduleBusyRetry(sessionId);
+			return;
+		}
 
 		const batch = this.pendingQueues.get(sessionId);
 		if (!batch || batch.length === 0) return;
@@ -140,12 +161,32 @@ export class DeferredResultCoordinator {
 			// Re-queue on failure so periodic flushPending() retries cleanly
 			const current = this.pendingQueues.get(sessionId) ?? [];
 			this.pendingQueues.set(sessionId, [...batch, ...current]);
+			if (!this.coalesceTimers.has(sessionId)) {
+				const retryTimer = setTimeout(() => {
+					this.coalesceTimers.delete(sessionId);
+					void this.deliverSessionBatch(sessionId).catch((err) => {
+						console.warn("[deferred-coordinator] retry flush failed", err instanceof Error ? err.message : String(err));
+					});
+				}, COALESCE_WINDOW_MS);
+				retryTimer.unref?.();
+				this.coalesceTimers.set(sessionId, retryTimer);
+			}
 		} finally {
 			this.deliveringSessions.delete(sessionId);
-			if ((this.pendingQueues.get(sessionId)?.length ?? 0) > 0 && !this.coalesceTimers.has(sessionId)) {
-				this.deliverSessionBatch(sessionId).catch(() => {});
-			}
 		}
+	}
+
+	/** While the session is still busy, keep a short bounded retry alive so a batch is never stranded. */
+	private scheduleBusyRetry(sessionId: string): void {
+		if (this.coalesceTimers.has(sessionId)) return;
+		const timer = setTimeout(() => {
+			this.coalesceTimers.delete(sessionId);
+			void this.deliverSessionBatch(sessionId).catch((err) => {
+				console.warn("[deferred-coordinator] busy retry failed", err instanceof Error ? err.message : String(err));
+			});
+		}, 250);
+		timer.unref?.();
+		this.coalesceTimers.set(sessionId, timer);
 	}
 
 	async flushPending(): Promise<void> {
@@ -166,6 +207,11 @@ export class DeferredResultCoordinator {
 			bySession.add(row.parent_session_id);
 		}
 		for (const sessionId of bySession) {
+			if (this.coalesceTimers.has(sessionId)) continue;
+			if (this.isSessionBusy?.(sessionId)) {
+				this.scheduleBusyRetry(sessionId);
+				continue;
+			}
 			await this.deliverSessionBatch(sessionId);
 		}
 	}

@@ -104,7 +104,21 @@ export function normalizeUsage(raw: unknown): NodeUsage {
 const activeNodes = new Map<string, ActiveNodeHandle>();
 const runtimeByRunId = new Map<string, NodeRuntimeStats>();
 const mailboxes = new Map<string, AgentMailMessage[]>();
+const pendingDeferredByRun = new Map<string, string>();
 let childToolFactory: ((deps: unknown) => ToolDefinition[]) | null = null;
+
+export function setPendingDeferredTask(runId: string, taskId: string | null): void {
+	if (!taskId) pendingDeferredByRun.delete(runId);
+	else pendingDeferredByRun.set(runId, taskId);
+}
+
+export function getPendingDeferredTask(runId: string): string | null {
+	return pendingDeferredByRun.get(runId) ?? null;
+}
+
+export function clearPendingDeferredTask(runId: string): void {
+	pendingDeferredByRun.delete(runId);
+}
 
 export function setChildToolFactory(factory: (deps: unknown) => ToolDefinition[]): void {
 	childToolFactory = factory;

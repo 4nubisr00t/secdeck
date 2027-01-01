@@ -87,6 +87,7 @@ const NODE_TYPE_LABEL: Record<OpsNodeType, string> = {
 	group: "分组",
 	analysis: "分析",
 	leader: "领域指挥",
+	agent: "代理节点",
 };
 
 const GROUP_ICON: Record<CommandGroupId, LucideIcon> = {
@@ -108,6 +109,7 @@ const NODE_TYPE_ICON: Record<OpsNodeType, LucideIcon> = {
 	group: FolderTree,
 	analysis: Brain,
 	leader: Sparkles,
+	agent: Sparkles,
 };
 
 const MAX_RECENT_SESSIONS = 30;

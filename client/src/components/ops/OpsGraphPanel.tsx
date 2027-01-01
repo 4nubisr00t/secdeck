@@ -20,15 +20,20 @@ import { NodeSubSessionWindow } from "./NodeSubSessionWindow";
 import { OpsCanvasToolbar } from "./OpsCanvasToolbar";
 import { OpsNodeCard } from "./OpsNodeCard";
 import { OpsScopeManager } from "./OpsScopeManager";
+import { AgentCircleNode } from "./AgentCircleNode";
+import { ScopeFolderNode } from "./ScopeFolderNode";
 import {
 	buildFlowElements,
 	collectGroupMemberIds,
 	computeFlowLayout,
 	computeLineageFocus,
+	computeScopeBreadcrumb,
+	computeScopeStatsById,
 	extractOpsGraph,
 	filterGraphForView,
 	isNodeLive,
 	NODE_WIDTH,
+	selectVisibleScopedGraph,
 } from "./ops-layout";
 
 interface OpsGraphPanelProps {
@@ -37,6 +42,8 @@ interface OpsGraphPanelProps {
 
 const NODE_TYPES = {
 	opsCard: OpsNodeCard,
+	agentCircle: AgentCircleNode,
+	scopeFolder: ScopeFolderNode,
 };
 
 const EDGE_TYPES = {
@@ -74,6 +81,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const opsGraph = useWorkbenchStore((s) => s.opsGraph);
 	const opsGraphOwnerKey = useWorkbenchStore((s) => s.opsGraphOwnerKey);
 	const opsGraphScope = useWorkbenchStore((s) => s.opsGraphScope);
+	const activeScopeId = useWorkbenchStore((s) => s.activeScopeId);
+	const expandedScopeIds = useWorkbenchStore((s) => s.expandedScopeIds);
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const setRightPaneTab = useWorkbenchStore((s) => s.setRightPaneTab);
@@ -83,6 +92,9 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 	const setOpsGraph = useWorkbenchStore((s) => s.setOpsGraph);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const openNodeWindow = useWorkbenchStore((s) => s.openNodeWindow);
+	const enterScope = useWorkbenchStore((s) => s.enterScope);
+	const toggleExpandScope = useWorkbenchStore((s) => s.toggleExpandScope);
+	const resetScopeView = useWorkbenchStore((s) => s.resetScopeView);
 
 	const [layoutSeed, setLayoutSeed] = useState(0);
 	const [showStepNodes, setShowStepNodes] = useState(false);
@@ -192,10 +204,26 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		return () => clearHoverTimer();
 	}, [clearHoverTimer]);
 
-	const filteredRaw = useMemo(
-		() => filterGraphForView(opsGraph, opsViewMode, showStepNodes),
-		[opsGraph, opsViewMode, showStepNodes],
+	const scopedRaw = useMemo(
+		() => selectVisibleScopedGraph(opsGraph, activeScopeId, expandedScopeIds),
+		[opsGraph, activeScopeId, expandedScopeIds],
 	);
+	const scopeStats = useMemo(() => computeScopeStatsById(opsGraph), [opsGraph]);
+	const scopePath = useMemo(() => computeScopeBreadcrumb(opsGraph, activeScopeId), [opsGraph, activeScopeId]);
+	const filteredRaw = useMemo(
+		() =>
+			filterGraphForView(
+				opsGraph ? { ...opsGraph, nodes: scopedRaw.nodes, edges: scopedRaw.edges } : null,
+				opsViewMode,
+				showStepNodes,
+			),
+		[opsGraph, scopedRaw, opsViewMode, showStepNodes],
+	);
+
+	// Switching workspace resets drill-down + inline expansions.
+	useEffect(() => {
+		resetScopeView();
+	}, [activeWsId, resetScopeView]);
 
 	// 切换视图或工作区时清理悬停焦点，避免残留高亮；切入范围管理视图时重置 flowReady
 	useEffect(() => {
@@ -275,8 +303,14 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 
 	const flowElements = useMemo(() => {
 		void layoutSeed;
-		return buildFlowElements(filteredRaw.nodes, flowLayout, handleToggleGroupCollapse);
-	}, [filteredRaw, flowLayout, layoutSeed, handleToggleGroupCollapse]);
+		return buildFlowElements(filteredRaw.nodes, flowLayout, handleToggleGroupCollapse, {
+			activeScopeId: activeScopeId ?? scopePath[0]?.id ?? null,
+			expandedScopeIds,
+			onToggleExpandScope: (scopeId) => toggleExpandScope(scopeId),
+			onEnterScope: (scopeId) => enterScope(scopeId),
+			scopeStats,
+		});
+	}, [filteredRaw, flowLayout, layoutSeed, handleToggleGroupCollapse, activeScopeId, expandedScopeIds, scopePath, scopeStats, toggleExpandScope, enterScope]);
 
 	const expectedGraphKey = makeOpsGraphKey(activeWsId, opsGraphScope, activeSessionId);
 	const isGraphSynced = Boolean(opsGraph && expectedGraphKey && opsGraphOwnerKey === expectedGraphKey);
@@ -503,6 +537,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 									onExport={(format) => void handleExport(format)}
 									verdictBusy={verdictBusy}
 									onSetVerdict={(nodeId, verdict) => void handleSetVerdict(nodeId, verdict)}
+									scopePath={scopePath}
+									onEnterScope={(scopeId) => enterScope(scopeId)}
 								/>
 
 								{opsViewMode === "manage" ? (
@@ -553,10 +589,12 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 											onInit={() => setFlowReady(true)}
 											onNodeClick={(_ev, node) => {
 												setSelectedOpsNodeId(node.id);
+												if (node.type === "scopeFolder") return;
 												openNodeWindow(node.id);
 											}}
 											onNodeDoubleClick={(_e, node) => {
 												setSelectedOpsNodeId(node.id);
+												if (node.type === "scopeFolder") return;
 												openNodeWindow(node.id);
 											}}
 											onNodeMouseEnter={(_ev, node) => {

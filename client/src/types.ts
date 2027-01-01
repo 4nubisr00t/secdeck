@@ -650,7 +650,8 @@ export type OpsNodeType =
 	| "report"
 	| "group"
 	| "analysis"
-	| "leader";
+	| "leader"
+	| "agent";
 export type PentestPhase = "recon" | "attack_surface" | "exploitation" | "verification" | "reporting";
 
 export type HumanVerdict = "unreviewed" | "confirmed" | "refuted" | "waived";
@@ -709,6 +710,8 @@ export interface OpsNode {
 	claimed_by_role?: string | null;
 	claim_expires_at?: number | null;
 	board_rev?: number;
+	scope_id?: string | null;
+	parent_scope_id?: string | null;
 }
 
 export interface OpsEdge {
@@ -718,6 +721,7 @@ export interface OpsEdge {
 	target_id: string;
 	relation: string;
 	label: string;
+	meta_json?: string;
 	created_at: number;
 }
 

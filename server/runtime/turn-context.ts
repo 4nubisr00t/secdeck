@@ -1,8 +1,9 @@
 import { ignoreExpectedError } from "../ignore-expected-error.js";
 import type { ExtensionFactory } from "@mariozechner/pi-coding-agent";
-import { buildBoardDeltaPrompt } from "../board-protocol.js";
+import { buildBoardDeltaPrompt, resolveCallerScopeId } from "../board-protocol.js";
+import { parseNodeMeta } from "../agent-tree/board-mirror.js";
 import { applyEpochObservationMasking, buildCommanderHandoverReminder } from "../compaction-guard.js";
-import { getAppSetting, getWorkspaceBoardRev } from "../db.js";
+import { defaultScopeRootId, getAppSetting, getOpsNodeById, getWorkspaceBoardRev, listChildScopes, getScopeSummaryCounts } from "../db.js";
 import { buildEnvFingerprintPrompt } from "../env-fingerprint.js";
 import { parseNodeHumanHints } from "../graph-projection.js";
 import type { McpManager } from "../mcp-manager.js";
@@ -59,25 +60,23 @@ export function buildStaticSystemAddendum(opts: {
 	skillRegistry?: SkillRegistry;
 }): string {
 	const hasExplicitFocus = Boolean(opts.focusPacks && opts.focusPacks.length > 0);
-	// Unified tree doctrine is byte-identical for Root and every child. Legacy tier/domain/task/focus
-	// pointers are only rendered when explicitly requested by direct legacy callers/tests.
+	// Unified tree doctrine is byte-identical for Root and every spawned/forked child in the runtime
+	// (agent-factory never forwards per-child tier/domain/task/focus into the STATIC prefix).
+	// Legacy direct callers (tests/tools) may still request an archetype + role-tiered skill index.
 	const legacySkillRequest = Boolean(opts.hierarchyTier || opts.domain || opts.taskQuery || hasExplicitFocus);
 	const profile = getEffectiveRoleProfile(opts.roleProfileId);
-	// Pack-as-Pure-Router (v4): normal sessions receive 0 Pack prose; only explicit focus-scoped
-	// domain subagents receive focused pack instructions. Skills are injected as a role-tiered index.
 	const toolpacksAddon = hasExplicitFocus
-		? opts.toolpackManager.getEnabledPromptAddon(opts.workspaceId, opts.focusPacks, {
-				compact: false,
-			})
+		? opts.toolpackManager.getEnabledPromptAddon(opts.workspaceId, opts.focusPacks, { compact: false })
 		: "";
 	const effectiveTier: SkillTier = opts.hierarchyTier ?? "worker";
-	const roleSkillIndex = legacySkillRequest && opts.skillRegistry
-		? opts.skillRegistry.buildRoleSkillIndex(opts.workspaceId, {
-				tier: effectiveTier,
-				domain: opts.domain,
-				taskQuery: opts.taskQuery,
-			})
-		: "";
+	const roleSkillIndex =
+		legacySkillRequest && opts.skillRegistry
+			? opts.skillRegistry.buildRoleSkillIndex(opts.workspaceId, {
+					tier: effectiveTier,
+					domain: opts.domain,
+					taskQuery: opts.taskQuery,
+				})
+			: "";
 	const envFingerprint = buildEnvFingerprintPrompt({
 		workspaceRootDir: opts.workspaceRootDir,
 		execBackend: opts.execBackend,
@@ -103,26 +102,22 @@ export function buildStaticSystemAddendum(opts: {
 		const catalog = opts.skillRegistry.buildCoreSkillCatalog(opts.workspaceId);
 		if (catalog) blocks.push(catalog);
 	}
-	if (roleSkillIndex) {
-		blocks.push(roleSkillIndex);
-	}
-	if (toolpacksAddon) {
-		blocks.push(toolpacksAddon);
-	}
+	if (roleSkillIndex) blocks.push(roleSkillIndex);
+	if (toolpacksAddon) blocks.push(toolpacksAddon);
 
-	if (opts.includeBlackboard) {
-		blocks.push(
-			[
-				"<working_rhythm_and_canvas_discipline>",
-				"- **自主打穿到底**：默认一路推进到最终可验证目标，不要在常规微阶段停下来等确认；仅在硬阻塞（缺凭据/环境不可达/所有方向均证伪）时向用户求助。",
-				"- **过程透明、严禁全程哑巴**：每完成一个关键微阶段，顺带用 1 句简短中文同步当前判断与下一步动作，不要连续静默跑十几轮不吐字。",
-				"- **实测优先于脑内空想**：遇到状态机、加壳、偏移、算法或运行时行为，立刻写短脚本或在 `bash`/`pwndbg-mcp` 中实测，严禁长时间脑内空转模拟；大输出会自动落盘 `.scratch/tool_outputs/`，按需 `grep`/`read` 即可。",
-				"- **画布同步（零文秘负担）**：关键原语与阶段成果通过 `board_commit_fact` / 画布工具落盘到共享画布，无需填表式全量维护，专注解题与实测验证即可（除非用户明确要求编辑画布）。分支的双重角色：画布分支既可挂载子代理，也是人类随时写下人工 Hint/裁决的入口——一旦下方注入了人工 Hint 或裁决，具最高优先级，必须第一时间响应。",
-				"- **单兵（CTF/单目标深挖）与集群（SRC/多攻击面）调配**：默认单点起步直接执刀（零多余指挥开销），遇到高噪批量静态探索、并行假设分支或独立复核时按需 `subagent_spawn` / `subagent_fork` 扩编（默认后台并行）；子代理自身也可按需继续递归派生分工深挖。",
-				"</working_rhythm_and_canvas_discipline>",
-			].join("\n"),
-		);
-	}
+	if (opts.includeBlackboard) blocks.push(
+		[
+			"<parent_child_duality_discipline>",
+			"- **父子二象树形协作纪律（Root 与全树子节点逐字节一致）**：你既是可独立执行到底的节点，也是可统领子树的父节点，二者随时切换。",
+			"- **无活跃子节点时**：专注高效执行、一路推进到可验证结果；关键节点用 `board_commit_fact` 落盘（带 `derived_from` 关联前置 Fact，多线索汇合传多个父 ID）。",
+			"- **发现多独立目标**：立刻 `subagent_spawn(board_scope=\"new\")` 分房并行；**同目标遇多条独立假设**：立刻 `subagent_fork` 同房分叉。",
+			"- **一旦派出子节点即切入父节点统筹审视态**：绝不盲信子代理一句话断言；手头无活 / 子房卡顿 / 结果可疑时，用 `board_recall(scope_id)` + `board_doc` + `peek_agent` 向下巡视原件。",
+			"- **跨房复用情报**：用 `board_transfer_intel(fact_id, target_scope_id, note?)` 把一条 Fact 精准投递给目标子房间（intel 青色虚线）；只读巡视 `board_doc` / `board_recall` 不画永久边。",
+			"- **Flag 回写**：提交 Flag 成功后以 `flag_status=\"submitted\"` 调用 `board_commit_fact` 原地回写同一张 Flag 卡（拒绝时 `rejected`）。",
+			"- **过程透明、实测优先**：每完成关键微阶段用 1 句中文同步判断与下一步；遇状态机/偏移/算法/运行时立即实测，不脑内空转；仅在硬阻塞时向用户求助。",
+			"</parent_child_duality_discipline>",
+		].join("\n"),
+	);
 
 	return blocks.join("\n\n");
 }
@@ -144,6 +139,8 @@ function pickHighlightedMcpToolNames(toolNames: string[], limit = 12): string[] 
 export function buildEphemeralTurnContext(opts: {
 	workspaceId: string;
 	sessionId?: string | null;
+	runId?: string | null;
+	scopeId?: string | null;
 	workspaceRootDir?: string;
 	includeBlackboard: boolean;
 	opsGraph: OpsGraphManager;
@@ -160,9 +157,28 @@ export function buildEphemeralTurnContext(opts: {
 			opts.workspaceId,
 			opts.sessionId ? { sessionId: opts.sessionId, scopeMode: "session" } : undefined,
 		);
+		// Selective scope projection: only this room + handoff/transferred/global facts (sibling rooms 0 leakage).
+		const scopeId = opts.scopeId?.trim() || resolveCallerScopeId(opts.workspaceId, opts.runId ?? null);
+		const scopeNode = getOpsNodeById(scopeId);
+		const scopeMeta = scopeNode ? parseNodeMeta(scopeNode) : {};
+		const linkIds = new Set<string>();
+		for (const key of ["handoffFactIds", "transferredFactIds"]) {
+			const list = (scopeMeta as Record<string, unknown>)[key];
+			if (Array.isArray(list)) for (const id of list) if (typeof id === "string" && id) linkIds.add(id);
+		}
+		const scopedNodes = graph.nodes.filter((n) => {
+			if ((n.scope_id || defaultScopeRootId(opts.workspaceId)) === scopeId) return true;
+			if (linkIds.has(n.id)) return true;
+			return parseNodeMeta(n).visibility === "global";
+		});
+		const childScopePointers = listChildScopes(opts.workspaceId, scopeId).map((child) => {
+			const counts = getScopeSummaryCounts(opts.workspaceId, child.id);
+			const status = ["running", "in_progress", "waiting_children"].includes(child.status) ? "running" : "done";
+			return `📁 ${child.id} "${child.label}" | status=${status} agents=${counts.activeAgents} | facts=${counts.facts} (flag=${counts.flag} vuln=${counts.vuln} cred=${counts.cred} dead_end=${counts.dead_end} help=${counts.help}) | inspect: board_recall(scope_id="${child.id}")`;
+		});
 
 		const priorityRank: Record<string, number> = { high: 0, medium: 1, low: 2 };
-		const topAssets = graph.nodes
+		const topAssets = scopedNodes
 			.filter((n) => n.node_type === "asset")
 			.slice(0, 8)
 			.map((a) => `  - [${a.id}] ${a.label} (${a.subtype || "asset"}, ${a.status})`);
@@ -177,7 +193,7 @@ export function buildEphemeralTurnContext(opts: {
 			"disabled",
 			"out_of_scope",
 		]);
-		const openIntents = graph.nodes
+		const openIntents = scopedNodes
 			.filter(
 				(n) =>
 					n.node_type === "intent" &&
@@ -189,12 +205,12 @@ export function buildEphemeralTurnContext(opts: {
 			.slice(0, 6)
 			.map((i) => `  - [${i.id}] (${i.priority || "medium"}) ${i.label} [${i.status}]`);
 
-		const activeFindings = graph.nodes
+		const activeFindings = scopedNodes
 			.filter((n) => n.node_type === "finding" && n.status !== "false_positive")
 			.slice(0, 8)
 			.map((f) => `  - [${f.id}] [${f.severity || "info"}] ${f.label} (${f.status})`);
 
-		const ruledOut = graph.nodes
+		const ruledOut = scopedNodes
 			.filter(
 				(n) =>
 					n.human_verdict === "refuted" ||
@@ -211,7 +227,7 @@ export function buildEphemeralTurnContext(opts: {
 			text: string;
 			createdAt: number;
 		}> = [];
-		for (const node of graph.nodes) {
+		for (const node of scopedNodes) {
 			const hints = parseNodeHumanHints(node.human_hints_json);
 			for (const hint of hints) {
 				if (!hint.active) continue;
@@ -237,7 +253,7 @@ export function buildEphemeralTurnContext(opts: {
 			refuted: "已证伪（停止投入，勿作为前提）",
 			waived: "已跳过（暂不处理）",
 		};
-		const humanVerdicts = graph.nodes
+		const humanVerdicts = scopedNodes
 			.filter(
 				(n) =>
 					n.human_verdict === "confirmed" ||
@@ -255,6 +271,7 @@ export function buildEphemeralTurnContext(opts: {
 			topAssets.length > 0 ||
 			openIntents.length > 0 ||
 			ruledOut.length > 0 ||
+			childScopePointers.length > 0 ||
 			Boolean(scope.enabled);
 
 		if (hasSignal) {
@@ -279,6 +296,9 @@ export function buildEphemeralTurnContext(opts: {
 			if (activeFindings.length > 0) lines.push("- 已有漏洞/线索：", ...activeFindings.slice(0, 5));
 			if (openIntents.length > 0) lines.push("- 待测意图：", ...openIntents.slice(0, 4));
 			if (ruledOut.length > 0) lines.push("- 已排除死胡同（勿重复）：", ...ruledOut.slice(0, 4));
+			if (childScopePointers.length > 0) {
+				lines.push("- 直属子房间实时指针（PUSH 入口；PULL 用 board_recall(scope_id=\"…\") 穿透巡视原件）：", ...childScopePointers.map((p) => `  - ${p}`));
+			}
 			lines.push("</turn_blackboard_context>");
 			sections.push(lines.join("\n"));
 		}
@@ -388,6 +408,7 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 			const dynamicText = buildEphemeralTurnContext({
 				workspaceId: opts.workspaceId,
 				sessionId: opts.sessionId,
+				runId: opts.runId,
 				workspaceRootDir: opts.workspaceRootDir,
 				includeBlackboard: opts.includeBlackboard,
 				opsGraph: opts.opsGraph,
@@ -471,6 +492,7 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 					const boardDelta = buildBoardDeltaPrompt(opts.workspaceId, lastSeenBoardRev, {
 						sessionId: opts.sessionId,
 						excludeRunId: opts.runId,
+						runId: opts.runId,
 					});
 					lastSeenBoardRev = boardDelta.latestRev;
 					if (boardDelta.text) tailChunks.push(boardDelta.text);

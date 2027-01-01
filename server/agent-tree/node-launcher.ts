@@ -7,11 +7,13 @@ import {
 	type SubagentRunRow,
 	type WorkspaceRow,
 	claimOpsIntentAtomic,
+	defaultScopeRootId,
 	getOpsNodeById,
 	getSessionById,
 	getSubagentRunById,
 	getWorkspaceById,
 	insertSubagentRun,
+	listOpsBoardFacts,
 	updateOpsNodeRow,
 	upsertOpsEdge,
 	upsertOpsNode,
@@ -28,8 +30,10 @@ import {
 	ensureRuntimeStats,
 	getActiveNode,
 	MAX_ORCHESTRATION_DEPTH,
+	setPendingDeferredTask,
 	touchNodeSubBranch,
 } from "./node-registry.js";
+import { parseNodeMeta, syncScopeMirror } from "./board-mirror.js";
 import {
 	canonicalMode,
 	emitGraphUpdated,
@@ -152,21 +156,119 @@ export async function launchNodeBranchSubagent(
 		model = model ?? ws.default_model ?? undefined;
 	}
 
+	opsGraphManager.ensureScopeNodes(ws.id);
+	const parentRunRow = deps.parentRunId ? getSubagentRunById(deps.parentRunId) : undefined;
+	const parentScopeId =
+		deps.parentRunId && parentRunRow?.board_scope_id
+			? parentRunRow.board_scope_id
+			: defaultScopeRootId(ws.id);
+	const callerDepth = deps.depth ?? (deps.parentRunId ? parentRunRow?.depth ?? 1 : 0);
+	// Hard rule: fork always stays in the parent scope; spawn defaults to "new" for Root, "inherit" for depth >= 1.
+	const scopeMode: "new" | "inherit" =
+		spawnMode === "fork"
+			? "inherit"
+			: params.boardScope === "new"
+				? "new"
+				: params.boardScope === "inherit"
+					? "inherit"
+					: callerDepth === 0
+						? "new"
+						: "inherit";
+
 	let anchorNode: OpsNodeRow | undefined = params.anchorNodeId?.trim() ? getOpsNodeById(params.anchorNodeId.trim()) : undefined;
 	if (anchorNode && anchorNode.workspace_id !== ws.id) anchorNode = undefined;
-	if (!anchorNode && deps.parentRunId) {
-		const parentRun = getSubagentRunById(deps.parentRunId);
-		const parentBranchNode = parentRun?.branch_node_id ? getOpsNodeById(parentRun.branch_node_id) : undefined;
-		if (parentBranchNode?.workspace_id === ws.id) anchorNode = parentBranchNode;
+
+	// Honest anchor resolution (never fabricate an empty fact square):
+	// 1) explicit anchor_fact_id inside parent scope; 2) legacy explicit anchor node;
+	// 3) latest Fact authored by the parent run in the parent scope; 4) parent agent circle (or scope_root).
+	let resolvedAnchorId = "";
+	let resolvedAnchorIsFact = false;
+	const explicitFactId = params.anchorFactId?.trim();
+	if (explicitFactId) {
+		const factNode = getOpsNodeById(explicitFactId);
+		if (
+			factNode &&
+			factNode.workspace_id === ws.id &&
+			(factNode.scope_id || defaultScopeRootId(ws.id)) === parentScopeId &&
+			parseNodeMeta(factNode).fact === true
+		) {
+			resolvedAnchorId = factNode.id;
+			resolvedAnchorIsFact = true;
+		}
 	}
-	const effectiveAnchorNodeId = anchorNode?.id ?? params.anchorNodeId?.trim() ?? null;
+	if (!resolvedAnchorId && anchorNode) {
+		resolvedAnchorId = anchorNode.id;
+		resolvedAnchorIsFact = parseNodeMeta(anchorNode).fact === true;
+	}
+	if (!resolvedAnchorId && deps.parentRunId) {
+		const latestOwnFact = listOpsBoardFacts(ws.id)
+			.filter(
+				(n) =>
+					(n.scope_id || defaultScopeRootId(ws.id)) === parentScopeId &&
+					(n.subagent_run_id ?? null) === deps.parentRunId,
+			)
+			.sort((a, b) => b.updated_at - a.updated_at)[0];
+		if (latestOwnFact) {
+			resolvedAnchorId = latestOwnFact.id;
+			resolvedAnchorIsFact = true;
+		}
+	}
+	if (!resolvedAnchorId && deps.parentRunId) {
+		const parentBranchNode = parentRunRow?.branch_node_id ? getOpsNodeById(parentRunRow.branch_node_id) : undefined;
+		if (parentBranchNode && parentBranchNode.workspace_id === ws.id) resolvedAnchorId = parentBranchNode.id;
+	}
+	if (!resolvedAnchorId) {
+		resolvedAnchorId = opsGraphManager.getScopeRootId(ws.id);
+	}
+	const effectiveAnchorNodeId = resolvedAnchorId || anchorNode?.id || params.anchorNodeId?.trim() || null;
 	const reuseNodeId = params.reuseNodeId?.trim() || null;
 	const existingReuseNode = reuseNodeId ? getOpsNodeById(reuseNodeId) : undefined;
 	if (existingReuseNode && existingReuseNode.workspace_id !== ws.id) {
 		return { ok: false, runId: "", branchNodeId: reuseNodeId, anchorNodeId: effectiveAnchorNodeId, role, status: "failed", error: "reuseNodeId belongs to another workspace.", summary: "", deferredTaskId: null, roleProfile: profile.id, spawnMode };
 	}
+	// Scope room creation for board_scope="new" (a real child scope node in the parent scope).
+	let childScopeId = existingReuseNode?.scope_id || parentScopeId;
+	if (scopeMode === "new" && !existingReuseNode) {
+		childScopeId = `scope_${crypto.randomUUID().replace(/-/g, "").slice(0, 10)}`;
+		const scopeTitle = (params.scope_title?.trim() || params.branchTitle?.trim() || params.label?.trim() || role || "子作战室").slice(0, 80);
+		upsertOpsNode({
+			id: childScopeId,
+			workspace_id: ws.id,
+			session_id: deps.parentSessionId,
+			node_type: "scope",
+			subtype: "room",
+			label: scopeTitle,
+			status: "running",
+			summary: `子作战室（父 Scope ${parentScopeId}）`,
+			body_md: "",
+			scope_id: parentScopeId,
+			parent_scope_id: parentScopeId,
+			meta: {
+				room: true,
+				handoffFactIds: resolvedAnchorIsFact && resolvedAnchorId ? [resolvedAnchorId] : [],
+				transferredFactIds: [],
+				anchorNodeId: resolvedAnchorId || null,
+				createdByRunId: deps.parentRunId ?? null,
+			},
+		});
+		if (resolvedAnchorId && resolvedAnchorId !== childScopeId && getOpsNodeById(resolvedAnchorId)) {
+			upsertOpsEdge({
+				workspace_id: ws.id,
+				source_id: resolvedAnchorId,
+				target_id: childScopeId,
+				relation: "opens_scope",
+				label: "开辟子房间",
+				meta: { edgeKind: "causal", relation: "opens_scope" },
+			});
+		}
+		try {
+			syncScopeMirror(ws.id, childScopeId);
+		} catch (err) {
+			console.warn("[node-launcher] scope mirror initial sync failed", err instanceof Error ? err.message : String(err));
+		}
+	}
 	const branchNodeId = reuseNodeId ?? `branch_${crypto.randomUUID().slice(0, 10)}`;
-	const projection = buildBranchProjection(ws.id, effectiveAnchorNodeId ?? reuseNodeId);
+	const projection = buildBranchProjection(ws.id, effectiveAnchorNodeId ?? reuseNodeId, { scopeId: childScopeId });
 	const projectionPrompt = renderBranchProjectionPrompt(projection);
 
 	const subagentsDir = getWorkspaceSubagentsDir(ws);
@@ -201,6 +303,7 @@ export async function launchNodeBranchSubagent(
 		forked_from_run_id: forkedFromRunId,
 		working_dir: workingDir,
 		skill_name: skillBinding.name,
+		board_scope_id: childScopeId,
 	});
 	ensureRuntimeStats({
 		runId: runRow.id,
@@ -218,7 +321,7 @@ export async function launchNodeBranchSubagent(
 	});
 
 	const branchTitle = params.branchTitle?.trim() || params.label?.trim();
-	const nodeType = params.nodeTypeOverride ?? (spawnMode === "verify" ? "step" : "intent");
+	const nodeType = params.nodeTypeOverride ?? "agent";
 	const effectiveOwnerLeaderId = nodeType === "leader" ? branchNodeId : deps.ownerLeaderId || deps.parentSessionId;
 	if (existingReuseNode) {
 		updateOpsNodeRow(existingReuseNode.id, {
@@ -241,6 +344,7 @@ export async function launchNodeBranchSubagent(
 			body_md: "",
 			subagent_run_id: runRow.id,
 			branch_session_id: runRow.id,
+			scope_id: childScopeId,
 			meta: {
 				branch: true,
 				spawnMode: canonicalMode(spawnMode),
@@ -251,17 +355,20 @@ export async function launchNodeBranchSubagent(
 				depth: nodeType === "leader" ? 1 : Math.min(MAX_ORCHESTRATION_DEPTH, childDepth),
 				runId: runRow.id,
 				anchorNodeId: effectiveAnchorNodeId,
+				scopeId: childScopeId,
+				boardScope: scopeMode,
 				...(params.extraNodeMeta ?? {}),
 			},
 		});
-		const rootOrAnchor = anchorNode?.id ?? (opsGraphManager.ensureScopeNodes(ws.id), opsGraphManager.getScopeRootId(ws.id));
-		if (rootOrAnchor && rootOrAnchor !== branchNodeId) {
+		const edgeSource = scopeMode === "new" ? childScopeId : resolvedAnchorId;
+		if (edgeSource && edgeSource !== branchNodeId && getOpsNodeById(edgeSource)) {
 			upsertOpsEdge({
 				workspace_id: ws.id,
-				source_id: rootOrAnchor,
+				source_id: edgeSource,
 				target_id: branchNodeId,
 				relation: params.edgeRelationOverride || "spawns",
 				label: role,
+				meta: { edgeKind: "causal", relation: params.edgeRelationOverride || "spawns" },
 			});
 		}
 	}
@@ -317,6 +424,7 @@ export async function launchNodeBranchSubagent(
 			triggerParentTurn: notifyRootViaDeferred,
 		});
 		deferredTaskId = deferred.id;
+		setPendingDeferredTask(runRow.id, deferred.id);
 		deps.emitToParent({ type: "deferred_task_event", task: deferred });
 	}
 	const recursiveChildTools =
@@ -335,13 +443,14 @@ export async function launchNodeBranchSubagent(
 	const parentIdLabel = deps.parentRunId ?? deps.parentSessionId;
 	const taskBlock = [
 		`You are a tree-node Agent (${role}, mode=${profile.id}, depth=${childDepth}) in workspace "${ws.name}", bound to Board node ${branchNodeId}.`,
-		"关键突破立即用 board_commit_fact 双落盘；遇独立新目标用 subagent_spawn、深入中分裂平行假设用 subagent_fork，禁止多条独立重路径单线程死磕。",
+		`当前作战室 Scope: ${childScopeId}（父 Scope ${parentScopeId}，board_scope=${scopeMode}）；board_commit_fact 自动归属当前 Scope，遇独立新目标用 subagent_spawn(board_scope="new") 开子房间、同目标平行假设用 subagent_fork 同房分叉。`,
+		"关键突破立即用 board_commit_fact 双落盘（带 derived_from 关联前置 Fact）；遇多独立目标分房并行，禁止多条独立重路径单线程死磕。",
 		`Shared read-only target root: ${ws.root_dir}. Private writable working dir: ${workingDir}. Save scripts/outputs here to avoid sibling collisions (TMPDIR/TEMP are set here).`,
 		projectionPrompt,
 		`Task:\n${requestText}`,
 	].filter(Boolean).join("\n\n");
 	const tail = [
-		`<subagent_envelope parent_id="${parentIdLabel}" parent_run_id="${deps.parentRunId ?? ""}" run_id="${runRow.id}" depth="${childDepth}" mode="${canonicalMode(spawnMode)}" working_dir="${workingDir}" shared_readonly_root="${ws.root_dir}" skill="${skillBinding.name ?? ""}">`,
+		`<subagent_envelope parent_id="${parentIdLabel}" parent_run_id="${deps.parentRunId ?? ""}" run_id="${runRow.id}" depth="${childDepth}" mode="${canonicalMode(spawnMode)}" scope_id="${childScopeId}" working_dir="${workingDir}" shared_readonly_root="${ws.root_dir}" skill="${skillBinding.name ?? ""}">`,
 		`私有可写目录：${workingDir}；原题目录 ${ws.root_dir} 仅只读共享，不要写回原题文件。`,
 		skillBinding.prompt,
 		"</subagent_envelope>",
@@ -382,10 +491,10 @@ export async function launchNodeBranchSubagent(
 		});
 	if (isAsync) {
 		executeChild().catch(() => {});
-		return { ok: true, runId: runRow.id, branchNodeId, anchorNodeId: effectiveAnchorNodeId, role, status: "running", error: "", summary: "", deferredTaskId, roleProfile: profile.id, spawnMode, workingDir, forkedFromRunId, forkPrefixLen: forkPrefix.forkPrefixLen, provider: provider ?? null, model: model ?? null };
+		return { ok: true, runId: runRow.id, branchNodeId, anchorNodeId: effectiveAnchorNodeId, scopeId: childScopeId, role, status: "running", error: "", summary: "", deferredTaskId, roleProfile: profile.id, spawnMode, workingDir, forkedFromRunId, forkPrefixLen: forkPrefix.forkPrefixLen, provider: provider ?? null, model: model ?? null };
 	}
 	const result = await executeChild();
-	return { ok: result.ok, runId: runRow.id, branchNodeId, anchorNodeId: effectiveAnchorNodeId, role, status: result.status, error: result.error, summary: result.summary, deferredTaskId, roleProfile: profile.id, spawnMode, workingDir, forkedFromRunId, forkPrefixLen: forkPrefix.forkPrefixLen, provider: provider ?? null, model: model ?? null };
+	return { ok: result.ok, runId: runRow.id, branchNodeId, anchorNodeId: effectiveAnchorNodeId, scopeId: childScopeId, role, status: result.status, error: result.error, summary: result.summary, deferredTaskId, roleProfile: profile.id, spawnMode, workingDir, forkedFromRunId, forkPrefixLen: forkPrefix.forkPrefixLen, provider: provider ?? null, model: model ?? null };
 }
 
 export * from "./controls.js";

@@ -6,6 +6,7 @@ import type {
 	SubagentSpawnMode,
 	ZombieRecoverySummary,
 } from "./types.js";
+import { defaultScopeRootId } from "./ops-repo.js";
 
 // ── Subagent Runs ──
 
@@ -26,16 +27,18 @@ export function insertSubagentRun(input: {
 	forked_from_run_id?: string | null;
 	working_dir?: string | null;
 	skill_name?: string | null;
+	board_scope_id?: string | null;
 }): SubagentRunRow {
 	const id = input.id || `sub_${crypto.randomUUID().slice(0, 10)}`;
-	const now = Date.now();
-	const depth = typeof input.depth === "number" && Number.isFinite(input.depth) && input.depth >= 1 ? Math.floor(input.depth) : 1;
+  const now = Date.now();
+  const depth = typeof input.depth === "number" && Number.isFinite(input.depth) && input.depth >= 1 ? Math.floor(input.depth) : 1;
+	const boardScopeId = input.board_scope_id || defaultScopeRootId(input.workspace_id);
 	db.prepare(`
     INSERT INTO subagent_runs (
       id, workspace_id, parent_session_id, parent_run_id, depth, role, task, provider, model, status, session_file,
-      anchor_node_id, branch_node_id, spawn_mode, forked_from_run_id, working_dir, skill_name, started_at
+      anchor_node_id, branch_node_id, spawn_mode, forked_from_run_id, working_dir, skill_name, board_scope_id, started_at
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
 		id,
 		input.workspace_id,
@@ -53,6 +56,7 @@ export function insertSubagentRun(input: {
 		input.forked_from_run_id ?? null,
 		input.working_dir ?? null,
 		input.skill_name ?? null,
+		boardScopeId,
 		now,
 	);
 	return getSubagentRunById(id)!;
@@ -81,6 +85,7 @@ export function updateSubagentRun(
 			| "forked_from_run_id"
 			| "working_dir"
 			| "skill_name"
+			| "board_scope_id"
 		>
 	>,
 ): SubagentRunRow | undefined {
@@ -90,7 +95,7 @@ export function updateSubagentRun(
     UPDATE subagent_runs
     SET status = ?, task = ?, session_file = ?, summary = ?, error = ?, ended_at = ?, provider = ?, model = ?,
         anchor_node_id = ?, branch_node_id = ?, spawn_mode = ?, forked_from_run_id = ?,
-        working_dir = ?, skill_name = ?
+        working_dir = ?, skill_name = ?, board_scope_id = ?
     WHERE id = ?
   `).run(
 		patch.status ?? cur.status,
@@ -107,6 +112,7 @@ export function updateSubagentRun(
 		patch.forked_from_run_id !== undefined ? patch.forked_from_run_id : cur.forked_from_run_id,
 		patch.working_dir !== undefined ? patch.working_dir : cur.working_dir,
 		patch.skill_name !== undefined ? patch.skill_name : cur.skill_name,
+		patch.board_scope_id !== undefined ? patch.board_scope_id : (cur.board_scope_id ?? defaultScopeRootId(cur.workspace_id)),
 		id,
 	);
 	return getSubagentRunById(id);
@@ -115,6 +121,31 @@ export function updateSubagentRun(
 export function listSubagentRunsBySession(parentSessionId: string): SubagentRunRow[] {
 	return toPlainList<SubagentRunRow>(
 		db.prepare("SELECT * FROM subagent_runs WHERE parent_session_id = ? ORDER BY started_at DESC").all(parentSessionId),
+	);
+}
+
+export function listChildRunsByParent(parentRunId: string): SubagentRunRow[] {
+	return toPlainList<SubagentRunRow>(
+		db.prepare("SELECT * FROM subagent_runs WHERE parent_run_id = ? ORDER BY started_at ASC").all(parentRunId),
+	);
+}
+
+/** Direct children that are still active (running / waiting_children). */
+export function listActiveChildRuns(parentRunId: string): SubagentRunRow[] {
+	return toPlainList<SubagentRunRow>(
+		db
+			.prepare(
+				"SELECT * FROM subagent_runs WHERE parent_run_id = ? AND status IN ('running', 'waiting_children') ORDER BY started_at ASC",
+			)
+			.all(parentRunId),
+	);
+}
+
+export function listSubagentRunsByScope(workspaceId: string, scopeId: string): SubagentRunRow[] {
+	return toPlainList<SubagentRunRow>(
+		db
+			.prepare("SELECT * FROM subagent_runs WHERE workspace_id = ? AND board_scope_id = ? ORDER BY started_at ASC")
+			.all(workspaceId, scopeId),
 	);
 }
 

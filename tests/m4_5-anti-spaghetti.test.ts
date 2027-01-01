@@ -107,7 +107,7 @@ test("m4.5 guard 4: god-file line-count guardrails hold", () => {
 	assert.ok(cssTotal <= 15800, `CSS total LOC ${cssTotal} must stay <= 15800 (baseline 18309)`);
 });
 
-test("m4.5 guard 6: agent-factory keeps 17 lean direct tools + lazy MCP + tool_search/tool_invoke (<=24, zero preloaded MCP schemas)", () => {
+test("m4.5 guard 6: agent-factory keeps 18 lean direct tools + lazy MCP + tool_search/tool_invoke (<=24, zero preloaded MCP schemas)", () => {
 	const factorySrc = fs.readFileSync(path.join(REPO_ROOT, "server", "agent-factory.ts"), "utf8");
 	const setMatch = /const LEAN_RUNTIME_DIRECT_NAMES = new Set<string>\(\[([\s\S]*?)\]\);/.exec(factorySrc);
 	assert.ok(setMatch, "LEAN_RUNTIME_DIRECT_NAMES set must exist");
@@ -116,9 +116,10 @@ test("m4.5 guard 6: agent-factory keeps 17 lean direct tools + lazy MCP + tool_s
 		"read", "write", "edit", "bash",
 		"subagent_spawn", "subagent_fork", "send_message", "interrupt_agent", "list_agents", "peek_agent",
 		"board_commit_fact", "board_recall", "board_doc",
+		"board_transfer_intel",
 		"load_skill", "kb_search", "kb_show", "kb_add",
 	];
-	assert.equal(directNames.length, 17, `lean direct tool table must have exactly 17 names, got ${directNames.length}`);
+	assert.equal(directNames.length, 18, `lean direct tool table must have exactly 18 names, got ${directNames.length}`);
 	assert.deepEqual([...directNames].sort(), [...expected].sort());
 	assert.ok(factorySrc.includes("createLazyMcpTools("), "agent-factory must wire lazy MCP tools");
 	assert.ok(factorySrc.includes("...directCoreTools, ...lazyMcpTools"), "lazy MCP primitives must be merged into coreTools");
@@ -130,7 +131,7 @@ test("m4.5 guard 6: agent-factory keeps 17 lean direct tools + lazy MCP + tool_s
 	assert.ok(maxMatch, "tool-search direct budget constant must exist");
 	const maxDirect = Number(maxMatch![1]);
 	assert.equal(maxDirect, 24);
-	assert.ok(17 + 2 + 4 <= maxDirect, "17 core + 2 search meta + 4 lazy MCP primitives must fit <= 24");
+	assert.ok(18 + 2 + 4 <= maxDirect, "18 core + 2 search meta + 4 lazy MCP primitives must fit <= 24");
 });
 
 test("m4.5 guard 5: server/**/*.ts has zero circular import cycles", () => {

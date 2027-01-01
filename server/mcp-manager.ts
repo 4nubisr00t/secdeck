@@ -408,7 +408,8 @@ export class McpManager {
 		state: string;
 		dead: boolean;
 	}>> {
-		const rows = listMcpServersByWorkspace(workspaceId);
+		// Disabled MCP servers must never surface as available connections (avoids dead-end probing).
+		const rows = listMcpServersByWorkspace(workspaceId).filter((row) => Boolean(row.enabled));
 		const connections = rows.map((row) => {
 			const active = this.active.get(row.id);
 			const state = this.buildState(row);

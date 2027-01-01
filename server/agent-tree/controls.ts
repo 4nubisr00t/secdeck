@@ -6,6 +6,7 @@ import {
 	type OpsNodeRow,
 	type SubagentRunRow,
 	appendOpsNodeHint,
+	defaultScopeRootId,
 	getOpsNodeById,
 	getSubagentRunById,
 	getWorkspaceById,
@@ -13,6 +14,7 @@ import {
 	listSubagentRunsBySession,
 	updateSubagentRun,
 	updateOpsNodeRow,
+	upsertMessageEdge,
 } from "../db.js";
 import { buildBranchProjection, renderBranchProjectionPrompt } from "../graph-projection.js";
 import { getEffectiveRoleProfile } from "../role-profiles.js";
@@ -24,11 +26,13 @@ import {
 	ensureRuntimeStats,
 	findActiveNodeByNodeId,
 	getActiveNode,
+	getPendingDeferredTask,
 	listActiveNodes,
 	MAX_ORCHESTRATION_DEPTH,
 	unregisterActiveNode,
 } from "./node-registry.js";
 import { runSubagentSession } from "./run-session.js";
+import { scheduleParentWake, setParentWakeResumer } from "./parent-wake.js";
 import { emitGraphUpdated, emitWorkspaceEvent, finalizeBoundNode } from "./shared.js";
 import type { SubagentRunnerDeps } from "./types.js";
 
@@ -209,7 +213,13 @@ async function startContinuedRun(
 		run: runRow,
 	});
 	const profile = getEffectiveRoleProfile(opts.roleProfile || (opts.node.node_type === "step" ? "verifier" : "general"));
-	const projection = resumeFile ? "" : renderBranchProjectionPrompt(buildBranchProjection(ws.id, opts.node.id));
+	const projection = resumeFile
+		? ""
+		: renderBranchProjectionPrompt(
+				buildBranchProjection(ws.id, opts.node.id, {
+					scopeId: runRow.board_scope_id || opts.node.scope_id || undefined,
+				}),
+			);
 	const prompt = [
 		`You are continuing persistent sub-session ${runRow.id} (${role}) on Board node ${opts.node.id}.`,
 		"Continue from existing history; do not redo completed work. Use board_commit_fact for new verified facts.",
@@ -235,6 +245,7 @@ async function startContinuedRun(
 		model: runRow.model ?? opts.model,
 		thinkingLevel: opts.thinkingLevel,
 		timeoutMs: 0,
+		deferredTaskId: getPendingDeferredTask(runRow.id),
 	}).catch(() => {});
 	return { run: runRow, workingDir };
 }
@@ -274,18 +285,48 @@ export async function sendMessageToAgent(
 	if (!message) return { ok: false, error: "message is required" };
 	const fromRunId = input.from_run_id ?? null;
 	const targetId = input.agent_id.trim();
+	const recordMessageEdge = (workspaceId: string, sourceNodeId: string | null, targetNodeId: string | null) => {
+		if (!sourceNodeId || !targetNodeId || sourceNodeId === targetNodeId) return;
+		const edge = upsertMessageEdge({
+			workspace_id: workspaceId,
+			source_id: sourceNodeId,
+			target_id: targetNodeId,
+			preview: message,
+		});
+		if (!edge) return;
+		const event = {
+			type: "ops_graph_delta",
+			workspaceId,
+			patch: { upsertEdges: [edge] },
+			source: "send_message",
+		};
+		if (deps.broadcastWorkspaceEvent) deps.broadcastWorkspaceEvent(workspaceId, event);
+		else deps.emitToParent(event);
+	};
 	// Child -> direct parent (which may be Root session id or parent run id).
 	if (fromRunId) {
 		const fromRun = getSubagentRunById(fromRunId);
 		const parentRunId = fromRun?.parent_run_id ?? null;
 		const parentSessionId = fromRun?.parent_session_id ?? deps.parentSessionId;
 		if (targetId === parentSessionId || (parentRunId && targetId === parentRunId)) {
+			const parentRunRow = parentRunId ? getSubagentRunById(parentRunId) : undefined;
+			const sourceNodeId = fromRun?.branch_node_id ?? null;
+			const targetNodeId = parentRunRow?.branch_node_id ?? defaultScopeRootId(deps.workspaceId);
+			recordMessageEdge(deps.workspaceId, sourceNodeId, targetNodeId);
 			const parentActive = parentRunId ? getActiveNode(parentRunId) : null;
 			if (parentActive) {
 				await parentActive.steer(message);
 				deps.onAgentMessage?.(fromRunId, message);
 				return { ok: true, runId: parentRunId, mode: "parent" };
 			}
+			// Direct parent run exists and is still alive (waiting_children / completed / starting):
+			// route through the coalesced parent-wake path — NEVER skip over it to Root.
+			if (parentRunId && parentRunRow && ["waiting_children", "completed", "running"].includes(parentRunRow.status)) {
+				scheduleParentWake(deps, parentRunId, message);
+				deps.onAgentMessage?.(fromRunId, message);
+				return { ok: true, runId: parentRunId, mode: "parent" };
+			}
+			// Only a dead/missing direct parent (or a Root parent, parentRunId === null) falls back to Root wake.
 			if (deps.wakeSession) {
 				await deps.wakeSession(parentSessionId, message);
 				deps.onAgentMessage?.(fromRunId, message);
@@ -303,12 +344,22 @@ export async function sendMessageToAgent(
 	if (!targetRun) {
 		const activeByNode = findActiveNodeByNodeId(targetId);
 		if (!activeByNode) return { ok: false, error: `Agent not found: ${targetId}` };
+		const sourceNodeId = fromRunId
+			? getSubagentRunById(fromRunId)?.branch_node_id ?? null
+			: defaultScopeRootId(deps.workspaceId);
+		recordMessageEdge(deps.workspaceId, sourceNodeId, activeByNode.nodeId ?? null);
 		await activeByNode.steer(message);
 		if (fromRunId) deps.onAgentMessage?.(fromRunId, message);
 		return { ok: true, runId: activeByNode.runId, mode: "steered" };
 	}
 	if (fromRunId && targetRun.parent_run_id !== fromRunId) {
 		return { ok: false, error: "send_message only supports direct parent <-> child targets." };
+	}
+	{
+		const sourceNode = fromRunId
+			? getSubagentRunById(fromRunId)?.branch_node_id ?? null
+			: defaultScopeRootId(deps.workspaceId);
+		recordMessageEdge(deps.workspaceId, sourceNode, targetRun.branch_node_id ?? null);
 	}
 	const live = getActiveNode(targetRun.id);
 	if (live) {
@@ -356,3 +407,21 @@ export async function abortAllActiveSubagents(reason = "Interrupted by server sh
 		}),
 	);
 }
+
+// Parent-wake cold resume: reuse the SAME runId / persistent session (no duplicate run rows).
+setParentWakeResumer(async (deps, parentRun, message) => {
+	const node = parentRun.branch_node_id ? getOpsNodeById(parentRun.branch_node_id) : undefined;
+	if (!node) throw new Error(`Parent run ${parentRun.id} has no bound Board node to resume.`);
+	const resumeDeps: SubagentRunnerDeps = {
+		...deps,
+		parentRunId: parentRun.parent_run_id ?? null,
+		depth: Math.max(0, (parentRun.depth || 1) - 1),
+		ownerLeaderId: node.owner_leader_id || deps.ownerLeaderId || null,
+	};
+	await startContinuedRun(resumeDeps, {
+		node,
+		latestRun: parentRun,
+		message,
+		role: parentRun.role,
+	});
+});

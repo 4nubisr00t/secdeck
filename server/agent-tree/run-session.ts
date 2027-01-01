@@ -6,9 +6,12 @@ import {
 	type SubagentRunRow,
 	type WorkspaceRow,
 	type OpsNodeRow,
+	defaultScopeRootId,
 	getOpsNodeById,
 	getSubagentRunById,
+	listActiveChildRuns,
 	listOpsNodesByWorkspace,
+	listSubagentRunsByScope,
 	releaseOpsIntentClaim,
 	updateOpsNodeRow,
 	updateSubagentRun,
@@ -27,6 +30,7 @@ import {
 	findNearestActiveAncestor,
 	getActiveNode,
 	normalizeUsage,
+	clearPendingDeferredTask,
 	recordRunUsage,
 	registerActiveNode,
 	unregisterActiveNode,
@@ -41,6 +45,8 @@ import {
 	finalizeBoundNode,
 	truncateSingleLine,
 } from "./shared.js";
+import { scheduleParentWake } from "./parent-wake.js";
+import { runSettlementBackfill } from "./settlement-backfill.js";
 import type { SubagentRunnerDeps } from "./types.js";
 
 interface RunChildSessionOptions {
@@ -130,6 +136,7 @@ function renderCompletionReport(
 		`Status: ${status === "completed" ? "SUCCESS" : "FAILED"}`,
 		`Time: ${new Date().toISOString()}`,
 		`Task: ${truncateSingleLine(runRow.task || "", 400)}`,
+		`Scope: ${runRow.board_scope_id || "-"}`,
 		`WorkingDir: ${workingDir || runRow.working_dir || "-"}`,
 		"",
 		"Summary:",
@@ -156,6 +163,35 @@ function renderCompletionReport(
 }
 
 export { renderCompletionReport };
+
+function settleScopeNodeStatus(workspaceId: string, scopeId: string | null | undefined, finalStatus: string): void {
+	if (!scopeId) return;
+	const scopeNode = getOpsNodeById(scopeId);
+	if (!scopeNode || scopeNode.node_type !== "scope" || !scopeNode.parent_scope_id) return;
+	const stillActive = listSubagentRunsByScope(workspaceId, scopeId).some((r) =>
+		["running", "waiting_children"].includes(r.status),
+	);
+	if (stillActive) return;
+	const nextStatus =
+		finalStatus === "completed" ? "completed" : finalStatus === "aborted" ? "failed" : finalStatus;
+	updateOpsNodeRow(scopeNode.id, { status: nextStatus });
+}
+
+async function routeSettlementReport(
+	deps: SubagentRunnerDeps,
+	run: SubagentRunRow,
+	report: string,
+	hasDeferredTask = false,
+): Promise<void> {
+	// Direct parent exists -> coalesced route to that parent (never skips it while alive).
+	if (run.parent_run_id) {
+		scheduleParentWake(deps, run.parent_run_id, report);
+		return;
+	}
+	// Root parent: completion wake is owned EXCLUSIVELY by DeferredResultCoordinator (no duplicate wake).
+	if (hasDeferredTask) return;
+	deps.emitToParent({ type: "subagent_completion_report", run, report });
+}
 
 export async function runSubagentSession(options: RunChildSessionOptions): Promise<RunChildSessionResult> {
 	const { deps, ws, runRow, nodeId, role, sessionManager, workingDir } = options;
@@ -337,15 +373,60 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 					throw new Error(classified.message || safeError(outcome.errorMessage));
 				}
 				const rawSummary = outcome.text;
-				const finalStatus = (getActiveNode(runRow.id)?.interrupted)
+				const candidateStatus = (getActiveNode(runRow.id)?.interrupted)
 					? "interrupted"
 					: getActiveNode(runRow.id)?.aborted || activeHandle.aborted
 						? "aborted"
 						: "completed";
+				// waiting_children: turn ended but direct children are still active -> 0-token suspend,
+				// never mark completed and never report completion upward.
+				if (candidateStatus === "completed") {
+					const activeChildren = listActiveChildRuns(runRow.id);
+					if (activeChildren.length > 0) {
+						settledStatus = "waiting_children";
+						const waitingSummary = `等待 ${activeChildren.length} 个直属子节点结案（0 Token 休眠，runId=${runRow.id}）`;
+						snapshotUsage();
+						trace.append({ kind: "run_end", detail: { waitingChildren: activeChildren.length } });
+						const waitingRow = updateSubagentRun(runRow.id, {
+							status: "waiting_children",
+							summary: waitingSummary,
+							provider: childSession.model?.provider ?? runRow.provider,
+							model: childSession.model?.id ?? runRow.model,
+							session_file: childSession.sessionFile ?? runRow.session_file,
+						});
+						finalizeBoundNode(ws.id, nodeId, "waiting_children", waitingSummary);
+						if (nodeId) {
+							releaseOpsIntentClaim({ workspaceId: ws.id, nodeId, runId: runRow.id });
+						}
+						if (waitingRow) {
+							deps.emitToParent({ type: "subagent_event", action: "waiting_children", run: waitingRow });
+							if (nodeId) {
+								emitWorkspace({ type: "branch_event", action: "waiting_children", workspaceId: ws.id, nodeId, runId: runRow.id, role, run: waitingRow });
+							}
+							emitGraphUpdated(deps, ws.id);
+						}
+						return { ok: true, runId: runRow.id, role, status: "waiting_children", error: "", summary: waitingSummary };
+					}
+				}
+				const finalStatus = candidateStatus;
 				settledStatus = finalStatus;
 				const summary = rawSummary;
 				snapshotUsage();
 				trace.append({ kind: "run_end", isError: finalStatus !== "completed" });
+				// Plan B: deterministic 0-token settlement backfill (● Agent -> ■ Step -> ■ Outcome/Flag).
+				if (finalStatus === "completed") {
+					try {
+						runSettlementBackfill({
+							workspaceId: ws.id,
+							runId: runRow.id,
+							nodeId,
+							scopeId: runRow.board_scope_id || defaultScopeRootId(ws.id),
+							summary,
+						});
+					} catch (err) {
+						console.warn("[run-session] settlement backfill failed", err instanceof Error ? err.message : String(err));
+					}
+				}
 				const updated = updateSubagentRun(runRow.id, {
 					status: finalStatus,
 					summary,
@@ -355,6 +436,7 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 					ended_at: Date.now(),
 				});
 				finalizeBoundNode(ws.id, nodeId, finalStatus, summary);
+				settleScopeNodeStatus(ws.id, runRow.board_scope_id, finalStatus);
 				if (nodeId) {
 					releaseOpsIntentClaim({ workspaceId: ws.id, nodeId, runId: runRow.id });
 				}
@@ -363,10 +445,11 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 					if (nodeId) emitWorkspace({ type: "branch_event", action: finalStatus, workspaceId: ws.id, nodeId, runId: runRow.id, role, run: updated });
 					emitGraphUpdated(deps, ws.id);
 					const report = renderCompletionReport(updated, finalStatus, summary, workingDir);
-					await deliverCompletionReport(deps, updated, report);
-					deps.onChildSettled?.(updated);
+					await routeSettlementReport(deps, updated, report, Boolean(options.deferredTaskId));
+					if (!runRow.parent_run_id && !options.deferredTaskId) deps.onChildSettled?.(updated);
 					if (options.deferredTaskId) {
 						const doneTask = await deps.deferredCoordinator.completeTask(options.deferredTaskId, report);
+						clearPendingDeferredTask(runRow.id);
 						deps.emitToParent({ type: "deferred_task_event", task: doneTask });
 					}
 				}
@@ -413,15 +496,17 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 					ended_at: Date.now(),
 				});
 				finalizeBoundNode(ws.id, nodeId, finalStatus, finalStatus === "failed" ? `子代理失败：${errMsg}` : "子代理当前轮次已中止（可冷唤醒）");
+				settleScopeNodeStatus(ws.id, runRow.board_scope_id, finalStatus);
 				if (updated) {
 					deps.emitToParent({ type: "subagent_event", action: finalStatus, run: updated });
 					if (nodeId) emitWorkspace({ type: "branch_event", action: finalStatus, workspaceId: ws.id, nodeId, runId: runRow.id, role, run: updated });
 					emitGraphUpdated(deps, ws.id);
 					const report = renderCompletionReport(updated, finalStatus, `Error: ${errMsg}`, workingDir);
-					await deliverCompletionReport(deps, updated, report);
-					deps.onChildSettled?.(updated);
+					await routeSettlementReport(deps, updated, report, Boolean(options.deferredTaskId));
+					if (!runRow.parent_run_id && !options.deferredTaskId) deps.onChildSettled?.(updated);
 					if (options.deferredTaskId) {
 						const failTask = await deps.deferredCoordinator.failTask(options.deferredTaskId, errMsg, finalStatus === "aborted");
+						clearPendingDeferredTask(runRow.id);
 						deps.emitToParent({ type: "deferred_task_event", task: failTask });
 					}
 				}
@@ -443,25 +528,4 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 
 function safeError(value: unknown): string {
 	return sanitizeProviderMessage(value);
-}
-
-async function deliverCompletionReport(deps: SubagentRunnerDeps, run: SubagentRunRow, report: string): Promise<void> {
-	const nearest = findNearestActiveAncestor(run.id);
-	if (nearest.active) {
-		try {
-			await nearest.active.steer(report);
-			return;
-		} catch (err) {
-			console.warn("[run-session] steering active ancestor failed; falling back to root wake", err instanceof Error ? err.message : String(err));
-		}
-	}
-	if (deps.wakeSession) {
-		try {
-			await deps.wakeSession(run.parent_session_id, report);
-			return;
-		} catch (err) {
-			console.warn("[run-session] waking parent session failed; falling back to completion event", err instanceof Error ? err.message : String(err));
-		}
-	}
-	deps.emitToParent({ type: "subagent_completion_report", run, report });
 }

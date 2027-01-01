@@ -105,12 +105,24 @@ const unsubBus = runtime.eventBus.subscribeWorkspace(ws.id, (ev: any) => {
 		logEvent(`[war-board] wake reason=${ev.reason} lines=${String(ev.board || "").split("\n").length} meta=${JSON.stringify(ev.meta || {})}`);
 	} else if (type === "subagent_event" && ev.action === "completed") {
 		logEvent(`[agent] completed run=${ev.run?.id} role=${ev.run?.role} status=${ev.run?.status}`);
+	} else if (type === "subagent_event" && ev.action === "waiting_children") {
+		logEvent(`[agent] waiting_children run=${ev.run?.id} role=${ev.run?.role} scope=${ev.run?.board_scope_id ?? "-"}`);
+	} else if (type === "subagent_event" && (ev.action === "failed" || ev.action === "aborted" || ev.action === "interrupted")) {
+		logEvent(`[agent] ${ev.action} run=${ev.run?.id} role=${ev.run?.role} error=${String(ev.run?.error || "").slice(0, 160)}`);
 	} else if (type === "subagent_event" && ev.action === "started") {
 		logEvent(`[agent] started run=${ev.run?.id} role=${ev.run?.role} mode=${ev.run?.spawn_mode} dir=${ev.run?.working_dir || "-"}`);
+	} else if (type === "branch_event" && (ev.action === "continued" || ev.action === "waiting_children")) {
+		logEvent(`[branch] action=${ev.action} run=${ev.runId} node=${ev.nodeId}`);
 	}
 });
 
 const unsubSession = await runtime.subscribe(session.id, (ev: any) => {
+	if (ev?.type === "subagent_event" && ev.action) {
+		logEvent(`[session-agent] action=${ev.action} run=${ev.run?.id} status=${ev.run?.status} scope=${ev.run?.board_scope_id ?? "-"}`);
+	}
+	if (ev?.type === "deferred_task_event" && ev.task) {
+		logEvent(`[deferred] task=${ev.task.id} status=${ev.task.status}`);
+	}
 	if (ev?.type === "approval_request" && ev.approval?.approvalId) {
 		runtime.approvalGateway.resolveApproval(ev.approval.approvalId, true, { rememberForSession: true });
 		logEvent(`[approval] headless auto-approved ${ev.approval.toolName || "tool"}`);
@@ -181,6 +193,7 @@ try {
 	log(`[usage] parent+children input=${finalUsage.inputTokens} output=${finalUsage.outputTokens} cacheRead=${finalUsage.cacheReadTokens} cacheWrite=${finalUsage.cacheWriteTokens} total=${finalUsage.totalTokens} cost=$${finalUsage.costUsd.toFixed(6)} runs=${finalUsage.runCount}`);
 	log(`[events] ${Array.from(seenEvents.entries()).map(([k, v]) => `${k}=${v}`).join(" ")}`);
 	log(`[final] ${lastAssistant.replace(/\s+/g, " ").trim().slice(0, 1400) || "(empty assistant response)"}`);
+	await printAudit();
 } catch (err) {
 	exitCode = 1;
 	log(`[error] ${err instanceof Error ? err.message : String(err)}`);
@@ -191,3 +204,66 @@ try {
 	db.closeDatabase();
 }
 process.exit(exitCode);
+
+async function printAudit(): Promise<void> {
+	try {
+		const runs = db.listSubagentRunsBySession(session.id).sort((a: any, b: any) => a.started_at - b.started_at);
+		for (const r of runs) {
+			const summary = String(r.summary || "");
+			log(
+				`[audit-run] id=${r.id} parent=${r.parent_run_id ?? "root"} depth=${r.depth} mode=${r.spawn_mode} scope=${r.board_scope_id ?? "-"} status=${r.status} summaryLen=${summary.length} thinkingLeak=${summary.includes("[thinking]")}`,
+			);
+		}
+		const nodes = db.listOpsNodesByWorkspace(ws.id);
+		const scopes = nodes.filter((n: any) => n.node_type === "scope");
+		log(`[audit-scopes] count=${scopes.length} ids=${scopes.map((s: any) => `${s.id}:"${s.label}"(${s.status})`).join(" | ")}`);
+		const facts = nodes.filter((n: any) => {
+			try {
+				return JSON.parse(n.meta_json || "{}").fact === true;
+			} catch {
+				return false;
+			}
+		});
+		for (const f of facts) {
+			let m: any = {};
+			try {
+				m = JSON.parse(f.meta_json || "{}");
+			} catch {
+				m = {};
+			}
+			const derived = Array.isArray(m.derived_from) ? m.derived_from.join("+") : "-";
+			log(`[audit-fact] id=${f.id} scope=${f.scope_id} kind=${m.kind} flag=${m.flag_status ?? "-"} backfilled=${m.backfilled === true} derived=${derived} label=${String(f.label).slice(0, 80)}`);
+		}
+		const edges = db.listOpsEdgesByWorkspace(ws.id);
+		const byRel: Record<string, number> = {};
+		for (const e of edges) {
+			let kind = "?";
+			try {
+				kind = JSON.parse(e.meta_json || "{}").edgeKind || "?";
+			} catch {
+				kind = "?";
+			}
+			const key = `${e.relation}/${kind}`;
+			byRel[key] = (byRel[key] || 0) + 1;
+		}
+		log(`[audit-edges] total=${edges.length} ${Object.entries(byRel).map(([k, v]) => `${k}=${v}`).join(" ")}`);
+		let indexCount = 0;
+		let factMirrorCount = 0;
+		const missing: string[] = [];
+		for (const s of scopes) {
+			const p = path.join(ws.root_dir, ".secdeck", "board", "scopes", s.id, "INDEX.md");
+			if (fs.existsSync(p)) indexCount += 1;
+			else missing.push(p);
+		}
+		for (const f of facts) {
+			const p = path.join(ws.root_dir, ".secdeck", "board", "scopes", f.scope_id || "scope_root", "facts", `${f.id}.md`);
+			if (fs.existsSync(p)) factMirrorCount += 1;
+			else missing.push(p);
+		}
+		log(`[audit-disk] scopeIndex=${indexCount}/${scopes.length} scopedFactMirror=${factMirrorCount}/${facts.length} missing=${JSON.stringify(missing)}`);
+		const connections = await runtime.mcpManager.listLazyMcpConnections(ws.id);
+		log(`[audit-mcp] connections=${connections.map((c: any) => `${c.name}:${c.state}`).join(",") || "(none)"}`);
+	} catch (err) {
+		log(`[audit] failed: ${err instanceof Error ? err.message : String(err)}`);
+	}
+}
