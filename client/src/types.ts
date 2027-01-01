@@ -681,56 +681,6 @@ export type NodeDomainPayload = ReverseDomainPayload & {
 	[key: string]: unknown;
 };
 
-export type CapabilityKind =
-	| "credential"
-	| "session"
-	| "key"
-	| "offset"
-	| "primitive"
-	| "endpoint"
-	| "symbol"
-	| "other";
-
-export type CapabilityStatus = "active" | "revoked";
-
-export interface CapabilityItem {
-	id: string;
-	workspace_id: string;
-	source_node_id: string | null;
-	kind: CapabilityKind;
-	holder: string;
-	verb: string;
-	object: string;
-	value_summary: string;
-	evidence: string;
-	verified: number;
-	pinned: number;
-	status: CapabilityStatus;
-	created_at: number;
-	updated_at: number;
-}
-
-export type FrontierState =
-	| "untested"
-	| "running"
-	| "verified_clean"
-	| "vulnerable"
-	| "out_of_scope"
-	| "waived";
-
-export interface CoverageFrontierCell {
-	id: string;
-	workspace_id: string;
-	surface: string;
-	risk_area: string;
-	vector: string;
-	actor: string;
-	state: FrontierState;
-	linked_node_id: string | null;
-	notes: string;
-	updated_at: number;
-}
-
 export type SubagentSpawnMode = "spawn" | "fork" | "deep_dive" | "verify" | "parallel_explore";
 
 export interface OpsNode {
@@ -791,8 +741,6 @@ export interface OpsGraphStats {
 	findingsHypothesis: number;
 	reportsTotal: number;
 	groupsTotal?: number;
-	capabilitiesActive?: number;
-	frontierOpen?: number;
 	humanConfirmed?: number;
 }
 
@@ -802,8 +750,6 @@ export interface OpsGraphSnapshot {
 	nodes: OpsNode[];
 	edges: OpsEdge[];
 	stats: OpsGraphStats;
-	capabilities?: CapabilityItem[];
-	frontier?: CoverageFrontierCell[];
 }
 
 export interface NodeSubSessionMessage {

@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import { spawn as spawnChild } from "node:child_process";
 import * as pty from "node-pty";
 import { assertExecutionCwd } from "../hanako/lib/shell/execution-cwd.js";
@@ -27,8 +28,8 @@ function killWindowsProcessTree(pid: number): void {
 			stdio: "ignore",
 		});
 		proc.unref();
-	} catch {
-		/* ignore */
+	} catch (err) {
+		ignoreExpectedError("terminal-manager: best-effort helper launch", err);
 	}
 }
 
@@ -101,8 +102,8 @@ const sharedTerminalManager = new TerminalSessionManager({
 			resizeHandlers.set(spec.terminalId, (cols: number, rows: number) => {
 				try {
 					proc.resize(Math.max(20, cols), Math.max(8, rows));
-				} catch {
-					/* ignore */
+				} catch (err) {
+					ignoreExpectedError("terminal-manager: resize on exited terminal", err);
 				}
 			});
 
@@ -113,16 +114,16 @@ const sharedTerminalManager = new TerminalSessionManager({
 					try {
 						dataSub.dispose();
 						exitSub.dispose();
-					} catch {
-						/* ignore */
+					} catch (err) {
+						ignoreExpectedError("terminal-manager: dispose listeners on exited terminal", err);
 					}
 					if (process.platform === "win32" && Number.isFinite(proc.pid) && proc.pid > 0) {
 						killWindowsProcessTree(proc.pid);
 					} else {
 						try {
 							proc.kill();
-						} catch {
-							/* ignore */
+						} catch (err) {
+							ignoreExpectedError("terminal-manager: kill already-exited terminal", err);
 						}
 					}
 				},
@@ -181,8 +182,8 @@ export async function spawnWorkspaceTerminal(opts: {
 			resizeHandlers.delete(terminalId);
 			try {
 				sharedTerminalManager.close({ sessionPath: sessionKey, terminalId });
-			} catch {
-				/* already exited */
+			} catch (err) {
+				ignoreExpectedError("terminal-manager: close already-exited terminal", err);
 			}
 		},
 	};
@@ -203,8 +204,8 @@ export function disposeAllWorkspaceTerminals(): void {
 	for (const handle of Array.from(activeHandles)) {
 		try {
 			handle.dispose();
-		} catch {
-			/* ignore */
+		} catch (err) {
+			ignoreExpectedError("terminal-manager: dispose terminal handles on shutdown", err);
 		}
 	}
 	activeHandles.clear();

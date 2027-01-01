@@ -6,8 +6,6 @@ import type {
 	AuditLogRow,
 	CheckpointRow,
 	ExecBackendType,
-	MemoryItemRow,
-	MemoryKind,
 	WorkspaceRow,
 	WorkspaceToolpackRow,
 } from "./types.js";
@@ -164,44 +162,6 @@ export function listAuditLogsByWorkspace(workspaceId: string, limit = 100): Audi
 	return toPlainList<AuditLogRow>(
 		db.prepare("SELECT * FROM audit_logs WHERE workspace_id = ? ORDER BY created_at DESC LIMIT ?").all(workspaceId, limit),
 	);
-}
-
-// ── Memory Items ──
-
-export function listMemoryItems(workspaceId: string): MemoryItemRow[] {
-	return toPlainList<MemoryItemRow>(
-		db.prepare("SELECT * FROM memory_items WHERE workspace_id = ? ORDER BY kind DESC, updated_at DESC").all(workspaceId),
-	);
-}
-
-export function insertMemoryItem(input: {
-	workspace_id: string;
-	kind: MemoryKind;
-	category?: string;
-	content: string;
-	source_session_id?: string | null;
-}): MemoryItemRow {
-	const id = `mem_${crypto.randomUUID().slice(0, 10)}`;
-	const now = Date.now();
-	db.prepare(`
-    INSERT INTO memory_items (id, workspace_id, kind, category, content, source_session_id, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-		id,
-		input.workspace_id,
-		input.kind,
-		input.category?.trim() || "general",
-		input.content.trim(),
-		input.source_session_id ?? null,
-		now,
-		now,
-	);
-	return toPlain<MemoryItemRow>(db.prepare("SELECT * FROM memory_items WHERE id = ?").get(id))!;
-}
-
-export function deleteMemoryItem(id: string): boolean {
-	const info = db.prepare("DELETE FROM memory_items WHERE id = ?").run(id);
-	return Number(info.changes) > 0;
 }
 
 // ── Checkpoints ──

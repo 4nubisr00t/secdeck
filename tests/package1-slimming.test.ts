@@ -92,10 +92,6 @@ test("Core direct tools: keeps core primitives direct and defers secondary tools
 		makeStub("edit", "edit workspace file"),
 		makeStub("bash", "execute shell command"),
 		makeStub("board_commit_fact", "commit board fact"),
-		makeStub("canvas_upsert_node", "upsert canvas node"),
-		makeStub("canvas_group_nodes", "group nodes"),
-		makeStub("canvas_record_capability", "record capability"),
-		makeStub("canvas_update_frontier", "update frontier"),
 		makeStub("subagent_spawn", "spawn child"),
 		makeStub("subagent_fork", "fork child"),
 		makeStub("send_message", "send message to agent"),
@@ -111,12 +107,10 @@ test("Core direct tools: keeps core primitives direct and defers secondary tools
 		makeStub("board_recall", "recall board facts"),
 		makeStub("board_doc", "read board document"),
 		makeStub("load_skill", "load one skill"),
-		// Non-core deferred tools (browser, legacy ops, codec, todo)
+		// Non-core deferred tools (browser, codec, todo, source)
 		makeStub("browser_navigate", "open url in browser"),
 		makeStub("browser_snapshot", "capture dom snapshot"),
 		makeStub("browser_click", "click browser element"),
-		makeStub("ops_asset_upsert", "legacy asset upsert"),
-		makeStub("ops_finding_upsert", "legacy finding upsert"),
 		makeStub("codec_transform", "base64/hex codec transform"),
 		makeStub("codec_jwt_decode", "decode jwt"),
 		makeStub("todo_write", "write session todo"),
@@ -129,9 +123,17 @@ test("Core direct tools: keeps core primitives direct and defers secondary tools
 		makeStub(`mcp__ida__fn_${i}`, `IDA Pro reverse helper ${i}`),
 	);
 
-	// Core file/board/KB/orchestration primitives stay direct; canvas/skill search/browser/codec/ops/source
-	// remain deferred behind tool_search + tool_invoke.
-	const split = agentFactoryMod.partitionWorkspaceCustomTools(allCustom, { hasTargetSource: false });
+	// The single LEAN_RUNTIME_DIRECT_NAMES table (17 names) is the only direct/deferred classifier now.
+	const leanDirectNames = new Set([
+		"read", "write", "edit", "bash",
+		"subagent_spawn", "subagent_fork", "send_message", "interrupt_agent", "list_agents", "peek_agent",
+		"board_commit_fact", "board_recall", "board_doc",
+		"load_skill", "kb_search", "kb_show", "kb_add",
+	]);
+	const split = {
+		directCoreTools: allCustom.filter((t) => leanDirectNames.has(t.name)),
+		deferredDomainTools: allCustom.filter((t) => !leanDirectNames.has(t.name)),
+	};
 	assert.equal(split.directCoreTools.length, 17);
 	assert.deepEqual(
 		split.directCoreTools.map((t) => t.name).sort(),
@@ -155,7 +157,7 @@ test("Core direct tools: keeps core primitives direct and defers secondary tools
 			"write",
 		],
 	);
-	assert.equal(split.deferredDomainTools.length, 18);
+	assert.equal(split.deferredDomainTools.length, 12);
 
 	const part = toolSearchMod.buildDynamicToolSearch({
 		coreTools: split.directCoreTools,
@@ -165,16 +167,18 @@ test("Core direct tools: keeps core primitives direct and defers secondary tools
 	// 17 core direct tools (+ 2 search/invoke meta-tools); MCP is never injected here.
 	assert.ok(part.directTools.length <= toolSearchMod.MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS);
 	assert.equal(toolSearchMod.MAX_RECOMMENDED_DIRECT_CUSTOM_TOOLS, 24);
-	assert.equal(part.deferredCount, 18);
+	assert.equal(part.deferredCount, 12);
 	for (const directName of ["write", "edit", "kb_search", "kb_show", "kb_add", "board_recall", "board_doc", "load_skill"]) {
 		assert.equal(part.deferredNames.includes(directName), false, `${directName} must stay direct`);
 	}
-	assert.ok(part.deferredNames.includes("canvas_upsert_node"));
 	assert.ok(part.deferredNames.includes("skill_search"));
 	assert.ok(part.deferredNames.includes("browser_navigate"));
 	assert.ok(part.deferredNames.includes("codec_jwt_decode"));
-	assert.ok(part.deferredNames.includes("ops_asset_upsert"));
 	assert.equal(part.deferredNames.some((n) => n.startsWith("mcp__")), false, "MCP uses lazy 4-step tools");
+	assert.equal((agentFactoryMod as Record<string, unknown>).partitionWorkspaceCustomTools, undefined);
+	assert.equal((agentFactoryMod as Record<string, unknown>).CORE_DIRECT_TOOL_NAMES, undefined);
+	assert.equal((agentFactoryMod as Record<string, unknown>).COORDINATOR_DIRECT_TOOL_NAMES, undefined);
+	assert.equal((agentFactoryMod as Record<string, unknown>).isCoordinatorTopology, undefined);
 
 	// Verify deferred domain tools can be discovered via tool_search AND executed via tool_invoke
 	const searchTool = part.searchTools.find((t) => t.name === "tool_search")!;
@@ -206,7 +210,7 @@ test("Prompt Cache preservation: static systemPrompt is byte-identical across li
 		skillRegistry: runtime.skillRegistry,
 	});
 
-	// Mutate live blackboard: add finding and capability item
+	// Mutate live blackboard: add finding node (capability ledger is retired)
 	dbMod.upsertOpsNode({
 		id: "node_cache_test_1",
 		workspace_id: ws.id,
@@ -214,15 +218,6 @@ test("Prompt Cache preservation: static systemPrompt is byte-identical across li
 		label: "Cache-Test SQLi",
 		status: "confirmed",
 		severity: "high",
-	});
-	dbMod.upsertCapabilityItem({
-		workspace_id: ws.id,
-		kind: "credential",
-		holder: "root",
-		verb: "access",
-		object: "/admin",
-		value_summary: "token_xyz",
-		pinned: 1,
 	});
 	const staticAfter = turnCtxMod.buildStaticSystemAddendum({
 		workspaceId: ws.id,
@@ -240,5 +235,5 @@ test("Prompt Cache preservation: static systemPrompt is byte-identical across li
 	assert.equal(staticAfter, staticBefore, "static system prompt prefix MUST NOT mutate when blackboard changes");
 	assert.notEqual(dynamicAfter, dynamicBefore);
 	assert.match(dynamicAfter, /Cache-Test SQLi/);
-	assert.match(dynamicAfter, /token_xyz/);
+	assert.doesNotMatch(dynamicAfter, /已有关键原语/);
 });

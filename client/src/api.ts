@@ -2,15 +2,11 @@ import type {
 	ApprovalMode,
 	AuditLog,
 	BrowserState,
-	CapabilityItem,
-	CapabilityKind,
 	Checkpoint,
-	CoverageFrontierCell,
 	DeferredTask,
 	ExecBackendConfig,
 	ExecBackendType,
 	ExecutionEnvProbe,
-	FrontierState,
 	FoxProfileInfo,
 	FoxProfileListResponse,
 	FoxProfilePublicConfig,
@@ -1015,85 +1011,6 @@ export const api = {
 				body: JSON.stringify({ collapsed }),
 			},
 		),
-	listOpsCapabilities: (workspaceId: string) =>
-		req<{ capabilities: CapabilityItem[] }>(
-			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/capabilities`,
-		),
-	upsertOpsCapability: (
-		workspaceId: string,
-		payload: Omit<Partial<CapabilityItem>, "verified" | "pinned"> & {
-			kind: CapabilityKind;
-			holder: string;
-			verb: string;
-			object: string;
-			value_summary: string;
-			verified?: boolean | number;
-			pinned?: boolean | number;
-		},
-	) =>
-		req<Record<string, unknown>>(
-			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/capabilities`,
-			{
-				method: "POST",
-				body: JSON.stringify(payload),
-			},
-		),
-	updateOpsCapability: (
-		workspaceId: string,
-		capId: string,
-		patch: Omit<Partial<CapabilityItem>, "verified" | "pinned"> & {
-			verified?: boolean | number;
-			pinned?: boolean | number;
-		},
-	) =>
-		req<Record<string, unknown>>(
-			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/capabilities/${encodeURIComponent(capId)}`,
-			{
-				method: "PATCH",
-				body: JSON.stringify(patch),
-			},
-		),
-	deleteOpsCapability: (workspaceId: string, capId: string) =>
-		req<Record<string, unknown>>(
-			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/capabilities/${encodeURIComponent(capId)}`,
-			{ method: "DELETE" },
-		),
-	listOpsFrontier: (workspaceId: string) =>
-		req<{ frontier: CoverageFrontierCell[] }>(
-			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/frontier`,
-		),
-	upsertOpsFrontier: (
-		workspaceId: string,
-		payload: {
-			surface: string;
-			risk_area: string;
-			vector?: string;
-			actor?: string;
-			state?: FrontierState;
-			linked_node_id?: string | null;
-			notes?: string;
-		},
-	) =>
-		req<Record<string, unknown>>(
-			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/frontier`,
-			{
-				method: "POST",
-				body: JSON.stringify(payload),
-			},
-		),
-	updateOpsFrontier: (
-		workspaceId: string,
-		cellId: string,
-		patch: Partial<CoverageFrontierCell>,
-	) =>
-		req<Record<string, unknown>>(
-			`/api/workspaces/${encodeURIComponent(workspaceId)}/ops/frontier/${encodeURIComponent(cellId)}`,
-			{
-				method: "PATCH",
-				body: JSON.stringify(patch),
-			},
-		),
-
 	listToolpacks: (wsId: string) =>
 		req<{ toolpacks: ToolpackView[] }>(`/api/workspaces/${encodeURIComponent(wsId)}/toolpacks`),
 	updateToolpack: (
@@ -1235,16 +1152,4 @@ export const api = {
 				costUsd: number;
 			}>;
 		}>(`/api/workspaces/${encodeURIComponent(wsId)}/traces?limit=${limit}`),
-	ingestCliOutput: (
-		wsId: string,
-		payload: { toolHint?: string; command?: string; stdout: string; sessionId?: string | null },
-	) =>
-		req<{
-			ok: boolean;
-			summary: { parser: string; nodesUpserted: number; frontierUpserted: number; nodeIds: string[] };
-			graph: OpsGraphSnapshot;
-		}>(`/api/workspaces/${encodeURIComponent(wsId)}/ops/ingest-output`, {
-			method: "POST",
-			body: JSON.stringify(payload),
-		}),
 };

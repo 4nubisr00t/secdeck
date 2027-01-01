@@ -1,8 +1,7 @@
 // Real end-to-end live server + WebSocket integration tests:
 // 1. Distinct auto-named sessions & isolated switching snapshots
 // 2. Live WebSocket thinking_level changes persisted in SQLite & restored on reconnect
-// 3. Deterministic CLI output ingest (nmap + checksec) emitting live ops_graph_delta over WS
-// 4. Evidence Gate deterministically downgrading unbacked confirmed findings on real API writes
+// 3. Live human-verdict API write emitting ops_graph_delta over WS + per-session graph isolation
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import type * as http from "node:http";
@@ -128,7 +127,7 @@ after(async () => {
 	}
 });
 
-test("E2E live: distinct auto-named sessions, thinking persistence across WS reconnect, and live CLI ingest delta", async () => {
+test("E2E live: distinct auto-named sessions, thinking persistence across WS reconnect, and live ops_graph_delta", async () => {
 	const livePort = await ensureServerStarted();
 	const token = getLocalAuthToken();
 	const baseUrl = `http://127.0.0.1:${livePort}`;
@@ -188,35 +187,47 @@ test("E2E live: distinct auto-named sessions, thinking persistence across WS rec
 	const rowAfterHigh = dbMod.getSessionById(ses2.id);
 	assert.equal(rowAfterHigh?.thinking_level, persistedLevel);
 
-	// 4. Trigger live deterministic CLI ingest (nmap + checksec) while WS is open -> verify live ops_graph_delta
+	// 4. Trigger live human verdict API write while WS is open -> verify live ops_graph_delta
+	const liveNodeA = dbMod.upsertOpsNode({
+		id: "e2e_live_asset_1",
+		workspace_id: wsId,
+		session_id: ses2.id,
+		node_type: "asset",
+		subtype: "host",
+		label: "10.10.20.8:22",
+		status: "covered",
+	});
+	dbMod.upsertOpsNode({
+		id: "e2e_live_asset_2",
+		workspace_id: wsId,
+		session_id: ses2.id,
+		node_type: "asset",
+		subtype: "service",
+		label: "8443/tcp https nginx 1.25.4",
+		status: "covered",
+	});
 	const waitDelta = waitForWsMessage(
 		conn1.ws,
-		(m) => m.type === "ops_graph_delta" || m.type === "ops_graph_updated",
+		(m) =>
+			(m.type === "ops_graph_delta" &&
+				Array.isArray((m.patch as { upsertNodes?: unknown[] } | undefined)?.upsertNodes)) ||
+			m.type === "ops_graph_updated",
 	);
-	const ingestRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/ops/ingest-output`, {
-		method: "POST",
+	const verdictRes = await fetch(`${baseUrl}/api/workspaces/${wsId}/ops/nodes/${liveNodeA.id}/verdict`, {
+		method: "PATCH",
 		headers,
-		body: JSON.stringify({
-			sessionId: ses2.id,
-			toolHint: "nmap",
-			stdout: [
-				"Nmap scan report for 10.10.20.8",
-				"PORT     STATE SERVICE VERSION",
-				"22/tcp   open  ssh     OpenSSH 9.6p1",
-				"8443/tcp open  https   nginx 1.25.4",
-			].join("\n"),
-		}),
+		body: JSON.stringify({ verdict: "confirmed" }),
 	});
-	assert.equal(ingestRes.status, 200);
-	const ingestBody = (await ingestRes.json()) as {
-		summary: { parser: string; nodesUpserted: number; frontierUpserted: number };
-		graph: { nodes: Array<{ label: string; node_type: string }> };
-	};
-	assert.equal(ingestBody.summary.parser, "nmap");
-	assert.ok(ingestBody.summary.nodesUpserted >= 2, "Expected >= 2 asset nodes from nmap output");
-	assert.ok(ingestBody.summary.frontierUpserted >= 2, "Expected >= 2 frontier rows from nmap output");
+	assert.equal(verdictRes.status, 200, "human verdict route must succeed");
+	const verdictBody = (await verdictRes.json()) as { ok: boolean; node: { human_verdict: string } };
+	assert.equal(verdictBody.ok, true);
+	assert.equal(verdictBody.node.human_verdict, "confirmed");
 	const deltaMsg = await waitDelta;
 	assert.equal(deltaMsg.workspaceId, wsId);
+	if (deltaMsg.type === "ops_graph_delta") {
+		const upserted = (deltaMsg.patch as { upsertNodes?: Array<{ id: string }> }).upsertNodes ?? [];
+		assert.ok(upserted.some((n) => n.id === liveNodeA.id));
+	}
 
 	// 4b. Verify per-session OpsGraph isolation vs workspace-wide aggregation
 	const gSes2Res = await fetch(
@@ -224,7 +235,7 @@ test("E2E live: distinct auto-named sessions, thinking persistence across WS rec
 		{ headers },
 	);
 	const gSes2 = ((await gSes2Res.json()) as { graph: { nodes: Array<{ node_type: string }> } }).graph;
-	assert.ok(gSes2.nodes.length >= 3, `Expected ses2 canvas to contain scope + >=2 assets, got ${gSes2.nodes.length}`);
+	assert.ok(gSes2.nodes.length >= 3, `Expected ses2 canvas to contain scope + 2 assets, got ${gSes2.nodes.length}`);
 
 	const gSes3Res = await fetch(
 		`${baseUrl}/api/workspaces/${wsId}/ops-graph?sessionId=${encodeURIComponent(ses3.id)}&scope=session`,

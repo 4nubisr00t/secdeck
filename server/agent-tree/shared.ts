@@ -21,14 +21,14 @@ export function emitWorkspaceEvent(deps: SubagentRunnerDeps, workspaceId: string
 		try {
 			deps.broadcastWorkspaceEvent(workspaceId, event);
 			return;
-		} catch {
-			/* fall back */
+		} catch (err) {
+			console.warn("[agent-tree/shared] workspace event broadcast failed; falling back to parent emit", err instanceof Error ? err.message : String(err));
 		}
 	}
 	try {
 		deps.emitToParent(event);
-	} catch {
-		/* ignore listener error */
+	} catch (err) {
+		console.warn("[agent-tree/shared] parent event emit listener failed", err instanceof Error ? err.message : String(err));
 	}
 }
 

@@ -1,18 +1,10 @@
-import type {
-	CapabilityItemRow,
-	CoverageFrontierRow,
-	OpsEdgeRow,
-	OpsNodeRow,
-} from "../db.js";
+import type { OpsEdgeRow, OpsNodeRow } from "../db.js";
 
 export interface OpsGraphDeltaPatch {
 	upsertNodes?: OpsNodeRow[];
 	removeNodeIds?: string[];
 	upsertEdges?: OpsEdgeRow[];
 	removeEdgeIds?: string[];
-	upsertCapabilities?: CapabilityItemRow[];
-	removeCapabilityIds?: string[];
-	upsertFrontier?: CoverageFrontierRow[];
 	phase?: string;
 	scope?: Record<string, unknown>;
 }
@@ -103,8 +95,8 @@ export class WorkspaceEventBus {
 			for (const fn of subs) {
 				try {
 					fn(enriched);
-				} catch {
-					/* ignore subscriber error */
+				} catch (err) {
+					console.warn("[event-bus] workspace subscriber threw", err instanceof Error ? err.message : String(err));
 				}
 			}
 		}

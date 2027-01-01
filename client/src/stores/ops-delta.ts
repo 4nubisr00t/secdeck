@@ -1,6 +1,4 @@
 import type {
-	CapabilityItem,
-	CoverageFrontierCell,
 	OpsEdge,
 	OpsGraphSnapshot,
 	OpsGraphStats,
@@ -14,18 +12,11 @@ export interface OpsGraphDeltaPatch {
 	removeNodeIds?: string[];
 	upsertEdges?: OpsEdge[];
 	removeEdgeIds?: string[];
-	upsertCapabilities?: CapabilityItem[];
-	removeCapabilityIds?: string[];
-	upsertFrontier?: CoverageFrontierCell[];
 	phase?: PentestPhase | string;
 	scope?: Partial<OpsScopeConfig>;
 }
 
-function recomputeStats(
-	nodes: OpsNode[],
-	capabilities: CapabilityItem[],
-	frontier: CoverageFrontierCell[],
-): OpsGraphStats {
+function recomputeStats(nodes: OpsNode[]): OpsGraphStats {
 	const assets = nodes.filter((n) => n.node_type === "asset");
 	const intents = nodes.filter((n) => n.node_type === "intent");
 	const steps = nodes.filter((n) => n.node_type === "step");
@@ -64,17 +55,13 @@ function recomputeStats(
 		findingsHypothesis: findings.filter((f) => !isConfirmedFinding(f) && !isRuledOutFinding(f)).length,
 		reportsTotal: reports.length,
 		groupsTotal: groups.length,
-		capabilitiesActive: capabilities.filter((c) => c.status === "active").length,
-		frontierOpen: frontier.filter(
-			(cell) => cell.state === "untested" || cell.state === "running" || cell.state === "vulnerable",
-		).length,
 		humanConfirmed: nodes.filter((n) => n.human_verdict === "confirmed").length,
 	};
 }
 
 /**
  * Pure O(N) incremental delta patcher for `OpsGraphSnapshot`.
- * Allows single-node/edge/capability/frontier WebSocket events to update the canvas
+ * Allows single-node/edge WebSocket events to update the canvas
  * without serializing or replacing the entire workspace graph payload.
  */
 export function applyOpsGraphDelta(
@@ -114,34 +101,6 @@ export function applyOpsGraphDelta(
 		edges = Array.from(byId.values());
 	}
 
-	let capabilities = current.capabilities ?? [];
-	if (
-		(patch.removeCapabilityIds && patch.removeCapabilityIds.length > 0) ||
-		(patch.upsertCapabilities && patch.upsertCapabilities.length > 0)
-	) {
-		const removedCaps = new Set(patch.removeCapabilityIds ?? []);
-		const byId = new Map<string, CapabilityItem>();
-		for (const cap of capabilities) {
-			if (!removedCaps.has(cap.id)) byId.set(cap.id, cap);
-		}
-		for (const cap of patch.upsertCapabilities ?? []) {
-			byId.set(cap.id, cap);
-		}
-		capabilities = Array.from(byId.values());
-	}
-
-	let frontier = current.frontier ?? [];
-	if (patch.upsertFrontier && patch.upsertFrontier.length > 0) {
-		const byId = new Map<string, CoverageFrontierCell>();
-		for (const cell of frontier) {
-			byId.set(cell.id, cell);
-		}
-		for (const cell of patch.upsertFrontier) {
-			byId.set(cell.id, cell);
-		}
-		frontier = Array.from(byId.values());
-	}
-
 	const scope: OpsScopeConfig = patch.scope
 		? { ...current.scope, ...patch.scope }
 		: current.scope;
@@ -153,8 +112,6 @@ export function applyOpsGraphDelta(
 		currentPhase,
 		nodes,
 		edges,
-		capabilities,
-		frontier,
-		stats: recomputeStats(nodes, capabilities, frontier),
+		stats: recomputeStats(nodes),
 	};
 }

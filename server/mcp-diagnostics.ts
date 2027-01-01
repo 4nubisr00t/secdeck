@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 // P0-1 MCP 诊断：逐层真实检查命令、WSL 桥、端口监听、运行时依赖与协议握手。
 // 所有 detail 均来自运行时真实探测；源码内不得出现本机绝对盘符路径、用户名或密钥。
 
@@ -217,8 +218,8 @@ function tcpReachable(host: string, port: number, timeoutMs = TCP_TIMEOUT_MS): P
 			settled = true;
 			try {
 				socket.destroy();
-			} catch {
-				// 已销毁
+			} catch (err) {
+				ignoreExpectedError("mcp-diagnostics: destroying settled probe socket", err);
 			}
 			resolve(reachable);
 		};
@@ -317,8 +318,8 @@ async function checkCommandPath(server: McpServerRow): Promise<McpDiagnosticChec
 					fixHint: "command 需要指向可执行文件本身，而不是其所在目录。",
 				};
 			}
-		} catch {
-			// stat 失败按不存在处理
+		} catch (err) {
+			ignoreExpectedError("mcp-diagnostics: stat failed, treat command as missing", err);
 		}
 		if (process.platform !== "win32") {
 			try {
@@ -662,8 +663,8 @@ function persistProbeSnapshot(serverId: string, snapshot: McpProbeSnapshot): voi
 			discoveredToolsJson: JSON.stringify(snapshot.discoveredTools ?? []),
 			lastErrorJson: snapshot.lastError ? JSON.stringify(snapshot.lastError) : "{}",
 		});
-	} catch {
-		// 持久化失败不改变诊断结论
+	} catch (err) {
+		console.warn("[mcp-diagnostics] failed to persist probe snapshot", err instanceof Error ? err.message : String(err));
 	}
 }
 

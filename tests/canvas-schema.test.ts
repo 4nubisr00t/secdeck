@@ -50,6 +50,7 @@ legacyDb.close();
 
 const dbMod = await import("../server/db.ts");
 const opsMod = await import("../server/ops-graph.ts");
+const boardMod = await import("../server/board-protocol.ts");
 
 after(() => {
 	try {
@@ -74,29 +75,6 @@ function makeWorkspace() {
 		slug: `canvas-test-${workspaceSeq}`,
 		root_dir: root,
 	});
-}
-
-type ToolLike = {
-	name: string;
-	execute: (
-		id: string,
-		params: Record<string, unknown>,
-		signal?: AbortSignal,
-		onUpdate?: unknown,
-		ctx?: unknown,
-	) => Promise<{ content: Array<{ type: string; text?: string }>; details: Record<string, unknown> }>;
-};
-
-function buildTools(workspaceId: string): ToolLike[] {
-	const manager = new opsMod.OpsGraphManager();
-	const events: unknown[] = [];
-	return manager.createTools(workspaceId, (ev) => events.push(ev)) as unknown as ToolLike[];
-}
-
-async function runTool(tools: ToolLike[], name: string, params: Record<string, unknown>) {
-	const tool = tools.find((t) => t.name === name);
-	assert.ok(tool, `tool ${name} should exist`);
-	return tool.execute(`call_${name}`, params, undefined, undefined, {});
 }
 
 test("migration: legacy SQLite is upgraded in place and migrations are idempotent", () => {
@@ -150,162 +128,89 @@ test("migration: legacy SQLite is upgraded in place and migrations are idempoten
 	assert.equal(legacy.group_id, null);
 });
 
-test("canvas_upsert_node: stores dual-track reverse fields, auto-links parents, and merges incrementally", async () => {
+test("board_commit_fact: commits fact node + edge + mirror + delta broadcast, and merges incrementally", () => {
 	const ws = makeWorkspace();
-	const tools = buildTools(ws.id);
-	for (const name of [
-		"ops_scope_get",
-		"ops_asset_upsert",
-		"ops_intent_manage",
-		"ops_step_log",
-		"ops_finding_upsert",
-		"ops_phase_report",
-		"ops_phase_advance",
-		"canvas_upsert_node",
-		"canvas_group_nodes",
-		"canvas_record_capability",
-		"canvas_update_frontier",
-	]) {
-		assert.ok(tools.some((t) => t.name === name), `createTools should expose ${name}`);
-	}
-
-	const parentRes = await runTool(tools, "canvas_upsert_node", {
-		id: "node_parent",
-		node_type: "analysis",
-		label: "main binary",
+	const events: Array<Record<string, unknown>> = [];
+	const manager = new opsMod.OpsGraphManager();
+	const first = boardMod.commitBoardFact({
+		workspaceId: ws.id,
+		sessionId: "sess_1",
+		kind: "vuln",
+		title: "parse_packet overflow",
+		description: "stack canary bypassed",
+		doc: "int x = read(fd, buf, n); // repro",
+		tags: ["stack", "overflow"],
+		artifacts: ["src/parser.c:42"],
+		verified: true,
+		opsGraph: manager,
+		broadcast: (ev) => events.push(ev as Record<string, unknown>),
 	});
-	assert.equal(parentRes.details.nodeId, "node_parent");
-
-	const childRes = await runTool(tools, "canvas_upsert_node", {
-		id: "node_child",
-		node_type: "analysis",
-		subtype: "decompiler",
-		label: "parse_packet",
-		parent_ids: ["node_parent"],
-		edge_label: "caller",
-		edge_relation: "calls",
-		original_name: "sub_401000",
-		semantic_name: "parse_packet",
-		address: "0x401000",
-		raw_pseudocode: "int x = read(fd, buf, n);",
-		cleaned_code: "int parse_packet(int fd) { ... }",
-		raw_asm: "push rbp; mov rbp, rsp",
-		extracted_data: { key_offset: 16, magic: "0xdeadbeef" },
-		repro_cmd: "python3 poc.py --target 127.0.0.1",
-		source_ref: "src/parser.c:42",
-		meta: { arch: "x86_64" },
-	});
-	assert.equal(childRes.details.nodeId, "node_child");
-
-	const node = dbMod.getOpsNodeById("node_child");
+	const node = dbMod.getOpsNodeById(first.nodeId);
 	assert.ok(node);
-	assert.equal(node.node_type, "analysis");
-	assert.equal(node.subtype, "decompiler");
-	assert.equal(node.status, "pending");
-	const domain = JSON.parse(node.domain_payload_json) as Record<string, unknown>;
-	assert.equal(domain.original_name, "sub_401000");
-	assert.equal(domain.semantic_name, "parse_packet");
-	assert.equal(domain.address, "0x401000");
-	assert.equal(domain.raw_pseudocode, "int x = read(fd, buf, n);");
-	assert.equal(domain.cleaned_code, "int parse_packet(int fd) { ... }");
-	assert.equal(domain.raw_asm, "push rbp; mov rbp, rsp");
-	assert.deepEqual(domain.extracted_data, { key_offset: 16, magic: "0xdeadbeef" });
-	assert.equal(domain.repro_cmd, "python3 poc.py --target 127.0.0.1");
+	assert.equal(node!.node_type, "finding");
+	assert.equal(node!.subtype, "vuln");
+	assert.equal(node!.label, "parse_packet overflow");
+	assert.equal(node!.summary, "stack canary bypassed");
+	assert.equal(node!.body_md, "int x = read(fd, buf, n); // repro");
+	const meta = JSON.parse(node!.meta_json) as Record<string, unknown>;
+	assert.equal(meta.fact, true);
+	assert.equal(meta.kind, "vuln");
+	assert.equal(meta.closure_state, "confirmed");
+	assert.deepEqual(meta.tags, ["stack", "overflow"]);
+	const domain = JSON.parse(node!.domain_payload_json) as Record<string, unknown>;
 	assert.equal(domain.source_ref, "src/parser.c:42");
-	assert.equal((JSON.parse(node.meta_json) as Record<string, unknown>).arch, "x86_64");
+	assert.ok(fs.existsSync(first.factPath), "board fact must be mirrored to disk");
+	const docBefore = boardMod.readBoardFactDoc(first.nodeId);
+	assert.ok(docBefore);
+	assert.equal(docBefore!.doc, "int x = read(fd, buf, n); // repro");
 
-	const edges = dbMod.listOpsEdgesByWorkspace(ws.id);
-	const edge = edges.find((e) => e.source_id === "node_parent" && e.target_id === "node_child");
-	assert.ok(edge, "parent_ids should create a directed edge parent -> child");
-	assert.equal(edge.relation, "calls");
-	assert.equal(edge.label, "caller");
+	const edge = dbMod.listOpsEdgesByWorkspace(ws.id).find((e) => e.target_id === first.nodeId);
+	assert.ok(edge, "fact node must be anchored under the scope root");
+	assert.equal(edge!.source_id, manager.getScopeRootId(ws.id));
+	assert.equal(edge!.relation, "proves");
+	assert.ok(events.some((e) => e.type === "ops_graph_delta" && Array.isArray((e.patch as Record<string, unknown>).upsertNodes)));
+	assert.ok(events.some((e) => e.type === "board_fact_committed" && e.nodeId === first.nodeId));
 
-	// Incremental update: only cleaned_code changes, previous domain fields must survive.
-	await runTool(tools, "canvas_upsert_node", {
-		id: "node_child",
-		label: "parse_packet_v2",
-		cleaned_code: "int parse_packet(int fd) { return 0; }",
+	// Re-committing the same fact increments revision in place instead of creating a duplicate.
+	const second = boardMod.commitBoardFact({
+		workspaceId: ws.id,
+		sessionId: "sess_1",
+		kind: "vuln",
+		title: "parse_packet overflow",
+		description: "stack canary bypassed (reverified)",
+		verified: true,
+		opsGraph: manager,
 	});
-	const updated = dbMod.getOpsNodeById("node_child");
-	assert.ok(updated);
-	assert.equal(updated.label, "parse_packet_v2");
-	assert.equal(updated.subtype, "decompiler", "subtype should be preserved on partial update");
-	const updatedDomain = JSON.parse(updated.domain_payload_json) as Record<string, unknown>;
-	assert.equal(updatedDomain.original_name, "sub_401000", "old domain fields must not be lost");
-	assert.equal(updatedDomain.raw_asm, "push rbp; mov rbp, rsp", "old domain fields must not be lost");
-	assert.equal(updatedDomain.cleaned_code, "int parse_packet(int fd) { return 0; }");
+	assert.equal(second.nodeId, first.nodeId);
+	assert.ok(second.boardRev > first.boardRev);
+	const updated = dbMod.getOpsNodeById(first.nodeId);
+	assert.equal(updated!.summary, "stack canary bypassed (reverified)");
+
+	const recalled = boardMod.recallBoardFacts(ws.id, "stack overflow");
+	assert.ok(recalled.some((n) => n.id === first.nodeId));
 });
 
-test("canvas_group_nodes: macro node binds members, stores aggregate stats, and toggles collapse", async () => {
+test("ops repo grouping: setOpsNodeGroup binds members and setOpsGroupCollapsed toggles collapse", () => {
 	const ws = makeWorkspace();
-	const tools = buildTools(ws.id);
-	await runTool(tools, "canvas_upsert_node", {
-		id: "grp_node_a",
-		node_type: "analysis",
-		label: "crypto_init",
-		subtype: "decompiler",
-		severity: "high",
-		status: "confirmed",
-	});
-	await runTool(tools, "canvas_upsert_node", {
-		id: "grp_node_b",
-		node_type: "analysis",
-		label: "crypto_verify",
-		subtype: "decompiler",
-		severity: "medium",
-		status: "pending",
-	});
-	await runTool(tools, "canvas_upsert_node", {
-		id: "grp_node_parent",
-		node_type: "analysis",
-		label: "crypto module",
-	});
-
-	const res = await runTool(tools, "canvas_group_nodes", {
-		group_id: "group_crypto",
+	for (const [id, label] of [["grp_node_a", "crypto_init"], ["grp_node_b", "crypto_verify"]]) {
+		dbMod.upsertOpsNode({ id, workspace_id: ws.id, node_type: "analysis", label, subtype: "decompiler", status: "pending" });
+	}
+	dbMod.upsertOpsNode({
+		id: "group_crypto",
+		workspace_id: ws.id,
+		node_type: "group",
 		label: "Crypto Cluster",
 		summary: "All crypto routines",
-		node_ids: ["grp_node_a", "grp_node_b"],
-		collapsed: true,
-		parent_ids: ["grp_node_parent"],
+		status: "covered",
+		is_collapsed: 1,
+		meta: { memberIds: ["grp_node_a", "grp_node_b"], memberCount: 2 },
 	});
-	assert.equal(res.details.groupId, "group_crypto");
-	assert.deepEqual(res.details.memberIds, ["grp_node_a", "grp_node_b"]);
-
-	const group = dbMod.getOpsNodeById("group_crypto");
-	assert.ok(group);
-	assert.equal(group.node_type, "group");
-	assert.equal(group.is_collapsed, 1);
-	const meta = JSON.parse(group.meta_json) as Record<string, unknown>;
-	assert.deepEqual(meta.memberIds, ["grp_node_a", "grp_node_b"]);
-	assert.equal(meta.memberCount, 2);
-	const aggregate = meta.aggregate as {
-		byType: Record<string, number>;
-		byStatus: Record<string, number>;
-		bySeverity: Record<string, number>;
-	};
-	assert.equal(aggregate.byType.analysis, 2);
-	assert.equal(aggregate.byStatus.confirmed, 1);
-	assert.equal(aggregate.byStatus.pending, 1);
-	assert.equal(aggregate.bySeverity.high, 1);
-	assert.equal(aggregate.bySeverity.medium, 1);
-
+	const updated = dbMod.setOpsNodeGroup(["grp_node_a", "grp_node_b"], "group_crypto");
+	assert.equal(updated.length, 2);
 	assert.equal(dbMod.getOpsNodeById("grp_node_a")?.group_id, "group_crypto");
 	assert.equal(dbMod.getOpsNodeById("grp_node_b")?.group_id, "group_crypto");
-
-	const parentEdge = dbMod
-		.listOpsEdgesByWorkspace(ws.id)
-		.find((e) => e.source_id === "grp_node_parent" && e.target_id === "group_crypto");
-	assert.ok(parentEdge, "group parent_ids should create an edge into the group node");
-
-	// Toggle collapse off through the tool, then on through the DB helper.
-	await runTool(tools, "canvas_group_nodes", {
-		group_id: "group_crypto",
-		label: "Crypto Cluster",
-		node_ids: ["grp_node_a", "grp_node_b"],
-		collapsed: false,
-	});
-	assert.equal(dbMod.getOpsNodeById("group_crypto")?.is_collapsed, 0);
+	assert.equal(dbMod.getOpsNodeById("group_crypto")?.is_collapsed, 1);
+	assert.equal(dbMod.setOpsGroupCollapsed("group_crypto", false)?.is_collapsed, 0);
 	assert.equal(dbMod.setOpsGroupCollapsed("group_crypto", true)?.is_collapsed, 1);
 
 	const snapshot = new opsMod.OpsGraphManager().getWorkspaceGraph(ws.id);
@@ -349,125 +254,27 @@ test("node-level hints and human verdicts are appended and reflected in snapshot
 	assert.equal(manager.getWorkspaceGraph(ws.id).stats.humanConfirmed, 0);
 });
 
-test("capability ledger and coverage frontier: tool CRUD, DB CRUD, and snapshot aggregation", async () => {
+test("retired capability/frontier runtime surface is removed while legacy tables remain untouched", () => {
 	const ws = makeWorkspace();
-	const tools = buildTools(ws.id);
-	const manager = new opsMod.OpsGraphManager();
+	const snapshot = new opsMod.OpsGraphManager().getWorkspaceGraph(ws.id);
+	assert.equal("capabilities" in snapshot, false, "snapshot must not expose retired capability ledger");
+	assert.equal("frontier" in snapshot, false, "snapshot must not expose retired coverage frontier");
+	assert.equal("capabilitiesActive" in snapshot.stats, false);
+	assert.equal("frontierOpen" in snapshot.stats, false);
+	assert.equal((dbMod as Record<string, unknown>).listCapabilitiesByWorkspace, undefined);
+	assert.equal((dbMod as Record<string, unknown>).upsertCapabilityItem, undefined);
+	assert.equal((dbMod as Record<string, unknown>).listFrontierByWorkspace, undefined);
+	assert.equal((dbMod as Record<string, unknown>).upsertFrontierCell, undefined);
+	assert.equal((dbMod as Record<string, unknown>).insertWorkflowRun, undefined);
+	assert.equal((dbMod as Record<string, unknown>).listMemoryItems, undefined);
 
-	const capRes = await runTool(tools, "canvas_record_capability", {
-		kind: "credential",
-		holder: "admin",
-		verb: "read",
-		object: "/api/admin/users",
-		value_summary: "admin:redacted-password",
-		evidence: "HTTP 200 with user list",
-		source_node_id: "cap_source_node",
-		verified: true,
-		pinned: true,
-	});
-	const capId = String(capRes.details.capabilityId);
-	const cap = dbMod.getCapabilityItemById(capId);
-	assert.ok(cap);
-	assert.equal(cap.kind, "credential");
-	assert.equal(cap.holder, "admin");
-	assert.equal(cap.verb, "read");
-	assert.equal(cap.object, "/api/admin/users");
-	assert.equal(cap.value_summary, "admin:redacted-password");
-	assert.equal(cap.evidence, "HTTP 200 with user list");
-	assert.equal(cap.verified, 1);
-	assert.equal(cap.pinned, 1);
-	assert.equal(cap.status, "active");
-	assert.equal(cap.source_node_id, "cap_source_node");
-
-	// Upserting the same key updates in place without creating a duplicate.
-	await runTool(tools, "canvas_record_capability", {
-		kind: "credential",
-		holder: "admin",
-		verb: "read",
-		object: "/api/admin/users",
-		value_summary: "admin:updated-summary",
-		evidence: "HTTP 200 re-verified",
-	});
-	let capabilities = dbMod.listCapabilitiesByWorkspace(ws.id);
-	assert.equal(capabilities.length, 1);
-	assert.equal(capabilities[0].id, capId);
-	assert.equal(capabilities[0].value_summary, "admin:updated-summary");
-	assert.equal(capabilities[0].verified, 1, "omitted verified flag must not reset existing value");
-
-	const revoked = dbMod.updateCapabilityItem(capId, { status: "revoked" });
-	assert.equal(revoked?.status, "revoked");
-	assert.equal(manager.getWorkspaceGraph(ws.id).stats.capabilitiesActive, 0);
-	const reactivated = dbMod.updateCapabilityItem(capId, { status: "active" });
-	assert.equal(reactivated?.status, "active");
-	assert.equal(manager.getWorkspaceGraph(ws.id).stats.capabilitiesActive, 1);
-
-	const second = dbMod.upsertCapabilityItem({
-		workspace_id: ws.id,
-		kind: "session",
-		holder: "cookie",
-		verb: "impersonate",
-		object: "session",
-		value_summary: "PHPSESSID=***",
-	});
-	assert.equal(dbMod.deleteCapabilityItem(second.id), true);
-	capabilities = dbMod.listCapabilitiesByWorkspace(ws.id);
-	assert.equal(capabilities.length, 1);
-
-	const frontierRes = await runTool(tools, "canvas_update_frontier", {
-		surface: "/api/orders",
-		risk_area: "IDOR",
-		vector: "GET",
-		actor: "low-priv-user",
-		state: "vulnerable",
-		linked_node_id: "finding_node_1",
-		notes: "confirmed cross-account access",
-	});
-	const frontierId = String(frontierRes.details.frontierId);
-	const cell = dbMod.getFrontierCellById(frontierId);
-	assert.ok(cell);
-	assert.equal(cell.surface, "/api/orders");
-	assert.equal(cell.risk_area, "IDOR");
-	assert.equal(cell.vector, "GET");
-	assert.equal(cell.actor, "low-priv-user");
-	assert.equal(cell.state, "vulnerable");
-	assert.equal(cell.linked_node_id, "finding_node_1");
-	assert.equal(cell.notes, "confirmed cross-account access");
-
-	// Same unique key updates the existing cell and preserves omitted fields.
-	await runTool(tools, "canvas_update_frontier", {
-		surface: "/api/orders",
-		risk_area: "IDOR",
-		vector: "GET",
-		actor: "low-priv-user",
-		state: "verified_clean",
-		notes: "retested clean",
-	});
-	let frontier = dbMod.listFrontierByWorkspace(ws.id);
-	assert.equal(frontier.length, 1);
-	assert.equal(frontier[0].id, frontierId);
-	assert.equal(frontier[0].state, "verified_clean");
-	assert.equal(frontier[0].notes, "retested clean");
-	assert.equal(frontier[0].linked_node_id, "finding_node_1");
-
-	const secondCell = dbMod.upsertFrontierCell({
-		workspace_id: ws.id,
-		surface: "/api/login",
-		risk_area: "SQLi",
-		state: "untested",
-	});
-	let snapshot = manager.getWorkspaceGraph(ws.id);
-	assert.equal(snapshot.frontier.length, 2);
-	assert.equal(snapshot.capabilities.length, 1);
-	assert.equal(snapshot.stats.capabilitiesActive, 1);
-	assert.equal(snapshot.stats.frontierOpen, 1);
-
-	const updatedCell = dbMod.updateFrontierCell(secondCell.id, { state: "waived", notes: "accepted risk" });
-	assert.equal(updatedCell?.state, "waived");
-	assert.equal(updatedCell?.notes, "accepted risk");
-	snapshot = manager.getWorkspaceGraph(ws.id);
-	assert.equal(snapshot.stats.frontierOpen, 0);
-
-	// Mark a cell vulnerable: it counts as open again.
-	dbMod.updateFrontierCell(secondCell.id, { state: "vulnerable" });
-	assert.equal(manager.getWorkspaceGraph(ws.id).stats.frontierOpen, 1);
+	// Existing compatibility DDL must NOT be dropped: old ledger tables still open fine.
+	const tables = (
+		dbMod.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>
+	).map((r) => r.name);
+	for (const table of ["capability_ledger", "coverage_frontier", "workflow_runs", "memory_items"]) {
+		assert.ok(tables.includes(table), `legacy table ${table} must remain (no DROP TABLE)`);
+	}
+	const delta = dbMod.listBoardDeltaSince(ws.id, 0);
+	assert.equal("capabilities" in delta, false, "board delta must no longer carry capability rows");
 });

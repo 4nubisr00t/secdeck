@@ -288,12 +288,13 @@ test("SQLite hardening: busy_timeout >= 5000, WAL enabled, and recoverZombieRuns
 	});
 	dbMod.updateSubagentRun(subRun.id, { branch_node_id: branchNode.id });
 
-	const wfRun = dbMod.insertWorkflowRun({
-		workspace_id: ws.id,
-		session_id: session.id,
-		name: "Zombie Workflow",
-		steps_json: JSON.stringify([{ id: "s1", role: "recon", status: "running" }]),
-	});
+	// Workflow CRUD exports were retired after M1; simulate a legacy running row directly.
+	const wfRunId = "wf_zombie_test_1";
+	dbMod.db
+		.prepare(
+			"INSERT INTO workflow_runs (id, workspace_id, session_id, name, status, steps_json, current_step, started_at) VALUES (?, ?, ?, ?, 'running', ?, 0, ?)",
+		)
+		.run(wfRunId, ws.id, session.id, "Zombie Workflow", JSON.stringify([{ id: "s1", role: "recon", status: "running" }]), Date.now());
 
 	const defTask = dbMod.insertDeferredTask({
 		workspace_id: ws.id,
@@ -314,9 +315,12 @@ test("SQLite hardening: busy_timeout >= 5000, WAL enabled, and recoverZombieRuns
 	assert.match(recoveredSub?.error || "", /restart/i);
 	assert.ok(typeof recoveredSub?.ended_at === "number");
 
-	const recoveredWf = dbMod.getWorkflowRunById(wfRun.id);
+	const recoveredWf = dbMod.db
+		.prepare("SELECT status, ended_at FROM workflow_runs WHERE id = ?")
+		.get(wfRunId) as { status?: string; ended_at?: number } | undefined;
 	assert.equal(recoveredWf?.status, "interrupted");
 	assert.ok(typeof recoveredWf?.ended_at === "number");
+	assert.equal((dbMod as Record<string, unknown>).insertWorkflowRun, undefined, "workflow_runs CRUD exports must be removed");
 
 	const recoveredNode = dbMod.getOpsNodeById(branchNode.id);
 	assert.equal(recoveredNode?.status, "failed");

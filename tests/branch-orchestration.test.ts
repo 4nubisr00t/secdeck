@@ -52,7 +52,7 @@ function makeSession(workspaceId: string) {
 	});
 }
 
-test("buildBranchProjection: walks multi-hop ancestors, prioritizes active hints and pinned capabilities, trims limits, and lists parallel siblings", () => {
+test("buildBranchProjection: walks multi-hop ancestors, prioritizes active hints, trims limits, and lists parallel siblings", () => {
 	const ws = makeWorkspace();
 
 	dbMod.upsertOpsNode({
@@ -110,72 +110,6 @@ test("buildBranchProjection: walks multi-hop ancestors, prioritizes active hints
 		dbMod.db.prepare("UPDATE ops_nodes SET updated_at = ? WHERE id = ?").run(ts, id);
 	}
 
-	// Capabilities: pinned first, then verified, then plain; revoked must be excluded.
-	const capPinned = dbMod.upsertCapabilityItem({
-		workspace_id: ws.id,
-		kind: "credential",
-		holder: "admin",
-		verb: "read",
-		object: "/admin/users",
-		value_summary: "admin:***",
-		verified: false,
-		pinned: true,
-	});
-	const capVerified = dbMod.upsertCapabilityItem({
-		workspace_id: ws.id,
-		kind: "session",
-		holder: "cookie",
-		verb: "impersonate",
-		object: "session",
-		value_summary: "PHPSESSID=***",
-		verified: true,
-		pinned: false,
-	});
-	const capPlain = dbMod.upsertCapabilityItem({
-		workspace_id: ws.id,
-		kind: "endpoint",
-		holder: "anon",
-		verb: "call",
-		object: "/api/orders",
-		value_summary: "list",
-		verified: false,
-		pinned: false,
-	});
-	dbMod.upsertCapabilityItem({
-		workspace_id: ws.id,
-		kind: "key",
-		holder: "old",
-		verb: "decrypt",
-		object: "config",
-		value_summary: "revoked",
-		pinned: true,
-		status: "revoked",
-	});
-
-	// Frontier cells.
-	dbMod.upsertFrontierCell({
-		workspace_id: ws.id,
-		surface: "/api/orders",
-		risk_area: "IDOR",
-		vector: "GET",
-		actor: "low",
-		state: "untested",
-	});
-	dbMod.upsertFrontierCell({
-		workspace_id: ws.id,
-		surface: "/api/admin",
-		risk_area: "BFLA",
-		vector: "POST",
-		actor: "low",
-		state: "running",
-	});
-	dbMod.upsertFrontierCell({
-		workspace_id: ws.id,
-		surface: "/api/health",
-		risk_area: "Sensitive data",
-		state: "verified_clean",
-	});
-
 	// Parallel sibling runs (only running should appear).
 	const session = makeSession(ws.id);
 	dbMod.insertSubagentRun({
@@ -216,15 +150,8 @@ test("buildBranchProjection: walks multi-hop ancestors, prioritizes active hints
 	assert.ok(full.activeHints.every((h) => h.active === true));
 	assert.ok(!full.activeHints.some((h) => h.text === "stale guidance" || h.text === "root inactive hint"));
 
-	assert.equal(full.capabilities.length, 3);
-	assert.equal(full.capabilities[0].id, capPinned.id);
-	assert.equal(full.capabilities[1].id, capVerified.id);
-	assert.equal(full.capabilities[2].id, capPlain.id);
-	assert.ok(full.capabilities.every((c) => c.status === "active"));
-
-	assert.equal(full.frontier.length, 2);
-	assert.ok(full.frontier.every((f) => f.state === "untested" || f.state === "running"));
-
+	assert.equal("capabilities" in full, false, "retired capability ledger must not be projected");
+	assert.equal("frontier" in full, false, "retired coverage frontier must not be projected");
 	assert.equal(full.activeSiblingBranches.length, 1);
 	const sibling = full.activeSiblingBranches[0];
 	assert.equal(sibling.role, "sibling-recon");
@@ -238,8 +165,6 @@ test("buildBranchProjection: walks multi-hop ancestors, prioritizes active hints
 	const trimmed = graphMod.buildBranchProjection(ws.id, "bp_anchor", {
 		maxFacts: 2,
 		maxFindings: 2,
-		maxCapabilities: 2,
-		maxFrontier: 1,
 	});
 	assert.deepEqual(
 		trimmed.relatedNodes.map((n) => n.id),
@@ -247,11 +172,6 @@ test("buildBranchProjection: walks multi-hop ancestors, prioritizes active hints
 		"facts should be trimmed to the most recently updated maxFacts nodes",
 	);
 	assert.deepEqual(trimmed.findings.map((n) => n.id), ["bp_f_new", "bp_f_mid"]);
-	assert.deepEqual(
-		trimmed.capabilities.map((c) => c.id),
-		[capPinned.id, capVerified.id],
-	);
-	assert.equal(trimmed.frontier.length, 1);
 });
 
 test("renderBranchProjectionPrompt: includes key sections and active human hints", () => {
@@ -266,24 +186,6 @@ test("renderBranchProjectionPrompt: includes key sections and active human hints
 			{ id: "h1", text: "DO NOT fuzz network first", author: "human", created_at: 10, active: true },
 			{ id: "h2", text: "inactive secret hint", author: "planner", created_at: 20, active: false },
 		]),
-	});
-	dbMod.upsertCapabilityItem({
-		workspace_id: ws.id,
-		kind: "credential",
-		holder: "admin",
-		verb: "read",
-		object: "/admin",
-		value_summary: "admin:***",
-		verified: true,
-		pinned: true,
-	});
-	dbMod.upsertFrontierCell({
-		workspace_id: ws.id,
-		surface: "/login",
-		risk_area: "SQLi",
-		vector: "POST",
-		actor: "anon",
-		state: "untested",
 	});
 	const session = makeSession(ws.id);
 	dbMod.insertSubagentRun({
@@ -307,14 +209,15 @@ test("renderBranchProjectionPrompt: includes key sections and active human hints
 	const projection = graphMod.buildBranchProjection(ws.id, "rp_root");
 	const prompt = graphMod.renderBranchProjectionPrompt(projection);
 
-	for (const section of ["人工 Hint", "已获能力账本", "当前节点血缘", "并行兄弟分支", "未测覆盖前沿"]) {
+	for (const section of ["人工 Hint", "当前节点血缘", "并行兄弟分支"]) {
 		assert.ok(prompt.includes(section), `prompt should include section: ${section}`);
 	}
+	assert.ok(!prompt.includes("已获能力账本"), "retired capability ledger section must be gone");
+	assert.ok(!prompt.includes("未测覆盖前沿"), "retired coverage frontier section must be gone");
 	assert.ok(prompt.includes("DO NOT fuzz network first"), "active human hint must be rendered");
 	assert.ok(!prompt.includes("inactive secret hint"), "inactive hints must not be injected");
 	assert.ok(prompt.includes("parallel-sibling"));
 	assert.ok(prompt.includes("Parser Root"));
-	assert.ok(prompt.includes("admin"));
-	assert.ok(prompt.includes("/login"));
+	assert.ok(prompt.includes("board_commit_fact"), "projection should point writers to board_commit_fact");
 	assert.ok(prompt.includes("Child Fact"));
 });

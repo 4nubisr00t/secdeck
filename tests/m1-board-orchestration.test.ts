@@ -72,11 +72,13 @@ test("Board atomic Intent lock prevents sibling Worker collision and supports le
 	assert.equal(claimB.holderRunId, "run_worker_A");
 	assert.equal(claimB.holderRole, "web-worker-A");
 
-	// Snapshot excludes self lock and exposes sibling lock clearly
-	const snapForB = boardMod.buildBoardSnapshotPrompt(ws.id, { excludeRunId: "run_worker_B" });
-	assert.match(snapForB.text, /LOCKED by web-worker-A/);
-	const snapForA = boardMod.buildBoardSnapshotPrompt(ws.id, { excludeRunId: "run_worker_A" });
-	assert.equal(snapForA.text.includes("LOCKED by web-worker-A"), false);
+	// Active-claim listing excludes self lock and exposes sibling lock clearly
+	const locksForB = dbMod.listActiveClaimedIntents(ws.id, "run_worker_B");
+	assert.equal(locksForB.length, 1);
+	assert.equal(locksForB[0].claimed_by_role, "web-worker-A");
+	assert.equal(locksForB[0].id, node.id);
+	const locksForA = dbMod.listActiveClaimedIntents(ws.id, "run_worker_A");
+	assert.equal(locksForA.some((r) => r.id === node.id), false);
 
 	// Release unlocks cleanly so Worker B can take over if needed
 	const rel = dbMod.releaseOpsIntentClaim({
@@ -95,7 +97,7 @@ test("Board atomic Intent lock prevents sibling Worker collision and supports le
 	assert.equal(claimBAfter.ok, true);
 });
 
-test("Worker structured report parser + Board commit grows Facts/Artifacts/Dead-Ends and drives KV-safe <board_delta>", async () => {
+test("Board commit grows Facts/Dead-Ends and drives KV-safe <board_delta> + command-chain hint routing", async () => {
 	const ws = wsMod.createWorkspace({ name: "m1-report-ws", rootDir: path.join(tmpRoot, "report-ws") });
 	const opsGraph = new opsMod.OpsGraphManager();
 	const toolpackManager = new toolpackMod.ToolpackManager();
@@ -133,54 +135,40 @@ test("Worker structured report parser + Board commit grows Facts/Artifacts/Dead-
 	const revBefore = dbMod.getWorkspaceBoardRev(ws.id);
 	beforeStartCb!({ systemPrompt: "BASE" });
 
-	// Parse & commit a Worker structured report
-	const rawWorkerReply = [
-		"已完成初步逆向分析，关键原语如下：",
-		"```secdeck-report",
-		JSON.stringify({
-			outcome: "breakthrough",
-			summary: "Extracted 16-byte XOR key and unpacked binary",
-			facts: [
-				{
-					kind: "key",
-					title: "license_xor_key",
-					value: "0x5a,0x13,0x29",
-					evidence_ref: ".scratch/run_1/verify.py",
-					verified: true,
-				},
-			],
-			artifacts: [{ path: ".scratch/run_1/unpacked.elf", desc: "UPX unpacked ELF OEP=0x401200" }],
-			dead_ends: [{ hypothesis: "Buffer overflow in argv[1]", why: "strncpy bounded to 32 bytes" }],
-			next_proposals: [
-				{ title: "Invert 16-round cipher", domain: "reverse", action: "split_worker" },
-				{ title: "Audit companion web endpoint", domain: "web", action: "new_leader" },
-			],
-		}),
-		"```",
-	].join("\n");
-
-	const parsed = boardMod.parseWorkerStructuredReport(rawWorkerReply);
-	assert.ok(parsed, "must parse fenced secdeck-report block");
-	assert.equal(parsed!.outcome, "breakthrough");
-	assert.equal(parsed!.facts.length, 1);
-	assert.equal(parsed!.artifacts.length, 1);
-	assert.equal(parsed!.dead_ends.length, 1);
-	assert.equal(parsed!.next_proposals.length, 2);
-
-	const applied = boardMod.applyWorkerStructuredReportToBoard({
+	// Explicit board_commit_fact writes replace the retired structured-report auto-parser.
+	const appliedFact = boardMod.commitBoardFact({
 		workspaceId: ws.id,
 		sessionId: "ses_main_1",
 		parentNodeId: branch.id,
 		ownerLeaderId: "leader_re",
 		runId: "run_worker_1",
 		role: "re-worker",
-		report: parsed!,
+		kind: "loot",
+		title: "license_xor_key",
+		description: "0x5a,0x13,0x29",
+		doc: "### Worker Fact\n- **精确值**: `0x5a,0x13,0x29`\n- **证据/产物路径**: `.scratch/run_1/verify.py`",
+		artifacts: [".scratch/run_1/unpacked.elf"],
+		verified: true,
 		opsGraph,
 	});
-	assert.equal(applied.appliedFacts, 1);
-	assert.equal(applied.appliedArtifacts, 1);
-	assert.equal(applied.appliedDeadEnds, 1);
-	assert.ok(applied.boardRev > revBefore);
+	boardMod.commitBoardFact({
+		workspaceId: ws.id,
+		sessionId: "ses_main_1",
+		parentNodeId: branch.id,
+		ownerLeaderId: "leader_re",
+		runId: "run_worker_1",
+		role: "re-worker",
+		kind: "dead_end",
+		title: "Buffer overflow in argv[1]",
+		description: "strncpy bounded to 32 bytes",
+		closureState: "ruled_out",
+		opsGraph,
+	});
+	assert.ok(appliedFact.boardRev > revBefore);
+	assert.equal(dbMod.getOpsNodeById(appliedFact.nodeId)?.status, "confirmed");
+	assert.equal(typeof (boardMod as Record<string, unknown>).parseWorkerStructuredReport, "undefined");
+	assert.equal(typeof (boardMod as Record<string, unknown>).applyWorkerStructuredReportToBoard, "undefined");
+	assert.equal(typeof (boardMod as Record<string, unknown>).buildBoardSnapshotPrompt, "undefined");
 
 	// Sibling session's next `context` hook must receive `<board_delta>` on tail toolResult without mutating static prompt
 	const ctxOut = contextCb!({

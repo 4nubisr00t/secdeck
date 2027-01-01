@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import * as dns from "node:dns/promises";
 import * as net from "node:net";
 import { type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
@@ -157,8 +158,8 @@ export async function validatePublicFetchUrl(rawUrl: string): Promise<{ ok: true
 				};
 			}
 		}
-	} catch {
-		// If local DNS lookup fails when a proxy handles remote DNS, still allow non-private public hostnames.
+	} catch (err) {
+		ignoreExpectedError("web-search: local DNS lookup failed under proxy; allow public hostname", err);
 	}
 	return { ok: true, url: parsed };
 }

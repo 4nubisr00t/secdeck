@@ -1,18 +1,6 @@
 import * as crypto from "node:crypto";
 import { db, toPlain, toPlainList } from "./connection.js";
-import type {
-	CapabilityItemPatch,
-	CapabilityItemRow,
-	CapabilityKind,
-	CapabilityStatus,
-	CoverageFrontierPatch,
-	CoverageFrontierRow,
-	FrontierState,
-	HumanVerdict,
-	NodeHintItem,
-	OpsEdgeRow,
-	OpsNodeRow,
-} from "./types.js";
+import type { HumanVerdict, NodeHintItem, OpsEdgeRow, OpsNodeRow } from "./types.js";
 
 // ── Workspace Board Revision & Atomic Intent Locks ──
 
@@ -188,14 +176,10 @@ export function listBoardDeltaSince(
 	workspaceId: string,
 	sinceRev: number,
 	opts?: { sessionId?: string | null },
-): {
-	latestRev: number;
-	nodes: OpsNodeRow[];
-	capabilities: CapabilityItemRow[];
-} {
+): { latestRev: number; nodes: OpsNodeRow[] } {
 	const latestRev = getWorkspaceBoardRev(workspaceId);
 	if (latestRev <= sinceRev) {
-		return { latestRev, nodes: [], capabilities: [] };
+		return { latestRev, nodes: [] };
 	}
 	const rawNodes = toPlainList<OpsNodeRow>(
 		db
@@ -216,14 +200,7 @@ export function listBoardDeltaSince(
 					Boolean(n.claimed_by_run_id),
 			)
 		: rawNodes;
-	const capabilities = toPlainList<CapabilityItemRow>(
-		db
-			.prepare(
-				"SELECT * FROM capability_ledger WHERE workspace_id = ? AND board_rev > ? ORDER BY board_rev ASC, updated_at ASC LIMIT 24",
-			)
-			.all(workspaceId, sinceRev),
-	);
-	return { latestRev, nodes, capabilities };
+	return { latestRev, nodes };
 }
 
 // ── Ops Graph Nodes & Edges ──
@@ -570,236 +547,4 @@ export function setOpsGroupCollapsed(groupNodeId: string, collapsed: boolean): O
 		groupNodeId,
 	);
 	return getOpsNodeById(groupNodeId);
-}
-
-// ── Capability Ledger ──
-
-export function getCapabilityItemById(id: string): CapabilityItemRow | undefined {
-	return toPlain<CapabilityItemRow>(db.prepare("SELECT * FROM capability_ledger WHERE id = ?").get(id));
-}
-
-export function upsertCapabilityItem(input: {
-	id?: string;
-	workspace_id: string;
-	source_node_id?: string | null;
-	kind: CapabilityKind;
-	holder: string;
-	verb: string;
-	object: string;
-	value_summary?: string;
-	evidence?: string;
-	verified?: boolean | number;
-	pinned?: boolean | number;
-	status?: CapabilityStatus;
-}): CapabilityItemRow {
-	const now = Date.now();
-	const id =
-		input.id ||
-		`cap_${crypto
-			.createHash("sha1")
-			.update(`${input.workspace_id}:${input.kind}:${input.holder}:${input.verb}:${input.object}`)
-			.digest("hex")
-			.slice(0, 14)}`;
-	const cur = getCapabilityItemById(id);
-	const merged: CapabilityItemRow = {
-		id,
-		workspace_id: input.workspace_id,
-		source_node_id:
-			input.source_node_id !== undefined ? input.source_node_id : (cur?.source_node_id ?? null),
-		kind: input.kind ?? cur?.kind ?? "other",
-		holder: input.holder ?? cur?.holder ?? "",
-		verb: input.verb ?? cur?.verb ?? "",
-		object: input.object ?? cur?.object ?? "",
-		value_summary: input.value_summary !== undefined ? input.value_summary : (cur?.value_summary ?? ""),
-		evidence: input.evidence !== undefined ? input.evidence : (cur?.evidence ?? ""),
-		verified: input.verified !== undefined ? (input.verified ? 1 : 0) : (cur?.verified ?? 0),
-		pinned: input.pinned !== undefined ? (input.pinned ? 1 : 0) : (cur?.pinned ?? 0),
-		status: input.status ?? cur?.status ?? "active",
-		created_at: cur?.created_at ?? now,
-		updated_at: now,
-	};
-	const nextRev = bumpWorkspaceBoardRev(input.workspace_id);
-	db.prepare(`
-    INSERT INTO capability_ledger (
-      id, workspace_id, source_node_id, kind, holder, verb, object, value_summary, evidence,
-      verified, pinned, status, board_rev, created_at, updated_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      workspace_id = excluded.workspace_id,
-      source_node_id = excluded.source_node_id,
-      kind = excluded.kind,
-      holder = excluded.holder,
-      verb = excluded.verb,
-      object = excluded.object,
-      value_summary = excluded.value_summary,
-      evidence = excluded.evidence,
-      verified = excluded.verified,
-      pinned = excluded.pinned,
-      status = excluded.status,
-      board_rev = excluded.board_rev,
-      updated_at = excluded.updated_at
-  `).run(
-		merged.id,
-		merged.workspace_id,
-		merged.source_node_id,
-		merged.kind,
-		merged.holder,
-		merged.verb,
-		merged.object,
-		merged.value_summary,
-		merged.evidence,
-		merged.verified,
-		merged.pinned,
-		merged.status,
-		nextRev,
-		merged.created_at,
-		merged.updated_at,
-	);
-	return getCapabilityItemById(id)!;
-}
-
-export function listCapabilitiesByWorkspace(workspaceId: string): CapabilityItemRow[] {
-	return toPlainList<CapabilityItemRow>(
-		db
-			.prepare("SELECT * FROM capability_ledger WHERE workspace_id = ? ORDER BY pinned DESC, updated_at DESC")
-			.all(workspaceId),
-	);
-}
-
-export function updateCapabilityItem(id: string, patch: CapabilityItemPatch): CapabilityItemRow | undefined {
-	const cur = getCapabilityItemById(id);
-	if (!cur) return undefined;
-	db.prepare(`
-    UPDATE capability_ledger
-    SET source_node_id = ?, kind = ?, holder = ?, verb = ?, object = ?, value_summary = ?, evidence = ?,
-        verified = ?, pinned = ?, status = ?, updated_at = ?
-    WHERE id = ?
-  `).run(
-		patch.source_node_id !== undefined ? patch.source_node_id : cur.source_node_id,
-		patch.kind ?? cur.kind,
-		patch.holder ?? cur.holder,
-		patch.verb ?? cur.verb,
-		patch.object ?? cur.object,
-		patch.value_summary !== undefined ? patch.value_summary : cur.value_summary,
-		patch.evidence !== undefined ? patch.evidence : cur.evidence,
-		patch.verified !== undefined ? (patch.verified ? 1 : 0) : cur.verified,
-		patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : cur.pinned,
-		patch.status ?? cur.status,
-		Date.now(),
-		id,
-	);
-	return getCapabilityItemById(id);
-}
-
-export function deleteCapabilityItem(id: string): boolean {
-	const info = db.prepare("DELETE FROM capability_ledger WHERE id = ?").run(id);
-	return Number(info.changes) > 0;
-}
-
-// ── Coverage Frontier Matrix ──
-
-export function getFrontierCellById(id: string): CoverageFrontierRow | undefined {
-	return toPlain<CoverageFrontierRow>(db.prepare("SELECT * FROM coverage_frontier WHERE id = ?").get(id));
-}
-
-function getFrontierCellByKey(
-	workspaceId: string,
-	surface: string,
-	riskArea: string,
-	vector: string,
-	actor: string,
-): CoverageFrontierRow | undefined {
-	return toPlain<CoverageFrontierRow>(
-		db
-			.prepare(
-				"SELECT * FROM coverage_frontier WHERE workspace_id = ? AND surface = ? AND risk_area = ? AND vector = ? AND actor = ?",
-			)
-			.get(workspaceId, surface, riskArea, vector, actor),
-	);
-}
-
-export function upsertFrontierCell(input: {
-	id?: string;
-	workspace_id: string;
-	surface: string;
-	risk_area: string;
-	vector?: string;
-	actor?: string;
-	state?: FrontierState;
-	linked_node_id?: string | null;
-	notes?: string;
-}): CoverageFrontierRow {
-	const now = Date.now();
-	const vector = input.vector ?? "";
-	const actor = input.actor ?? "";
-	const cur = getFrontierCellByKey(input.workspace_id, input.surface, input.risk_area, vector, actor);
-	const id =
-		cur?.id ||
-		input.id ||
-		`fr_${crypto
-			.createHash("sha1")
-			.update(`${input.workspace_id}:${input.surface}:${input.risk_area}:${vector}:${actor}`)
-			.digest("hex")
-			.slice(0, 14)}`;
-	const merged = {
-		state: input.state ?? cur?.state ?? "untested",
-		linked_node_id: input.linked_node_id !== undefined ? input.linked_node_id : (cur?.linked_node_id ?? null),
-		notes: input.notes !== undefined ? input.notes : (cur?.notes ?? ""),
-	};
-	if (cur) {
-		db.prepare(
-			"UPDATE coverage_frontier SET state = ?, linked_node_id = ?, notes = ?, updated_at = ? WHERE id = ?",
-		).run(merged.state, merged.linked_node_id, merged.notes, now, cur.id);
-		return getFrontierCellById(cur.id)!;
-	}
-	db.prepare(`
-    INSERT INTO coverage_frontier (
-      id, workspace_id, surface, risk_area, vector, actor, state, linked_node_id, notes, updated_at
-    )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-		id,
-		input.workspace_id,
-		input.surface,
-		input.risk_area,
-		vector,
-		actor,
-		merged.state,
-		merged.linked_node_id,
-		merged.notes,
-		now,
-	);
-	return getFrontierCellById(id)!;
-}
-
-export function listFrontierByWorkspace(workspaceId: string): CoverageFrontierRow[] {
-	return toPlainList<CoverageFrontierRow>(
-		db
-			.prepare(
-				"SELECT * FROM coverage_frontier WHERE workspace_id = ? ORDER BY surface ASC, risk_area ASC, vector ASC, actor ASC",
-			)
-			.all(workspaceId),
-	);
-}
-
-export function updateFrontierCell(id: string, patch: CoverageFrontierPatch): CoverageFrontierRow | undefined {
-	const cur = getFrontierCellById(id);
-	if (!cur) return undefined;
-	db.prepare(`
-    UPDATE coverage_frontier
-    SET surface = ?, risk_area = ?, vector = ?, actor = ?, state = ?, linked_node_id = ?, notes = ?, updated_at = ?
-    WHERE id = ?
-  `).run(
-		patch.surface ?? cur.surface,
-		patch.risk_area ?? cur.risk_area,
-		patch.vector ?? cur.vector,
-		patch.actor ?? cur.actor,
-		patch.state ?? cur.state,
-		patch.linked_node_id !== undefined ? patch.linked_node_id : cur.linked_node_id,
-		patch.notes !== undefined ? patch.notes : cur.notes,
-		Date.now(),
-		id,
-	);
-	return getFrontierCellById(id);
 }

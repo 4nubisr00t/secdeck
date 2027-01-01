@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import * as crypto from "node:crypto";
 import type { Context, MiddlewareHandler } from "hono";
 
@@ -114,8 +115,8 @@ export function extractRequestAuthToken(c: Context): string | null {
 		const url = new URL(c.req.url);
 		const queryToken = url.searchParams.get("token")?.trim();
 		if (queryToken) return queryToken;
-	} catch {
-		/* ignore malformed URL */
+	} catch (err) {
+		ignoreExpectedError("http-security: malformed request URL", err);
 	}
 	return null;
 }

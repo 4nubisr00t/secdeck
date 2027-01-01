@@ -3,23 +3,14 @@ import {
 	type OpsNodeRow,
 	type SubagentRunRow,
 	db,
-	listCapabilitiesByWorkspace,
-	listFrontierByWorkspace,
 	listOpsEdgesByWorkspace,
 	listOpsNodesByWorkspace,
 } from "./db.js";
-import type {
-	CapabilityItemRow,
-	CoverageFrontierRow,
-	HumanVerdict,
-	NodeHintItem,
-} from "./types-canvas.js";
+import type { HumanVerdict, NodeHintItem } from "./types-canvas.js";
 
 export interface BranchProjectionOptions {
 	maxFacts?: number;
 	maxFindings?: number;
-	maxFrontier?: number;
-	maxCapabilities?: number;
 }
 
 export interface BranchProjectionHint extends NodeHintItem {
@@ -56,24 +47,16 @@ export interface BranchProjection {
 	relatedFacts: BranchProjectionNode[];
 	findings: BranchProjectionNode[];
 	relatedFindings: BranchProjectionNode[];
-	capabilities: CapabilityItemRow[];
-	heldCapabilities: CapabilityItemRow[];
-	frontier: CoverageFrontierRow[];
-	openFrontier: CoverageFrontierRow[];
 	activeSiblingBranches: BranchSiblingRun[];
 	activeHints: BranchProjectionHint[];
 	limits: {
 		maxFacts: number;
 		maxFindings: number;
-		maxFrontier: number;
-		maxCapabilities: number;
 	};
 }
 
 const DEFAULT_MAX_FACTS = 12;
 const DEFAULT_MAX_FINDINGS = 8;
-const DEFAULT_MAX_FRONTIER = 12;
-const DEFAULT_MAX_CAPABILITIES = 12;
 
 function clampLimit(value: number | undefined, fallback: number): number {
 	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return fallback;
@@ -112,8 +95,8 @@ export function parseNodeDomainPayload(raw: string | null | undefined): Record<s
 		if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
 			return parsed as Record<string, unknown>;
 		}
-	} catch {
-		/* ignore malformed payload */
+	} catch (err) {
+		console.warn("[graph-projection] ignored malformed node domain payload", err instanceof Error ? err.message : String(err));
 	}
 	return {};
 }
@@ -154,8 +137,6 @@ export function buildBranchProjection(
 ): BranchProjection {
 	const maxFacts = clampLimit(opts?.maxFacts, DEFAULT_MAX_FACTS);
 	const maxFindings = clampLimit(opts?.maxFindings, DEFAULT_MAX_FINDINGS);
-	const maxFrontier = clampLimit(opts?.maxFrontier, DEFAULT_MAX_FRONTIER);
-	const maxCapabilities = clampLimit(opts?.maxCapabilities, DEFAULT_MAX_CAPABILITIES);
 
 	const nodes = listOpsNodesByWorkspace(workspaceId);
 	const edges = listOpsEdgesByWorkspace(workspaceId);
@@ -253,24 +234,7 @@ export function buildBranchProjection(
 	});
 	const findings = allFindings.slice(0, maxFindings).map(toProjectionNode);
 
-	// ── 3. Global capability ledger (active, pinned/verified first) ──
-	const capabilities = listCapabilitiesByWorkspace(workspaceId)
-		.filter((cap) => cap.status === "active")
-		.sort(
-			(a, b) =>
-				b.pinned - a.pinned ||
-				b.verified - a.verified ||
-				b.updated_at - a.updated_at ||
-				a.id.localeCompare(b.id),
-		)
-		.slice(0, maxCapabilities);
-
-	// ── 4. Open coverage frontier ──
-	const frontier = listFrontierByWorkspace(workspaceId)
-		.filter((cell) => cell.state === "untested" || cell.state === "running")
-		.slice(0, maxFrontier);
-
-	// ── 5. Parallel sibling branches currently running ──
+	// ── 3. Parallel sibling branches currently running ──
 	const activeSiblingBranches: BranchSiblingRun[] = listRunningSubagentRuns(workspaceId).map((run) => ({
 		runId: run.id,
 		role: run.role,
@@ -281,7 +245,7 @@ export function buildBranchProjection(
 		startedAt: run.started_at,
 	}));
 
-	// ── 6. Active human hints flattened & highlighted (human authors first) ──
+	// ── 4. Active human hints flattened & highlighted (human authors first) ──
 	const activeHints: BranchProjectionHint[] = [];
 	for (const node of ancestors) {
 		for (const hint of node.human_hints) {
@@ -304,13 +268,9 @@ export function buildBranchProjection(
 		relatedFacts: relatedNodes,
 		findings,
 		relatedFindings: findings,
-		capabilities,
-		heldCapabilities: capabilities,
-		frontier,
-		openFrontier: frontier,
 		activeSiblingBranches,
 		activeHints,
-		limits: { maxFacts, maxFindings, maxFrontier, maxCapabilities },
+		limits: { maxFacts, maxFindings },
 	};
 }
 
@@ -350,26 +310,7 @@ export function renderBranchProjectionPrompt(proj: BranchProjection): string {
 	}
 	lines.push("");
 
-	// 2. Capability ledger
-	lines.push("## 已获能力账本 (Held Capabilities)");
-	if (proj.capabilities.length > 0) {
-		for (const cap of proj.capabilities) {
-			const badges: string[] = [];
-			if (cap.pinned) badges.push("PINNED");
-			if (cap.verified) badges.push("VERIFIED");
-			const badgeText = badges.length > 0 ? ` (${badges.join(",")})` : "";
-			const valueText = cap.value_summary ? ` — ${truncateInline(cap.value_summary, 160)}` : "";
-			const evidenceText = cap.evidence ? ` | 证据: ${truncateInline(cap.evidence, 160)}` : "";
-			lines.push(
-				`- [${cap.kind}]${badgeText} ${cap.holder} ${cap.verb} ${cap.object}${valueText}${evidenceText} (\`${cap.id}\`)`,
-			);
-		}
-	} else {
-		lines.push("- 暂无活跃能力条目。");
-	}
-	lines.push("");
-
-	// 3. Node lineage root -> anchor
+	// 2. Node lineage root -> anchor
 	lines.push("## 当前节点血缘 (Node Lineage)");
 	if (proj.ancestors.length > 0) {
 		for (let i = 0; i < proj.ancestors.length; i += 1) {
@@ -393,7 +334,7 @@ export function renderBranchProjectionPrompt(proj: BranchProjection): string {
 	}
 	lines.push("");
 
-	// 4. Parallel sibling branches
+	// 3. Parallel sibling branches
 	lines.push("## 并行兄弟分支（避免重复工作）");
 	if (proj.activeSiblingBranches.length > 0) {
 		for (const sibling of proj.activeSiblingBranches) {
@@ -406,23 +347,7 @@ export function renderBranchProjectionPrompt(proj: BranchProjection): string {
 	}
 	lines.push("");
 
-	// 5. Open frontier
-	lines.push("## 未测覆盖前沿 (Open Frontier)");
-	if (proj.frontier.length > 0) {
-		for (const cell of proj.frontier) {
-			const vectorText = cell.vector ? ` [${cell.vector}]` : "";
-			const actorText = cell.actor ? ` @${cell.actor}` : "";
-			const noteText = cell.notes ? ` — ${truncateInline(cell.notes, 120)}` : "";
-			lines.push(
-				`- ${cell.surface} / ${cell.risk_area}${vectorText}${actorText} (${cell.state})${noteText} (\`${cell.id}\`)`,
-			);
-		}
-	} else {
-		lines.push("- 当前没有未测/运行中的覆盖前沿单元。");
-	}
-	lines.push("");
-
-	// 6. Related facts
+	// 4. Related facts
 	if (proj.relatedNodes.length > 0) {
 		lines.push("## 关联近邻事实 (Related Context)");
 		for (const node of proj.relatedNodes) {
@@ -432,7 +357,7 @@ export function renderBranchProjectionPrompt(proj: BranchProjection): string {
 		lines.push("");
 	}
 
-	// 7. Findings
+	// 5. Findings
 	if (proj.findings.length > 0) {
 		lines.push("## 已知发现/漏洞 (Findings)");
 		for (const node of proj.findings) {
@@ -445,7 +370,7 @@ export function renderBranchProjectionPrompt(proj: BranchProjection): string {
 	}
 
 	lines.push(
-		"- 协作落盘提示：关键阶段成果请通过 `canvas_upsert_node` / `canvas_group_nodes` / `canvas_record_capability` 挂载到当前分支节点（`parent_ids: [branchNodeId]`）下，避免与并行兄弟分支重复扫描同一目标。",
+		"- 协作落盘提示：关键阶段成果请通过 `board_commit_fact` 挂载到当前分支节点（`parent_node_id: branchNodeId`）下，避免与并行兄弟分支重复扫描同一目标。",
 	);
 	return lines.join("\n");
 }

@@ -101,8 +101,7 @@
   flex-wrap: wrap;
 }
 
-.sb-status-group,
-.sb-control-group {
+.sb-status-group {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -111,6 +110,11 @@
 }
 
 .sb-control-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
   color: var(--text-muted);
 }
 
@@ -366,7 +370,6 @@
   font-size: 9.5px;
 }
 
-.sb-tab-close,
 .sb-tab-new,
 .sb-icon-btn {
   display: inline-flex;
@@ -382,6 +385,16 @@
 }
 
 .sb-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background var(--duration-fast), color var(--duration-fast),
+    border-color var(--duration-fast);
   width: 20px;
   height: 20px;
   margin-right: 2px;

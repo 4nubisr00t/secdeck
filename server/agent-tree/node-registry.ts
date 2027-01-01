@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -394,8 +395,8 @@ export async function interruptRegisteredAgent(targetRunIdOrNodeId: string): Pro
 		active.interrupted = true;
 		try {
 			await (active.interruptCurrentTurn ?? active.abort)();
-		} catch {
-			/* already settling */
+		} catch (err) {
+			ignoreExpectedError("node-registry: interrupt already settling", err);
 		}
 		return { ok: true, runId: active.runId, nodeId: active.nodeId, wasLive: true };
 	}

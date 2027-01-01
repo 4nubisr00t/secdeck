@@ -1,44 +1,13 @@
-import type {
-	CapabilityItemRow,
-	CapabilityKind,
-	CapabilityStatus,
-	CoverageFrontierRow,
-	FrontierState,
-	HumanVerdict,
-	NodeHintItem,
-	SubagentSpawnMode,
-} from "../types-canvas.js";
+import type { HumanVerdict, NodeHintItem, SubagentSpawnMode } from "../types-canvas.js";
 
-export type {
-	CapabilityItemRow,
-	CapabilityKind,
-	CapabilityStatus,
-	CoverageFrontierRow,
-	FrontierState,
-	HumanVerdict,
-	NodeHintItem,
-	SubagentSpawnMode,
-};
+export type { HumanVerdict, NodeHintItem, SubagentSpawnMode };
 
 export type ApprovalMode = "supervised" | "auto";
 export type ExecBackendType = "host" | "wsl" | "docker";
 export type SubagentStatus = "running" | "completed" | "failed" | "aborted" | "interrupted";
 export type AuditDecision = "allow" | "approved" | "denied" | "blocked";
-export type MemoryKind = "pinned" | "fact";
 export type DeferredTaskStatus = "running" | "resolved" | "failed" | "aborted" | "interrupted";
 export type McpTransport = "stdio" | "http";
-export type WorkflowStatus = "running" | "completed" | "failed" | "aborted" | "interrupted";
-
-export interface MemoryItemRow {
-	id: string;
-	workspace_id: string;
-	kind: MemoryKind;
-	category: string;
-	content: string;
-	source_session_id: string | null;
-	created_at: number;
-	updated_at: number;
-}
 
 export interface CheckpointRow {
 	id: string;
@@ -87,21 +56,6 @@ export interface McpServerRow {
 	oauth_json?: string;
 	created_at: number;
 	updated_at: number;
-}
-
-export interface WorkflowRunRow {
-	id: string;
-	workspace_id: string;
-	session_id: string | null;
-	name: string;
-	status: WorkflowStatus;
-	steps_json: string;
-	spec_json?: string | null;
-	current_step: number;
-	output_json: string | null;
-	error: string | null;
-	started_at: number;
-	ended_at: number | null;
 }
 
 export interface WorkspaceRow {
@@ -276,29 +230,6 @@ export interface OpsEdgeRow {
 	relation: string;
 	label: string;
 	created_at: number;
-}
-
-export interface CapabilityItemPatch {
-	source_node_id?: string | null;
-	kind?: CapabilityKind;
-	holder?: string;
-	verb?: string;
-	object?: string;
-	value_summary?: string;
-	evidence?: string;
-	verified?: boolean | number;
-	pinned?: boolean | number;
-	status?: CapabilityStatus;
-}
-
-export interface CoverageFrontierPatch {
-	surface?: string;
-	risk_area?: string;
-	vector?: string;
-	actor?: string;
-	state?: FrontierState;
-	linked_node_id?: string | null;
-	notes?: string;
 }
 
 export interface ZombieRecoverySummary {

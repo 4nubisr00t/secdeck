@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { Api, Model } from "@mariozechner/pi-ai";
@@ -73,8 +74,8 @@ export function getSharedKeyPoolWatchdog(): KeyPoolWatchdog {
 				// Watchdog logs are already sanitized (provider/model/keyIndex only; never key material).
 				try {
 					console.warn(line);
-				} catch {
-					/* ignore */
+				} catch (err) {
+					ignoreExpectedError("provider-manager: watchdog logger failed", err);
 				}
 			},
 		});
@@ -322,8 +323,8 @@ function writeProbeStatus(providerId: string, status: ProviderProbeStatus | null
 			map[id] = status;
 		}
 		setAppSetting(PROVIDER_PROBE_STATUS_KEY, map);
-	} catch {
-		/* best-effort persistence */
+	} catch (err) {
+		console.warn("[provider-manager] failed to persist provider probe status", err instanceof Error ? err.message : String(err));
 	}
 }
 
@@ -355,8 +356,8 @@ function writeModelsCacheEntry(providerId: string, models: CatalogModelDef[]): n
 	try {
 		fs.mkdirSync(path.dirname(MODELS_CACHE_FILE), { recursive: true });
 		fs.writeFileSync(MODELS_CACHE_FILE, JSON.stringify(cache, null, 2), "utf8");
-	} catch {
-		/* best-effort cache persistence */
+	} catch (err) {
+		console.warn("[provider-manager] failed to write models cache", err instanceof Error ? err.message : String(err));
 	}
 	return fetchedAt;
 }
@@ -442,8 +443,8 @@ export class ProviderManager {
 		if (!apiKey) {
 			try {
 				apiKey = sanitizeApiKey((await authStorage.getApiKey(id)) || (await modelRegistry.getApiKeyForProvider(id)));
-			} catch {
-				/* ignore missing auth lookup */
+			} catch (err) {
+				ignoreExpectedError("provider-manager: auth lookup unavailable", err);
 			}
 		}
 
@@ -1105,8 +1106,8 @@ export class ProviderManager {
 						return { ok: true, source: "remote", fetchedAt, models };
 					}
 				}
-			} catch {
-				/* fall through to registry + curated defaults waterfall */
+			} catch (err) {
+				console.warn("[provider-manager] remote model fetch failed; falling back to registry/defaults", err instanceof Error ? err.message : String(err));
 			}
 		}
 
@@ -1231,8 +1232,8 @@ export class ProviderManager {
 
 		try {
 			authStorage.reload();
-		} catch {
-			/* ignore credential reload errors; runtime keys are re-applied below */
+		} catch (err) {
+			console.warn("[provider-manager] authStorage reload failed before re-applying runtime keys", err instanceof Error ? err.message : String(err));
 		}
 		this.applyToRegistry(authStorage, modelRegistry);
 		modelRegistry.refresh();

@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import * as fs from "node:fs";
 import { type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
@@ -292,8 +293,8 @@ export function buildDynamicToolSearch(opts: {
 					if (spilledPath && fs.existsSync(spilledPath)) {
 						try {
 							sourceText = fs.readFileSync(spilledPath, "utf8");
-						} catch {
-							/* fall back to inline text */
+						} catch (err) {
+							ignoreExpectedError("tool-search: spilled file unreadable; falling back to inline text", err);
 						}
 					}
 					const filtered = filterToolOutputText(sourceText, filterRegex);

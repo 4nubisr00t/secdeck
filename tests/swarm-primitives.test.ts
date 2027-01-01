@@ -3,8 +3,6 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test, { after } from "node:test";
-import { type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
-import { Type } from "typebox";
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "secdeck-swarm-prim-test-"));
 process.env.WORKBENCH_DATA_DIR = path.join(tmpRoot, "data");
@@ -181,70 +179,15 @@ test("MonitorManager stays silent when stdout is unchanged (0 wakeups) and wakes
 	coordinator.stop();
 });
 
-test("Strict Coordinator (general) vs Solo (worker) dual topology separates tool surfaces cleanly", () => {
-	assert.equal(agentFactoryMod.isCoordinatorTopology("main", "general"), true);
-	assert.equal(agentFactoryMod.isCoordinatorTopology("main", "worker"), false);
-	assert.equal(agentFactoryMod.isCoordinatorTopology("subagent", "general"), false);
-
-	const makeStub = (name: string): ToolDefinition =>
-		defineTool({
-			name,
-			label: name,
-			description: name,
-			parameters: Type.Object({}),
-			async execute() {
-				return { content: [{ type: "text", text: "ok" }], details: {} };
-			},
-		}) as unknown as ToolDefinition;
-
-	const pool = [
-		"bash",
-		"bg_exec",
-		"bg_status",
-		"bg_stop",
-		"monitor_start",
-		"monitor_list",
-		"monitor_stop",
-		"subagent_spawn",
-		"subagent_fork",
-		"send_message",
-		"interrupt_agent",
-		"list_agents",
-		"peek_agent",
-		"web_search",
-		"web_fetch",
-		"canvas_upsert_node",
-		"skill_search",
-	].map(makeStub);
-
-	// Swarm Coordinator ("general"): retains execution tools (bash/bg_exec) + full worker fleet + monitor direct;
-	// heavy/canvas tools remain deferred while RuntimeGuards enforces soft delegation brake.
-	const coordSplit = agentFactoryMod.partitionWorkspaceCustomTools(pool, {
-		hasTargetSource: false,
-		coordinatorMode: true,
-	});
-	const coordDirect = new Set(coordSplit.directCoreTools.map((t) => t.name));
-	assert.equal(coordDirect.has("bash"), true, "Coordinator retains bash for quick checks & flag submission");
-	assert.equal(coordDirect.has("bg_exec"), true, "Coordinator retains bg_exec for persistent daemons/auto-submitters");
-	assert.equal(coordDirect.has("subagent_spawn"), true);
-	assert.equal(coordDirect.has("subagent_fork"), true);
-	assert.equal(coordDirect.has("send_message"), true);
-	assert.equal(coordDirect.has("interrupt_agent"), true);
-	assert.equal(coordDirect.has("list_agents"), true);
-	assert.equal(coordDirect.has("peek_agent"), true);
-	assert.equal(coordDirect.has("monitor_start"), true);
-	assert.equal(coordDirect.has("canvas_upsert_node"), false);
-
-	// Solo ("worker"): gets foreground bash + bg_exec + canonical tree primitives directly
-	const soloSplit = agentFactoryMod.partitionWorkspaceCustomTools(pool, {
-		hasTargetSource: false,
-		coordinatorMode: false,
-	});
-	const soloDirect = new Set(soloSplit.directCoreTools.map((t) => t.name));
-	assert.equal(soloDirect.has("bash"), true, "Solo mode must have direct foreground bash");
-	assert.equal(soloDirect.has("bg_exec"), true);
-	assert.equal(soloDirect.has("subagent_spawn"), true);
-	assert.equal(soloDirect.has("subagent_fork"), true);
-	assert.equal(soloDirect.has("monitor_start"), false, "Monitor tools stay deferred in Solo mode");
-	assert.equal(soloDirect.has("canvas_upsert_node"), false);
+test("Unified lean tool topology: legacy coordinator/solo dual partition shells are removed", () => {
+	const exportsRecord = agentFactoryMod as unknown as Record<string, unknown>;
+	for (const removed of [
+		"isCoordinatorTopology",
+		"partitionWorkspaceCustomTools",
+		"CORE_DIRECT_TOOL_NAMES",
+		"COORDINATOR_DIRECT_TOOL_NAMES",
+	]) {
+		assert.equal(exportsRecord[removed], undefined, `${removed} must be removed in favor of LEAN_RUNTIME_DIRECT_NAMES`);
+	}
+	assert.equal(typeof exportsRecord.AgentSessionFactory, "function");
 });

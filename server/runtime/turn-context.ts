@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import type { ExtensionFactory } from "@mariozechner/pi-coding-agent";
 import { buildBoardDeltaPrompt } from "../board-protocol.js";
 import { applyEpochObservationMasking, buildCommanderHandoverReminder } from "../compaction-guard.js";
@@ -247,25 +248,13 @@ export function buildEphemeralTurnContext(opts: {
 			.slice(0, 8)
 			.map((n) => `  - [${n.id}] ${n.label} → 人工裁决：${VERDICT_GUIDE[n.human_verdict] || n.human_verdict}`);
 
-		const pinnedCaps = (graph.capabilities ?? [])
-			.filter((c) => c.status === "active")
-			.slice(0, 8)
-			.map((c) => `  - [${c.kind}] ${c.holder} ${c.verb} ${c.object}${c.value_summary ? ` (${c.value_summary})` : ""}`);
-
-		const openFrontier = (graph.frontier ?? [])
-			.filter((f) => f.state === "untested" || f.state === "running")
-			.slice(0, 6)
-			.map((f) => `  - ${f.surface} :: ${f.risk_area}${f.vector ? ` [${f.vector}]` : ""} (${f.state})`);
-
 		const hasSignal =
 			topHumanHints.length > 0 ||
 			humanVerdicts.length > 0 ||
-			pinnedCaps.length > 0 ||
 			activeFindings.length > 0 ||
 			topAssets.length > 0 ||
 			openIntents.length > 0 ||
 			ruledOut.length > 0 ||
-			openFrontier.length > 0 ||
 			Boolean(scope.enabled);
 
 		if (hasSignal) {
@@ -286,12 +275,10 @@ export function buildEphemeralTurnContext(opts: {
 			if (humanVerdicts.length > 0) {
 				lines.push("- **[最高优先级] 画布节点人工裁决**：", ...humanVerdicts);
 			}
-			if (pinnedCaps.length > 0) lines.push("- 已有关键原语：", ...pinnedCaps.slice(0, 6));
 			if (topAssets.length > 0) lines.push("- 已识别资产：", ...topAssets.slice(0, 5));
 			if (activeFindings.length > 0) lines.push("- 已有漏洞/线索：", ...activeFindings.slice(0, 5));
 			if (openIntents.length > 0) lines.push("- 待测意图：", ...openIntents.slice(0, 4));
 			if (ruledOut.length > 0) lines.push("- 已排除死胡同（勿重复）：", ...ruledOut.slice(0, 4));
-			if (openFrontier.length > 0) lines.push("- 未测前沿：", ...openFrontier.slice(0, 4));
 			lines.push("</turn_blackboard_context>");
 			sections.push(lines.join("\n"));
 		}
@@ -314,8 +301,8 @@ export function buildEphemeralTurnContext(opts: {
 		if (pref && typeof pref.webSearchEnabled === "boolean") {
 			webSearchEnabled = pref.webSearchEnabled;
 		}
-	} catch {
-		/* default enabled when setting is absent */
+	} catch (err) {
+		ignoreExpectedError("turn-context: user_preferences read failed; defaulting webSearchEnabled=true", err);
 	}
 	sections.push(
 		webSearchEnabled
@@ -442,8 +429,8 @@ export function createTurnContextExtensionFactory(opts: TurnContextOptions): Ext
 						handoverReminder = buildCommanderHandoverReminder(opts.workspaceRootDir);
 						handoverReminderSent = true;
 					}
-				} catch {
-					/* usage probe is optional */
+				} catch (err) {
+					ignoreExpectedError("turn-context: optional usage probe failed", err);
 				}
 			}
 

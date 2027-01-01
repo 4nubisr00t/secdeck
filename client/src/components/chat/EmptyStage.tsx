@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
-	Crosshair,
 	FileCode2,
 	FolderKanban,
 	ShieldAlert,
@@ -120,23 +119,6 @@ export function EmptyStage({
 
 	const quickStarters = useMemo<QuickStarter[]>(() => {
 		const list: QuickStarter[] = [];
-
-		const openFrontier = (opsGraph?.frontier || []).find(
-			(f) => f.state === "untested" || f.state === "running" || f.state === "vulnerable",
-		);
-		if (openFrontier) {
-			const riskDesc = [openFrontier.risk_area, openFrontier.vector].filter(Boolean).join(" / ");
-			list.push({
-				id: `frontier-${openFrontier.id}`,
-				label: `推进前沿：${openFrontier.surface}`,
-				title: `${riskDesc || "待测攻击面"} · 当前状态 ${openFrontier.state}`,
-				icon: Crosshair,
-				onTrigger: () =>
-					onPickStarter(
-						`继续推进作战黑板中的待测前沿「${openFrontier.surface}」（风险域：${riskDesc || "待定"}，状态：${openFrontier.state}），执行定向验证并更新画布节点与前沿覆盖状态。`,
-					),
-			});
-		}
 
 		const pendingFinding = (opsGraph?.nodes || []).find(
 			(n) =>

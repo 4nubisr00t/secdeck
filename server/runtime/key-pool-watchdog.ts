@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import * as crypto from "node:crypto";
 import { classifyProviderFailure, type ProviderFailureClassification } from "./provider-errors.js";
 
@@ -150,8 +151,8 @@ export class KeyPoolWatchdog {
 		if (this.logs.length > 200) this.logs.splice(0, this.logs.length - 200);
 		try {
 			this.logger(line);
-		} catch {
-			/* ignore logger errors */
+		} catch (err) {
+			ignoreExpectedError("key-pool-watchdog: logger callback threw", err);
 		}
 	}
 

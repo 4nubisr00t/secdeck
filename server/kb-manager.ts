@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -143,8 +144,8 @@ function collectKbFiles(rootDir: string, relBase = "", out: KbFileMeta[] = [], s
 					if (Array.isArray(parsed.tags)) tags = parsed.tags.map((t) => String(t).trim()).filter(Boolean);
 				}
 			}
-		} catch {
-			/* ignore malformed frontmatter */
+		} catch (err) {
+			ignoreExpectedError("kb-manager: malformed frontmatter JSON falls back to defaults", err);
 		}
 		out.push({ sourceId, sourceName, relPath: rel, fullPath: full, title, category, tags, sizeBytes: stat.size });
 	}
@@ -160,8 +161,8 @@ function atomicWriteJson(target: string, value: unknown): void {
 	} catch {
 		try {
 			fs.rmSync(target, { force: true });
-		} catch {
-			/* ignore */
+		} catch (err) {
+			ignoreExpectedError("kb-manager: temp file cleanup before atomic rename", err);
 		}
 		fs.renameSync(tmp, target);
 	}
@@ -360,8 +361,8 @@ export class KbManager {
 						}
 					}
 					if (!snippet && score > 0) snippet = lines.slice(0, 5).join("\n").slice(0, 320);
-				} catch {
-					/* ignore read failure */
+				} catch (err) {
+					console.warn("[kb-manager] failed to read knowledge file during search", err instanceof Error ? err.message : String(err));
 				}
 				if (score > 0) {
 					hits.push({ sourceId: src.id, sourceName: src.name, relPath: file.relPath, title: file.title, category: file.category, tags: file.tags, line: matchLine, snippet, score });

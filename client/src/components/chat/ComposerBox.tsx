@@ -265,7 +265,7 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 			desc: "拉起独立只读 verifier 逐条复核当前发现与代码行号，剔除误报",
 			action: () => {
 				setInput(
-					"请委派只读 verifier 子代理对当前工作区 OpsGraph 中的全部疑似漏洞（hypothesis / verified_poc）与关键源码行号进行独立复核，剔除误报并更新 ops_finding_upsert 状态。",
+					"请委派只读 verifier 子代理对当前工作区 OpsGraph 中的全部疑似漏洞（hypothesis / verified_poc）与关键源码行号进行独立复核，剔除误报并通过 board_commit_fact（dead_end / closure_state=ruled_out）回写复核结论。",
 				);
 				setDraftChip(null);
 				setAutoDismissed(false);

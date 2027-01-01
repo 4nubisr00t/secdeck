@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import type { createNodeWebSocket } from "@hono/node-ws";
 import type { Hono } from "hono";
@@ -37,8 +38,8 @@ export function registerWebSocketRoutes(
 					const sendJson = (payload: unknown) => {
 						try {
 							ws.send(JSON.stringify(payload));
-						} catch {
-							/* ignore closed socket */
+						} catch (err) {
+							ignoreExpectedError("ws-routes: send on closed websocket", err);
 						}
 					};
 
@@ -155,8 +156,8 @@ export function registerWebSocketRoutes(
 									const unsubWs = runtime.eventBus.subscribeWorkspace(targetWsId, (ev) => {
 										try {
 											ws.send(JSON.stringify(ev));
-										} catch {
-											/* ignore */
+										} catch (err) {
+											ignoreExpectedError("ws-routes: workspace event send on closed websocket", err);
 										}
 									});
 									extraWorkspaceUnsubs.set(targetWsId, unsubWs);
@@ -228,16 +229,16 @@ export function registerWebSocketRoutes(
 						onData: (data) => {
 							try {
 								ws.send(JSON.stringify({ type: "data", data }));
-							} catch {
-								/* ignore */
+							} catch (err) {
+								ignoreExpectedError("ws-routes: stream data send on closed websocket", err);
 							}
 						},
 						onExit: (code) => {
 							try {
 								ws.send(JSON.stringify({ type: "exit", code }));
 								ws.close();
-							} catch {
-								/* ignore */
+							} catch (err) {
+								ignoreExpectedError("ws-routes: exit message send on closed websocket", err);
 							}
 						},
 					})
@@ -257,8 +258,8 @@ export function registerWebSocketRoutes(
 									}),
 								);
 								ws.close();
-							} catch {
-								/* ignore */
+							} catch (err) {
+								ignoreExpectedError("ws-routes: error message send on closed websocket", err);
 							}
 						});
 				},
@@ -276,8 +277,8 @@ export function registerWebSocketRoutes(
 						} else if (msg.type === "resize" && typeof msg.cols === "number" && typeof msg.rows === "number") {
 							handle.resize(msg.cols, msg.rows);
 						}
-					} catch {
-						/* ignore */
+					} catch (err) {
+						console.warn("[ws-routes] failed to handle client websocket message", err instanceof Error ? err.message : String(err));
 					}
 				},
 				onClose() {

@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -70,8 +71,8 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 				const driveRoot = `${String.fromCharCode(code)}:\\`;
 				try {
 					if (fs.existsSync(driveRoot)) drives.push(driveRoot);
-				} catch {
-					/* ignore inaccessible drive */
+				} catch (err) {
+					ignoreExpectedError("workspaces-routes: inaccessible drive probe", err);
 				}
 			}
 		}
@@ -89,8 +90,8 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 					seenQuick.add(key);
 					quickPaths.push({ label, path: resolved });
 				}
-			} catch {
-				/* ignore */
+			} catch (err) {
+				ignoreExpectedError("workspaces-routes: quick path resolution failed", err);
 			}
 		};
 		pushQuick("主目录", homePath);
@@ -125,8 +126,8 @@ export function registerWorkspaceRoutes(app: Hono, ctx: RouteContext): void {
 				try {
 					hasSecdeck = fs.existsSync(path.join(full, ".secdeck"));
 					hasGit = fs.existsSync(path.join(full, ".git"));
-				} catch {
-					/* ignore permission errors */
+				} catch (err) {
+					ignoreExpectedError("workspaces-routes: directory probe permission denied", err);
 				}
 				entries.push({ name: entry.name, path: full, hasSecdeck, hasGit });
 			}

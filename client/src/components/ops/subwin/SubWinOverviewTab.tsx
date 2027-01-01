@@ -1,12 +1,10 @@
 import {
-	Braces,
 	Check,
 	CircleX,
 	Copy,
 	FileText,
 	GitBranch,
 	MapPin,
-	MessageSquare,
 	SkipForward,
 	Terminal,
 } from "lucide-react";
@@ -23,7 +21,6 @@ interface SubWinOverviewTabProps {
 	currentVerdict: HumanVerdict;
 	isLive: boolean;
 	onVerdictUpdated: (verdict: HumanVerdict) => void;
-	onJumpTab: (tab: "overview" | "dual" | "session") => void;
 	loadSession: (silent: boolean) => Promise<void>;
 	refreshOpsGraph: () => Promise<void>;
 	showToast: (msg: string) => void;
@@ -75,7 +72,6 @@ export function SubWinOverviewTab({
 	currentVerdict,
 	isLive,
 	onVerdictUpdated,
-	onJumpTab,
 	loadSession,
 	refreshOpsGraph,
 	showToast,
@@ -99,11 +95,6 @@ export function SubWinOverviewTab({
 	const sourceRef = typeof payload?.source_ref === "string" ? payload.source_ref.trim() : "";
 	const capabilityGained =
 		typeof payload?.capability_gained === "string" ? payload.capability_gained.trim() : "";
-	const hasDualCode = Boolean(
-		(typeof payload?.raw_pseudocode === "string" && payload.raw_pseudocode.trim()) ||
-			(typeof payload?.cleaned_code === "string" && payload.cleaned_code.trim()) ||
-			(typeof payload?.raw_asm === "string" && payload.raw_asm.trim()),
-	);
 
 	async function handleQuickVerdict(verdict: HumanVerdict) {
 		if (verdictBusy) return;
@@ -281,19 +272,13 @@ export function SubWinOverviewTab({
 			</section>
 
 			{/* 4. Quick Technical Evidence & Dual-track Shortcut */}
-			{(hasDualCode || reproCmd || sourceRef || capabilityGained) ? (
+			{(reproCmd || sourceRef || capabilityGained) ? (
 				<section className="node-overview-evidence-card">
 					<div className="node-overview-section-head">
 						<span className="node-overview-section-label" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
 							<Terminal size={12} strokeWidth={1.8} aria-hidden="true" />
 							<span>附带技术证据</span>
 						</span>
-						{hasDualCode ? (
-							<button type="button" className="btn-xs" onClick={() => onJumpTab("dual")}>
-								<Braces size={11} strokeWidth={1.8} aria-hidden="true" />
-								<span>双轨代码对照 →</span>
-							</button>
-						) : null}
 					</div>
 					{capabilityGained ? (
 						<div className="node-overview-kv">
@@ -329,10 +314,6 @@ export function SubWinOverviewTab({
 						>
 							<GitBranch size={11} strokeWidth={1.8} aria-hidden="true" />
 							<span>{deepDiveBusy ? "路由中…" : "请 Leader 拆分支深挖"}</span>
-						</button>
-						<button type="button" className="btn-xs" onClick={() => onJumpTab("session")}>
-							<MessageSquare size={11} strokeWidth={1.8} aria-hidden="true" />
-							<span>分支日志</span>
 						</button>
 					</div>
 				</div>

@@ -750,7 +750,7 @@ test("Session isolation prevents cross-session Hint/node bleed, Hint toggle work
 	assert.doesNotMatch(filteredRes.content[0].text, /filler_challenge_10/);
 });
 
-test("Global shared MCP inheritance across folders + workspace override + purified canvas_* tool backbone", async () => {
+test("Global shared MCP inheritance across folders + workspace override + retired legacy write-graph tool factory", async () => {
 	// 1. Create a second workspace folder and verify global MCP is inherited automatically
 	const wsB = dbMod.insertWorkspace({
 		name: "Folder B Test",
@@ -794,15 +794,25 @@ test("Global shared MCP inheritance across folders + workspace override + purifi
 		dbMod.deleteWorkspaceRow(wsB.id);
 	}
 
-	// 2. Purified live canvas tool backbone omits the 6 redundant legacy ops_* tools
-	const leanTools = runtime.opsGraph.createTools(defaultWs.id, () => {}, "ses_clean", {
-		includeLegacyOps: false,
-	});
-	const names = leanTools.map((t) => t.name);
-	assert.ok(names.includes("canvas_upsert_node"));
-	assert.ok(names.includes("canvas_record_capability"));
-	assert.ok(names.includes("canvas_update_frontier"));
-	assert.ok(names.includes("ops_scope_get"));
-	assert.equal(names.includes("ops_asset_upsert"), false, "Legacy duplicate ops_asset_upsert must be omitted in lean mode");
-	assert.equal(names.includes("ops_finding_upsert"), false, "Legacy duplicate ops_finding_upsert must be omitted in lean mode");
+	// 2. Retired legacy write-graph tool factory must be gone; board_* is the only writer surface.
+	assert.equal(typeof (runtime.opsGraph as unknown as Record<string, unknown>).createTools, "undefined");
+	assert.equal(typeof (runtime.opsGraph as unknown as Record<string, unknown>).createExtensionFactory, "undefined");
+	const removedEndpoints = [
+		["GET", `/api/workspaces/${defaultWs.id}/ops/capabilities`],
+		["GET", `/api/workspaces/${defaultWs.id}/ops/frontier`],
+		["POST", `/api/workspaces/${defaultWs.id}/ops/ingest-output`],
+	] as const;
+	for (const [method, url] of removedEndpoints) {
+		const res = await app.request(url, { method, headers: { host: "127.0.0.1:4100", "content-type": "application/json" }, body: method === "POST" ? "{}" : undefined });
+		if (method === "POST") {
+			assert.equal(res.status, 404, `${method} ${url} must be removed`);
+		} else {
+			// Unknown GET paths may fall through to the SPA index.html; an API JSON payload must never come back.
+			const contentType = res.headers.get("content-type") || "";
+			const body = await res.text();
+			assert.equal(contentType.includes("application/json"), false, `${method} ${url} must not return API JSON`);
+			assert.equal(body.includes('"capabilities"'), false);
+			assert.equal(body.includes('"frontier"'), false);
+		}
+	}
 });

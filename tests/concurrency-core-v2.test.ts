@@ -215,7 +215,7 @@ test("WorkspaceEventBus: monotonic seq, sinceSeq incremental replay, and overflo
 	unsub();
 });
 
-test("applyOpsGraphDelta: patches nodes, edges, capabilities, frontier, phase & recomputes stats", () => {
+test("applyOpsGraphDelta: patches nodes, edges, phase & recomputes stats", () => {
 	const base = {
 		scope: {
 			enabled: true,
@@ -282,60 +282,26 @@ test("applyOpsGraphDelta: patches nodes, edges, capabilities, frontier, phase & 
 			findingsHypothesis: 1,
 			reportsTotal: 0,
 		},
-		capabilities: [],
-		frontier: [],
 	};
 
 	const afterVerdict = deltaMod.applyOpsGraphDelta(base, {
 		phase: "exploitation",
 		upsertNodes: [{ ...base.nodes[1], status: "confirmed", human_verdict: "confirmed" }],
-		upsertCapabilities: [
-			{
-				id: "cap_1",
-				workspace_id: "ws1",
-				source_node_id: "n2",
-				kind: "credential",
-				holder: "admin",
-				verb: "login",
-				object: "/admin",
-				value_summary: "jwt",
-				evidence: "ok",
-				verified: 1,
-				pinned: 1,
-				status: "active",
-				created_at: 1,
-				updated_at: 1,
-			},
-		],
-		upsertFrontier: [
-			{
-				id: "fr_1",
-				workspace_id: "ws1",
-				surface: "/api",
-				risk_area: "sqli",
-				vector: "id",
-				actor: "anon",
-				state: "untested",
-				linked_node_id: null,
-				notes: "",
-				updated_at: 1,
-			},
-		],
 	});
 	assert.equal(afterVerdict.currentPhase, "exploitation");
 	assert.equal(afterVerdict.stats.findingsConfirmed, 1);
 	assert.equal(afterVerdict.stats.humanConfirmed, 1);
-	assert.equal(afterVerdict.stats.capabilitiesActive, 1);
-	assert.equal(afterVerdict.stats.frontierOpen, 1);
+	assert.equal("capabilitiesActive" in afterVerdict.stats, false);
+	assert.equal("frontierOpen" in afterVerdict.stats, false);
+	assert.equal("capabilities" in afterVerdict, false);
+	assert.equal("frontier" in afterVerdict, false);
 
 	const afterDelete = deltaMod.applyOpsGraphDelta(afterVerdict, {
 		removeNodeIds: ["n2"],
-		removeCapabilityIds: ["cap_1"],
 	});
 	assert.equal(afterDelete.nodes.length, 1);
 	assert.equal(afterDelete.edges.length, 0, "deleting node must cascade-remove incident edges");
-	assert.equal(afterDelete.capabilities?.length, 0);
-	assert.equal(afterDelete.stats.capabilitiesActive, 0);
+	assert.equal("capabilities" in afterDelete, false);
 });
 
 // ── 4. Per-run scratch isolation & Multi-BrowserContext keying ──

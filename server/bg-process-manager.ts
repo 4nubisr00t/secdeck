@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import { type ChildProcess, spawn } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -62,8 +63,8 @@ function killProcessTree(pid: number): void {
 		} catch {
 			try {
 				process.kill(pid, "SIGKILL");
-			} catch {
-				/* ignore */
+			} catch (err) {
+				ignoreExpectedError("bg-process: SIGKILL fallback for already-exited job", err);
 			}
 		}
 		return;
@@ -73,8 +74,8 @@ function killProcessTree(pid: number): void {
 	} catch {
 		try {
 			process.kill(pid, "SIGKILL");
-		} catch {
-			/* ignore */
+		} catch (err) {
+			ignoreExpectedError("bg-process: SIGKILL fallback for already-exited job", err);
 		}
 	}
 }
@@ -234,8 +235,8 @@ export class BgProcessManager {
 			rec.summary.bytesCaptured += chunk.byteLength;
 			try {
 				rec.logStream?.write(chunk);
-			} catch {
-				/* ignore log write errors */
+			} catch (err) {
+				console.warn("[bg-process] log stream write failed", err instanceof Error ? err.message : String(err));
 			}
 			rec.tailBuffer += text;
 			if (rec.tailBuffer.length > MAX_TAIL_BUFFER_CHARS) {
@@ -280,8 +281,8 @@ export class BgProcessManager {
 			}
 			try {
 				rec.logStream?.end();
-			} catch {
-				/* ignore */
+			} catch (err) {
+				ignoreExpectedError("bg-process: closing job log stream", err);
 			}
 			rec.logStream = null;
 			rec.child = null;
@@ -379,8 +380,8 @@ export class BgProcessManager {
 			}
 			try {
 				rec.logStream?.end();
-			} catch {
-				/* ignore */
+			} catch (err) {
+				ignoreExpectedError("bg-process: closing job log stream", err);
 			}
 			this.jobs.delete(id);
 		}
@@ -395,8 +396,8 @@ export class BgProcessManager {
 			}
 			try {
 				rec.logStream?.end();
-			} catch {
-				/* ignore */
+			} catch (err) {
+				ignoreExpectedError("bg-process: closing job log stream", err);
 			}
 			this.jobs.delete(id);
 		}

@@ -2,7 +2,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import type { SessionManager, ToolDefinition } from "@mariozechner/pi-coding-agent";
-import { applyWorkerStructuredReportToBoard, parseWorkerStructuredReport } from "../board-protocol.js";
 import {
 	type SubagentRunRow,
 	type WorkspaceRow,
@@ -18,11 +17,9 @@ import type { DeferredResultCoordinator } from "../deferred-coordinator.js";
 import { recordToolExecutionReceipt } from "../runtime/evidence-gate.js";
 import { classifyProviderFailure, sanitizeProviderMessage } from "../runtime/provider-errors.js";
 import { sharedRunScheduler } from "../runtime/run-scheduler.js";
-import { autoIngestSecurityToolOutput } from "../runtime/tool-output-parsers.js";
 import { RunTraceRecorder } from "../runtime/trace-recorder.js";
 import type { SkillTier } from "../skill-registry.js";
 import { parseNodeMeta } from "./board-mirror.js";
-import { OpsGraphManager } from "../ops-graph.js";
 import {
 	type ActiveNodeHandle,
 	emptyUsage,
@@ -112,8 +109,8 @@ function renderCompletionReport(
 				}
 			};
 			walk(workingDir, 0);
-		} catch {
-			/* ignore */
+		} catch (err) {
+			console.warn("[run-session] artifact scan of working dir failed", err instanceof Error ? err.message : String(err));
 		}
 	}
 	const normalize = (nodes: OpsNodeRow[]) =>
@@ -276,13 +273,6 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 					const resultObj = (ev as { result?: { content?: Array<{ text?: string }>; details?: Record<string, unknown> } }).result;
 					const outText = Array.isArray(resultObj?.content) ? resultObj!.content.map((c) => c?.text || "").join("\n") : "";
 					recordToolExecutionReceipt({ workspaceId: ws.id, sessionId: options.parentSessionId, runId: runRow.id, toolName, outputText: outText, isError });
-					if (!isError && toolName === "bash" && outText.length > 20) {
-						const ingested = autoIngestSecurityToolOutput({ workspaceId: ws.id, stdout: outText });
-						if (ingested.nodesUpserted > 0) {
-							trace.append({ kind: "auto_ingest", toolName, detail: { nodesUpserted: ingested.nodesUpserted } });
-							emitGraphUpdated(deps, ws.id);
-						}
-					}
 					deps.emitToParent({ type: "subagent_progress", runId: runRow.id, role, eventType: ev.type, toolName });
 				}
 				const streamEvent = buildBranchStreamEvent(ws.id, nodeId, runRow.id, ev);
@@ -353,26 +343,7 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 						? "aborted"
 						: "completed";
 				settledStatus = finalStatus;
-				let summary = rawSummary;
-				const parsedReport = parseWorkerStructuredReport(rawSummary);
-				if (parsedReport) {
-					const boardRes = applyWorkerStructuredReportToBoard({
-						workspaceId: ws.id,
-						sessionId: options.parentSessionId,
-						parentNodeId: nodeId,
-						ownerLeaderId: options.parentSessionId,
-						runId: runRow.id,
-						role,
-						report: parsedReport,
-						opsGraph: new OpsGraphManager(),
-					});
-					if (boardRes.proposals.length > 0) {
-						const proposalLines = boardRes.proposals.map(
-							(p, idx) => `${idx + 1}. [${p.action || "split_worker"}${p.domain ? ` / ${p.domain}` : ""}] ${p.title}${p.rationale ? ` — ${p.rationale}` : ""}`,
-						);
-						summary = `${rawSummary}\n\n[Board 已自动落盘: Facts=${boardRes.appliedFacts}, Artifacts=${boardRes.appliedArtifacts}, DeadEnds=${boardRes.appliedDeadEnds}, rev=${boardRes.boardRev}]\n[Worker 启发提案 next_proposals]\n${proposalLines.join("\n")}`;
-					}
-				}
+				const summary = rawSummary;
 				snapshotUsage();
 				trace.append({ kind: "run_end", isError: finalStatus !== "completed" });
 				const updated = updateSubagentRun(runRow.id, {
@@ -414,8 +385,8 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 							model: childSession.model?.id ?? runRow.model,
 							error: err,
 						})) as typeof rotation;
-					} catch {
-						/* rotation callback is best-effort */
+					} catch (err) {
+						console.warn("[run-session] provider failure rotation callback failed", err instanceof Error ? err.message : String(err));
 					}
 				}
 				const errMsg = sanitizeProviderMessage(err instanceof Error ? err.message : err);
@@ -480,16 +451,16 @@ async function deliverCompletionReport(deps: SubagentRunnerDeps, run: SubagentRu
 		try {
 			await nearest.active.steer(report);
 			return;
-		} catch {
-			/* fall through to root wake */
+		} catch (err) {
+			console.warn("[run-session] steering active ancestor failed; falling back to root wake", err instanceof Error ? err.message : String(err));
 		}
 	}
 	if (deps.wakeSession) {
 		try {
 			await deps.wakeSession(run.parent_session_id, report);
 			return;
-		} catch {
-			/* fall through to event */
+		} catch (err) {
+			console.warn("[run-session] waking parent session failed; falling back to completion event", err instanceof Error ? err.message : String(err));
 		}
 	}
 	deps.emitToParent({ type: "subagent_completion_report", run, report });

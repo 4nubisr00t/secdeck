@@ -2,32 +2,21 @@ import * as crypto from "node:crypto";
 import type { Hono } from "hono";
 import { resolveCanvasHintCommandChain } from "../board-protocol.js";
 import {
-	type CapabilityItemPatch,
 	type WorkspaceRow,
 	appendOpsNodeHint,
-	deleteCapabilityItem,
-	getCapabilityItemById,
-	getFrontierCellById,
 	getOpsNodeById,
 	getSessionById,
 	getWorkspaceById,
-	listCapabilitiesByWorkspace,
-	listFrontierByWorkspace,
 	listSessionsByWorkspace,
 	setOpsGroupCollapsed,
 	setOpsNodeGroup,
 	setOpsNodeHintActive,
 	setOpsNodeVerdict,
-	updateCapabilityItem,
-	updateFrontierCell,
-	upsertCapabilityItem,
-	upsertFrontierCell,
 	upsertOpsEdge,
 	upsertOpsNode,
 } from "../db.js";
 import { buildBranchProjection } from "../graph-projection.js";
 import { type OpsNodeType, isPentestPhase } from "../ops-graph.js";
-import { autoIngestSecurityToolOutput } from "../runtime/tool-output-parsers.js";
 import {
 	type SubagentRunnerDeps,
 	continueNodeSubSession,
@@ -35,35 +24,10 @@ import {
 	launchNodeBranchSubagent,
 	steerNodeSubagent,
 } from "../subagent-runner.js";
-import type {
-	CapabilityKind,
-	CapabilityStatus,
-	FrontierState,
-	HumanVerdict,
-	SubagentSpawnMode,
-} from "../types-canvas.js";
+import type { HumanVerdict, SubagentSpawnMode } from "../types-canvas.js";
 import type { RouteContext } from "./context.js";
 
 const VALID_HUMAN_VERDICTS = new Set<HumanVerdict>(["unreviewed", "confirmed", "refuted", "waived"]);
-const VALID_CAPABILITY_KINDS = new Set<CapabilityKind>([
-	"credential",
-	"session",
-	"key",
-	"offset",
-	"primitive",
-	"endpoint",
-	"symbol",
-	"other",
-]);
-const VALID_CAPABILITY_STATUSES = new Set<CapabilityStatus>(["active", "revoked"]);
-const VALID_FRONTIER_STATES = new Set<FrontierState>([
-	"untested",
-	"running",
-	"verified_clean",
-	"vulnerable",
-	"out_of_scope",
-	"waived",
-]);
 const VALID_SPAWN_MODES = new Set<SubagentSpawnMode>([
 	"spawn",
 	"fork",
@@ -713,241 +677,5 @@ export function registerOpsRoutes(app: Hono, ctx: RouteContext): void {
 		}
 		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
 		return c.json({ ok: true, group: updated, graph });
-	});
-
-	// ── Capability Ledger ──
-
-	app.get("/api/workspaces/:id/ops/capabilities", (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		return c.json({ capabilities: listCapabilitiesByWorkspace(ws.id) });
-	});
-
-	app.post("/api/workspaces/:id/ops/capabilities", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const body = (await c.req.json().catch(() => ({}))) as {
-			kind?: string;
-			holder?: string;
-			verb?: string;
-			object?: string;
-			value_summary?: string;
-			evidence?: string;
-			source_node_id?: string | null;
-			verified?: boolean;
-			pinned?: boolean;
-			status?: string;
-		};
-		if (!body.kind || !VALID_CAPABILITY_KINDS.has(body.kind as CapabilityKind)) {
-			return c.json(
-				{ error: "Invalid kind. Allowed: credential, session, key, offset, primitive, endpoint, symbol, other" },
-				400,
-			);
-		}
-		if (!body.holder?.trim() || !body.verb?.trim() || !body.object?.trim()) {
-			return c.json({ error: "holder, verb and object are required" }, 400);
-		}
-		if (body.status !== undefined && !VALID_CAPABILITY_STATUSES.has(body.status as CapabilityStatus)) {
-			return c.json({ error: "Invalid status. Allowed: active, revoked" }, 400);
-		}
-		const capability = upsertCapabilityItem({
-			workspace_id: ws.id,
-			kind: body.kind as CapabilityKind,
-			holder: body.holder.trim(),
-			verb: body.verb.trim(),
-			object: body.object.trim(),
-			value_summary: body.value_summary ?? "",
-			evidence: body.evidence ?? "",
-			source_node_id: body.source_node_id ?? null,
-			verified: body.verified,
-			pinned: body.pinned,
-			status: body.status as CapabilityStatus | undefined,
-		});
-		runtime.broadcastWorkspaceDelta(ws.id, { upsertCapabilities: [capability] });
-		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
-		return c.json({ capability, capabilities: listCapabilitiesByWorkspace(ws.id), graph }, 201);
-	});
-
-	app.patch("/api/workspaces/:id/ops/capabilities/:capId", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const existing = getCapabilityItemById(c.req.param("capId"));
-		if (!existing || existing.workspace_id !== ws.id) {
-			return c.json({ error: "Capability not found" }, 404);
-		}
-		const body = (await c.req.json().catch(() => ({}))) as {
-			source_node_id?: string | null;
-			kind?: string;
-			holder?: string;
-			verb?: string;
-			object?: string;
-			value_summary?: string;
-			evidence?: string;
-			verified?: boolean;
-			pinned?: boolean;
-			status?: string;
-		};
-		const patch: CapabilityItemPatch = {};
-		if (body.source_node_id !== undefined) patch.source_node_id = body.source_node_id;
-		if (body.kind !== undefined) {
-			if (!VALID_CAPABILITY_KINDS.has(body.kind as CapabilityKind)) {
-				return c.json({ error: "Invalid kind" }, 400);
-			}
-			patch.kind = body.kind as CapabilityKind;
-		}
-		if (body.holder !== undefined) patch.holder = String(body.holder);
-		if (body.verb !== undefined) patch.verb = String(body.verb);
-		if (body.object !== undefined) patch.object = String(body.object);
-		if (body.value_summary !== undefined) patch.value_summary = String(body.value_summary);
-		if (body.evidence !== undefined) patch.evidence = String(body.evidence);
-		if (body.verified !== undefined) patch.verified = body.verified ? 1 : 0;
-		if (body.pinned !== undefined) patch.pinned = body.pinned ? 1 : 0;
-		if (body.status !== undefined) {
-			if (!VALID_CAPABILITY_STATUSES.has(body.status as CapabilityStatus)) {
-				return c.json({ error: "Invalid status" }, 400);
-			}
-			patch.status = body.status as CapabilityStatus;
-		}
-		const capability = updateCapabilityItem(existing.id, patch);
-		if (capability) {
-			runtime.broadcastWorkspaceDelta(ws.id, { upsertCapabilities: [capability] });
-		}
-		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
-		return c.json({ ok: true, capability, graph });
-	});
-
-	app.delete("/api/workspaces/:id/ops/capabilities/:capId", (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const existing = getCapabilityItemById(c.req.param("capId"));
-		if (!existing || existing.workspace_id !== ws.id) {
-			return c.json({ error: "Capability not found" }, 404);
-		}
-		const ok = deleteCapabilityItem(existing.id);
-		if (ok) {
-			runtime.broadcastWorkspaceDelta(ws.id, { removeCapabilityIds: [existing.id] });
-		}
-		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
-		return c.json({ ok, graph });
-	});
-
-	// ── Coverage Frontier Matrix ──
-
-	app.get("/api/workspaces/:id/ops/frontier", (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		return c.json({ frontier: listFrontierByWorkspace(ws.id) });
-	});
-
-	app.post("/api/workspaces/:id/ops/frontier", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const body = (await c.req.json().catch(() => ({}))) as {
-			surface?: string;
-			risk_area?: string;
-			vector?: string;
-			actor?: string;
-			state?: string;
-			linked_node_id?: string | null;
-			notes?: string;
-		};
-		if (!body.surface?.trim() || !body.risk_area?.trim()) {
-			return c.json({ error: "surface and risk_area are required" }, 400);
-		}
-		if (body.state !== undefined && !VALID_FRONTIER_STATES.has(body.state as FrontierState)) {
-			return c.json(
-				{ error: "Invalid state. Allowed: untested, running, verified_clean, vulnerable, out_of_scope, waived" },
-				400,
-			);
-		}
-		const cell = upsertFrontierCell({
-			workspace_id: ws.id,
-			surface: body.surface.trim(),
-			risk_area: body.risk_area.trim(),
-			vector: body.vector ?? "",
-			actor: body.actor ?? "",
-			state: body.state as FrontierState | undefined,
-			linked_node_id: body.linked_node_id ?? null,
-			notes: body.notes ?? "",
-		});
-		runtime.broadcastWorkspaceDelta(ws.id, { upsertFrontier: [cell] });
-		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
-		return c.json({ cell, frontier: listFrontierByWorkspace(ws.id), graph }, 201);
-	});
-
-	app.patch("/api/workspaces/:id/ops/frontier/:cellId", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const existing = getFrontierCellById(c.req.param("cellId"));
-		if (!existing || existing.workspace_id !== ws.id) {
-			return c.json({ error: "Frontier cell not found" }, 404);
-		}
-		const body = (await c.req.json().catch(() => ({}))) as {
-			surface?: string;
-			risk_area?: string;
-			vector?: string;
-			actor?: string;
-			state?: string;
-			linked_node_id?: string | null;
-			notes?: string;
-		};
-		const patch: {
-			surface?: string;
-			risk_area?: string;
-			vector?: string;
-			actor?: string;
-			state?: FrontierState;
-			linked_node_id?: string | null;
-			notes?: string;
-		} = {};
-		if (body.surface !== undefined) patch.surface = String(body.surface);
-		if (body.risk_area !== undefined) patch.risk_area = String(body.risk_area);
-		if (body.vector !== undefined) patch.vector = String(body.vector);
-		if (body.actor !== undefined) patch.actor = String(body.actor);
-		if (body.state !== undefined) {
-			if (!VALID_FRONTIER_STATES.has(body.state as FrontierState)) {
-				return c.json({ error: "Invalid state" }, 400);
-			}
-			patch.state = body.state as FrontierState;
-		}
-		if (body.linked_node_id !== undefined) patch.linked_node_id = body.linked_node_id;
-		if (body.notes !== undefined) patch.notes = String(body.notes);
-		const cell = updateFrontierCell(existing.id, patch);
-		if (cell) {
-			runtime.broadcastWorkspaceDelta(ws.id, { upsertFrontier: [cell] });
-		}
-		const graph = runtime.opsGraph.getWorkspaceGraph(ws.id);
-		return c.json({ ok: true, cell, graph });
-	});
-
-	// ── Deterministic CLI Output Parser -> Ops Graph & Frontier Auto-Ingest ──
-
-	app.post("/api/workspaces/:id/ops/ingest-output", async (c) => {
-		const ws = getWorkspaceById(c.req.param("id"));
-		if (!ws) return c.json({ error: "Workspace not found" }, 404);
-		const body = (await c.req.json().catch(() => ({}))) as {
-			toolHint?: string;
-			command?: string;
-			stdout?: string;
-			sessionId?: string | null;
-		};
-		if (!body.stdout || !body.stdout.trim()) {
-			return c.json({ error: "stdout is required" }, 400);
-		}
-		const summary = autoIngestSecurityToolOutput({
-			workspaceId: ws.id,
-			sessionId: body.sessionId ?? null,
-			toolHint: body.toolHint,
-			command: body.command,
-			stdout: body.stdout,
-		});
-		if (summary.nodesUpserted > 0) {
-			broadcastFullGraph(ws.id);
-		}
-		const graph = runtime.opsGraph.getWorkspaceGraph(
-			ws.id,
-			body.sessionId ? { sessionId: body.sessionId, scopeMode: "session" } : undefined,
-		);
-		return c.json({ ok: true, summary, graph });
 	});
 }

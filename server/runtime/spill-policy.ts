@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -118,8 +119,8 @@ function atomicWrite(target: string, content: string, writer?: (p: string, c: st
 	} catch {
 		try {
 			fs.rmSync(target, { force: true });
-		} catch {
-			/* ignore */
+		} catch (err) {
+			ignoreExpectedError("spill-policy: temp file cleanup before atomic rename", err);
 		}
 		fs.renameSync(tmp, target);
 	}
@@ -152,8 +153,8 @@ export class SpillPolicy {
 		this.lastWarning = message;
 		try {
 			this.logger.warn(`spill-policy: ${message}`);
-		} catch {
-			/* ignore logger errors */
+		} catch (err) {
+			ignoreExpectedError("spill-policy: logger callback threw", err);
 		}
 	}
 

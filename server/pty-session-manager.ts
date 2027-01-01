@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import { type ChildProcess, spawn } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
@@ -64,8 +65,8 @@ function killProcessTree(pid: number): void {
 		} catch {
 			try {
 				process.kill(pid, "SIGKILL");
-			} catch {
-				/* ignore */
+			} catch (err) {
+				ignoreExpectedError("pty: SIGKILL fallback for already-exited process", err);
 			}
 		}
 		return;
@@ -75,8 +76,8 @@ function killProcessTree(pid: number): void {
 	} catch {
 		try {
 			process.kill(pid, "SIGKILL");
-		} catch {
-			/* ignore */
+		} catch (err) {
+			ignoreExpectedError("pty: SIGKILL fallback for already-exited process", err);
 		}
 	}
 }
@@ -143,8 +144,8 @@ export class PtySessionManager {
 		for (const fn of item.waiters) {
 			try {
 				fn();
-			} catch {
-				/* ignore */
+			} catch (err) {
+				console.warn("[pty-session-manager] pty waiter callback threw", err instanceof Error ? err.message : String(err));
 			}
 		}
 	}
@@ -505,8 +506,8 @@ export class PtySessionManager {
 		} else if (item.child) {
 			try {
 				item.child.kill("SIGKILL");
-			} catch {
-				/* ignore */
+			} catch (err) {
+				ignoreExpectedError("pty: kill child during cleanup", err);
 			}
 		}
 		if (item.summary.status === "running") {

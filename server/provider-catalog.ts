@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 /**
  * OpenHanako-compatible Provider Presets, 2026 Curated Default Models Catalog,
  * Protocol URL Normalization, Request Header Builders, Live Probing, and
@@ -734,8 +735,8 @@ export function normalizeProviderBaseUrlForApi(params: {
 					parsed.hash = "";
 					return parsed.toString().replace(/\/+$/, "");
 				}
-			} catch {
-				/* keep cleaned base */
+			} catch (err) {
+				ignoreExpectedError("provider-catalog: malformed base URL falls back to cleaned base", err);
 			}
 		}
 		return base;
@@ -833,8 +834,8 @@ async function parseErrorResponse(res: Response): Promise<string> {
 			const text = (await res.text()).trim();
 			if (text) return text.slice(0, 400);
 		}
-	} catch {
-		/* fallback below */
+	} catch (err) {
+		console.warn("[provider-catalog] failed to fetch provider error detail body", err instanceof Error ? err.message : String(err));
 	}
 	return fallback;
 }

@@ -7,7 +7,6 @@ import {
 	RefreshCw,
 	Save,
 	ShieldAlert,
-	Terminal,
 } from "lucide-react";
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
@@ -24,11 +23,9 @@ function formatDuration(ms: number): string {
 
 export function RuntimeTelemetryTab() {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
-	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const models = useWorkbenchStore((s) => s.models);
 	const modelRouting = useWorkbenchStore((s) => s.modelRouting);
 	const setModelRouting = useWorkbenchStore((s) => s.setModelRouting);
-	const setOpsGraph = useWorkbenchStore((s) => s.setOpsGraph);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 
 	const [data, setData] = useState<SchedulerData | null>(null);
@@ -55,11 +52,6 @@ export function RuntimeTelemetryTab() {
 	const [maxTokensStr, setMaxTokensStr] = useState("");
 	const [maxCostStr, setMaxCostStr] = useState("");
 	const [savingBudget, setSavingBudget] = useState(false);
-
-	// Deterministic CLI output parser
-	const [cliToolHint, setCliToolHint] = useState("auto");
-	const [cliRawOutput, setCliRawOutput] = useState("");
-	const [ingesting, setIngesting] = useState(false);
 
 	useEffect(() => {
 		setReasoningModel(modelRouting.reasoningModel || "");
@@ -197,31 +189,6 @@ export function RuntimeTelemetryTab() {
 			showToast(`保存预算失败：${err instanceof Error ? err.message : String(err)}`);
 		} finally {
 			setSavingBudget(false);
-		}
-	}
-
-	async function handleIngestOutput() {
-		if (!activeWsId || !cliRawOutput.trim()) return;
-		setIngesting(true);
-		try {
-			const res = await api.ingestCliOutput(activeWsId, {
-				toolHint: cliToolHint === "auto" ? undefined : cliToolHint,
-				stdout: cliRawOutput,
-				sessionId: activeSessionId,
-			});
-			if (res.graph) setOpsGraph(res.graph);
-			if (res.summary.nodesUpserted === 0) {
-				showToast("未识别到 checksec / nmap / httpx / nuclei 结构化输出");
-			} else {
-				showToast(
-					`[${res.summary.parser}] 自动入图 ${res.summary.nodesUpserted} 个节点、${res.summary.frontierUpserted} 条前沿覆盖`,
-				);
-				setCliRawOutput("");
-			}
-		} catch (err) {
-			showToast(`解析入图失败：${err instanceof Error ? err.message : String(err)}`);
-		} finally {
-			setIngesting(false);
 		}
 	}
 
@@ -599,48 +566,6 @@ export function RuntimeTelemetryTab() {
 						/>
 					</label>
 				</div>
-			</section>
-
-			{/* ── 4. Deterministic CLI Output Quick-Ingest ── */}
-			<section className="settings-section-card">
-				<div className="settings-section-head">
-					<div className="settings-section-title">
-						<span className="settings-section-icon">
-							<Terminal size={14} strokeWidth={1.65} aria-hidden="true" />
-						</span>
-						<span>确定性安全工具输出解析入图（代码驱动）</span>
-					</div>
-					<div className="settings-section-actions">
-						<select
-							className="select-control"
-							style={{ height: 26, fontSize: 11 }}
-							value={cliToolHint}
-							onChange={(e) => setCliToolHint(e.target.value)}
-						>
-							<option value="auto">自动识别 (checksec / nmap / nuclei)</option>
-							<option value="checksec">checksec 保护矩阵</option>
-							<option value="nmap">nmap 端口服务</option>
-							<option value="httpx">httpx 存活资产</option>
-							<option value="nuclei">nuclei 线索信号</option>
-						</select>
-						<button
-							type="button"
-							className="btn-primary btn-xs"
-							onClick={() => void handleIngestOutput()}
-							disabled={!activeWsId || !cliRawOutput.trim() || ingesting}
-						>
-							{ingesting ? "解析中..." : "代码解析并入图"}
-						</button>
-					</div>
-				</div>
-				<textarea
-					className="input-control"
-					rows={4}
-					style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, resize: "vertical" }}
-					placeholder="粘贴 nmap / checksec / httpx / nuclei 原始输出，无需消耗 LLM Token，直接确定性写入画布节点与覆盖面矩阵..."
-					value={cliRawOutput}
-					onChange={(e) => setCliRawOutput(e.target.value)}
-				/>
 			</section>
 
 			{/* ── 5. Run Traces & Prompt Cache Telemetry ── */}

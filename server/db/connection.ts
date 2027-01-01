@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -369,7 +370,7 @@ export function toPlainList<T>(rows: unknown[]): T[] {
 export function closeDatabase(): void {
 	try {
 		db.close();
-	} catch {
-		/* already closed */
+	} catch (err) {
+		ignoreExpectedError("db/connection: database already closed", err);
 	}
 }

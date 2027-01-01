@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
 import {
 	type AgentSession,
@@ -85,8 +86,8 @@ class PiEngineSessionHandle implements EngineSessionHandle {
 	disableBuiltInAutoRetry(): void {
 		try {
 			this.raw.settingsManager.applyOverrides({ retry: { enabled: false } });
-		} catch {
-			/* ignore when override API is unavailable */
+		} catch (err) {
+			ignoreExpectedError("pi-engine-adapter: override API unavailable", err);
 		}
 	}
 
@@ -168,8 +169,8 @@ export class PiEngineAdapter implements AgentEngineAdapter {
 								model: modelInfo?.id,
 								error: err,
 							});
-						} catch {
-							/* rotation callback must never mask the original provider failure */
+						} catch (err) {
+							console.warn("[pi-engine-adapter] provider failure callback threw; keeping original failure", err instanceof Error ? err.message : String(err));
 						}
 					}
 					throw asProviderError(err, (model as { contextWindow?: number } | undefined)?.contextWindow);

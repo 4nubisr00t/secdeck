@@ -5,6 +5,11 @@ import path from "node:path";
 import test from "node:test";
 
 const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "secdeck-websearch-test-"));
+// Isolate SQLite + agent state strictly inside a temp dir (legacy SEC*_DATA_DIR names are not read by config.ts).
+process.env.WORKBENCH_DATA_DIR = path.join(tempRoot, "data");
+process.env.PI_CODING_AGENT_DIR = path.join(tempRoot, "pi-agent");
+fs.mkdirSync(process.env.WORKBENCH_DATA_DIR, { recursive: true });
+fs.mkdirSync(process.env.PI_CODING_AGENT_DIR, { recursive: true });
 process.env.SECDECK_DATA_DIR = tempRoot;
 process.env.SEC_DATA_DIR = tempRoot;
 

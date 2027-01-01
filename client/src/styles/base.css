@@ -10,7 +10,6 @@
 }
 
 html,
-body,
 #root {
   margin: 0;
   padding: 0;
@@ -19,6 +18,10 @@ body,
 }
 
 body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
   overflow: hidden;
   background: var(--bg-canvas);
   color: var(--text);
@@ -31,7 +34,6 @@ body {
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
 }
 
-button,
 input,
 select,
 textarea {
@@ -41,6 +43,9 @@ textarea {
 }
 
 button {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
   cursor: pointer;
 }
 
@@ -103,18 +108,6 @@ textarea:focus-visible {
   display: none !important;
 }
 
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
-
 /* ── Scrollbars (Firefox uses standard props; Chromium uses ::-webkit-scrollbar) ── */
 @supports (-moz-appearance: none) {
   * {
@@ -170,22 +163,6 @@ textarea:focus-visible {
   color: var(--text-secondary);
 }
 
-.text-accent {
-  color: var(--accent);
-}
-
-.text-ok {
-  color: var(--green);
-}
-
-.text-warn {
-  color: var(--amber);
-}
-
-.text-danger {
-  color: var(--danger);
-}
-
 .truncate {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -195,7 +172,6 @@ textarea:focus-visible {
 
 /* ── Shared surfaces & legacy card primitive ─────────────────────────────── */
 .card,
-.surface-card,
 .inspector-card {
   background: var(--bg-surface);
   border: 1px solid var(--border);
@@ -213,7 +189,6 @@ textarea:focus-visible {
 }
 
 .card:hover,
-.surface-card:hover,
 .inspector-card:hover {
   border-color: var(--border-strong);
   box-shadow: var(--surface-highlight), var(--shadow-sm);
@@ -250,7 +225,6 @@ textarea:focus-visible {
 }
 
 /* ── Buttons ─────────────────────────────────────────────────────────────── */
-.btn-primary,
 .btn-secondary,
 .btn-ghost,
 .btn-danger,
@@ -292,6 +266,26 @@ textarea:focus-visible {
 }
 
 .btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  user-select: none;
+  transition: background var(--duration-fast) var(--ease-out),
+    border-color var(--duration-fast) var(--ease-out),
+    color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    filter var(--duration-fast) var(--ease-out),
+    transform var(--duration-instant) var(--ease-out);
   background: var(--accent);
   border-color: var(--accent);
   color: #ffffff;
@@ -410,40 +404,6 @@ textarea:focus-visible {
 }
 
 /* Legacy approval / toggle pills */
-.pill-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border);
-  background: var(--overlay-1);
-  color: var(--text-secondary);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background var(--duration-fast), border-color var(--duration-fast), color var(--duration-fast);
-}
-
-.pill-toggle:hover {
-  border-color: var(--border-strong);
-  color: var(--text);
-}
-
-.pill-toggle.supervised {
-  border-color: rgba(var(--amber-rgb), 0.42);
-  background: rgba(var(--amber-rgb), 0.09);
-  color: var(--amber);
-}
-
-.pill-toggle.auto {
-  border-color: rgba(var(--green-rgb), 0.42);
-  background: rgba(var(--green-rgb), 0.09);
-  color: var(--green);
-}
 
 .toggle-pill.on {
   background: var(--accent-light);
@@ -541,8 +501,7 @@ textarea:focus-visible {
 }
 
 /* ── Badges, Pills, Tags ─────────────────────────────────────────────────── */
-.badge,
-.ui-tag {
+.badge {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -563,48 +522,28 @@ textarea:focus-visible {
   box-shadow: var(--surface-highlight);
 }
 
-.ui-tag {
-  border-radius: var(--radius-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-
-.badge.ok,
-.ui-tag.is-ok,
-.ui-tag.ok {
+.badge.ok {
   color: var(--green);
   border-color: rgba(var(--green-rgb), 0.38);
   background: rgba(var(--green-rgb), 0.1);
 }
 
-.badge.warn,
-.ui-tag.is-warn,
-.ui-tag.warn {
+.badge.warn {
   color: var(--amber);
   border-color: rgba(var(--amber-rgb), 0.4);
   background: rgba(var(--amber-rgb), 0.1);
 }
 
-.badge.danger,
-.ui-tag.is-danger,
-.ui-tag.danger {
+.badge.danger {
   color: var(--danger);
   border-color: rgba(var(--danger-rgb), 0.4);
   background: rgba(var(--danger-rgb), 0.1);
 }
 
-.badge.info,
-.ui-tag.is-info {
+.badge.info {
   color: var(--cyan);
   border-color: rgba(var(--cyan-rgb), 0.38);
   background: rgba(var(--cyan-rgb), 0.1);
-}
-
-.ui-tag.is-accent,
-.ui-tag.accent {
-  color: var(--accent);
-  border-color: rgba(var(--accent-rgb), 0.42);
-  background: var(--accent-light);
 }
 
 .ui-pill {
@@ -653,7 +592,6 @@ textarea:focus-visible {
 .input-control,
 .select-control,
 .textarea-control,
-.topbar-select,
 .code-editor {
   background: var(--bg);
   border: 1px solid var(--border);
@@ -678,6 +616,17 @@ textarea:focus-visible {
 }
 
 .topbar-select {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font-family: var(--font-sans);
+  line-height: 1.4;
+  outline: none;
+  box-shadow: var(--surface-highlight);
+  transition: border-color var(--duration-fast) var(--ease-out),
+    box-shadow var(--duration-fast) var(--ease-out),
+    background var(--duration-fast) var(--ease-out);
   max-width: 195px;
   min-width: 0;
   height: 28px;
@@ -752,16 +701,6 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 /* ── Generic Popover Surface ─────────────────────────────────────────────── */
-.ui-popover {
-  background: var(--bg-elevated);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-popover), var(--surface-highlight);
-  color: var(--text);
-  padding: 6px;
-  z-index: var(--z-popover);
-  animation: pop-in var(--duration-fast) var(--ease-out);
-}
 
 /* ── Modals (guide / folder picker / new session) ────────────────────────── */
 .modal-backdrop {
@@ -805,17 +744,6 @@ input[type="search"]::-webkit-search-cancel-button {
   justify-content: space-between;
   gap: 12px;
   flex-shrink: 0;
-}
-
-.modal-title {
-  margin: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--fs-lg);
-  font-weight: 600;
-  letter-spacing: var(--tracking-tight);
-  color: var(--text);
 }
 
 .guide-modal {
@@ -999,8 +927,7 @@ input[type="search"]::-webkit-search-cancel-button {
   padding: 4px 0;
 }
 
-.cmdk-group-label,
-.cmdk-group-title {
+.cmdk-group-label {
   padding: 5px 8px 3px;
   font-size: 10.5px;
   font-weight: 600;
@@ -1089,7 +1016,6 @@ input[type="search"]::-webkit-search-cancel-button {
   flex-shrink: 0;
 }
 
-.cmdk-kbd,
 .cmdk-kbd-group {
   display: inline-flex;
   align-items: center;
@@ -1098,6 +1024,10 @@ input[type="search"]::-webkit-search-cancel-button {
 }
 
 .cmdk-kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
   height: 18px;
   min-width: 18px;
   padding: 0 5px;
@@ -1364,13 +1294,11 @@ code.hljs {
   .modal-card,
   .toast-bar,
   .cmdk-backdrop,
-  .cmdk-modal,
-  .ui-popover {
+  .cmdk-modal {
     animation: none !important;
   }
 
   .card,
-  .surface-card,
   .inspector-card,
   .btn-primary,
   .btn-secondary,
@@ -1813,8 +1741,7 @@ textarea.input-control {
 
 /* ── Modals, Command Palette & Toast ─────────────────────────────────────── */
 :root:not([data-theme="light"]) .modal-card,
-:root:not([data-theme="light"]) .cmdk-modal,
-:root:not([data-theme="light"]) .ui-popover {
+:root:not([data-theme="light"]) .cmdk-modal {
   border-color: rgba(255, 255, 255, 0.13);
   background: rgba(12, 14, 19, 0.97);
   box-shadow:

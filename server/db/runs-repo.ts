@@ -4,7 +4,6 @@ import type {
 	DeferredTaskRow,
 	SubagentRunRow,
 	SubagentSpawnMode,
-	WorkflowRunRow,
 	ZombieRecoverySummary,
 } from "./types.js";
 
@@ -187,68 +186,6 @@ export function listUndeliveredDeferredTasks(): DeferredTaskRow[] {
 	);
 }
 
-// ── Workflow Runs ──
-
-export function insertWorkflowRun(input: {
-	id?: string;
-	workspace_id: string;
-	session_id?: string | null;
-	name: string;
-	steps_json: string;
-	spec_json?: string | null;
-}): WorkflowRunRow {
-	const id = input.id || `wf_${crypto.randomUUID().slice(0, 10)}`;
-	const now = Date.now();
-	db.prepare(`
-    INSERT INTO workflow_runs (id, workspace_id, session_id, name, status, steps_json, spec_json, current_step, started_at)
-    VALUES (?, ?, ?, ?, 'running', ?, ?, 0, ?)
-  `).run(
-		id,
-		input.workspace_id,
-		input.session_id ?? null,
-		input.name,
-		input.steps_json,
-		input.spec_json ?? null,
-		now,
-	);
-	return getWorkflowRunById(id)!;
-}
-
-export function getWorkflowRunById(id: string): WorkflowRunRow | undefined {
-	return toPlain<WorkflowRunRow>(db.prepare("SELECT * FROM workflow_runs WHERE id = ?").get(id));
-}
-
-export function updateWorkflowRun(
-	id: string,
-	patch: Partial<
-		Pick<WorkflowRunRow, "status" | "steps_json" | "spec_json" | "current_step" | "output_json" | "error" | "ended_at">
-	>,
-): WorkflowRunRow | undefined {
-	const cur = getWorkflowRunById(id);
-	if (!cur) return undefined;
-	db.prepare(`
-    UPDATE workflow_runs
-    SET status = ?, steps_json = ?, spec_json = ?, current_step = ?, output_json = ?, error = ?, ended_at = ?
-    WHERE id = ?
-  `).run(
-		patch.status ?? cur.status,
-		patch.steps_json ?? cur.steps_json,
-		patch.spec_json !== undefined ? patch.spec_json : (cur.spec_json ?? null),
-		patch.current_step ?? cur.current_step,
-		patch.output_json !== undefined ? patch.output_json : cur.output_json,
-		patch.error !== undefined ? patch.error : cur.error,
-		patch.ended_at !== undefined ? patch.ended_at : cur.ended_at,
-		id,
-	);
-	return getWorkflowRunById(id);
-}
-
-export function listWorkflowRunsByWorkspace(workspaceId: string, limit = 30): WorkflowRunRow[] {
-	return toPlainList<WorkflowRunRow>(
-		db.prepare("SELECT * FROM workflow_runs WHERE workspace_id = ? ORDER BY started_at DESC LIMIT ?").all(workspaceId, limit),
-	);
-}
-
 // ── Crash / Restart Zombie Run Recovery ──
 
 export function recoverZombieRuns(now = Date.now()): ZombieRecoverySummary {
@@ -320,8 +257,8 @@ export function recoverZombieRuns(now = Date.now()): ZombieRecoverySummary {
 	} catch (err) {
 		try {
 			db.exec("ROLLBACK");
-		} catch {
-			/* ignore rollback error */
+		} catch (err) {
+			console.warn("[db/runs-repo] transaction rollback failed after error", err instanceof Error ? err.message : String(err));
 		}
 		throw err;
 	}

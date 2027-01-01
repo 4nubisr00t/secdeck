@@ -27,8 +27,8 @@ function loadDotEnv(envPath: string): void {
 				process.env[key] = val;
 			}
 		}
-	} catch {
-		/* ignore malformed .env */
+	} catch (err) {
+		console.warn("[config] ignored malformed .env content", err instanceof Error ? err.message : String(err));
 	}
 }
 

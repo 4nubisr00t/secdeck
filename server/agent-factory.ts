@@ -161,105 +161,6 @@ const LEAN_RUNTIME_DIRECT_NAMES = new Set<string>([
 	"kb_add",
 ]);
 
-export const CORE_DIRECT_TOOL_NAMES = new Set<string>([
-	"read",
-	"write",
-	"edit",
-	"ls",
-	"bash",
-	"grep",
-	"find",
-	"structured_output",
-	"board_commit_fact",
-	"kb_search",
-	"kb_show",
-	"kb_add",
-	"bg_exec",
-	"bg_status",
-	"bg_stop",
-	"pty_start",
-	"pty_send",
-	"pty_read",
-	"pty_stop",
-	"subagent_spawn",
-	"subagent_fork",
-	"send_message",
-	"interrupt_agent",
-	"list_agents",
-	"peek_agent",
-	"board_recall",
-	"board_doc",
-	"load_skill",
-	"web_search",
-	"web_fetch",
-]);
-
-/**
- * Coordinator ("大管家") direct toolset for multi-target Swarm mode (`general`).
- * Retains full execution capability (`bash`, `bg_exec`, `write`, `edit`) alongside recursive
- * tree delegation (`subagent_spawn`, `subagent_fork`, `send_message`, `interrupt_agent`)
- */
-export const COORDINATOR_DIRECT_TOOL_NAMES = new Set<string>([
-	"read",
-	"write",
-	"edit",
-	"ls",
-	"bash",
-	"grep",
-	"find",
-	"board_commit_fact",
-	"kb_search",
-	"kb_show",
-	"kb_add",
-	"subagent_spawn",
-	"subagent_fork",
-	"send_message",
-	"interrupt_agent",
-	"list_agents",
-	"peek_agent",
-	"board_recall",
-	"board_doc",
-	"load_skill",
-	"structured_output",
-	"pty_start",
-	"pty_send",
-	"pty_read",
-	"pty_stop",
-	"bg_exec",
-	"bg_status",
-	"bg_stop",
-	"monitor_start",
-	"monitor_list",
-	"monitor_stop",
-	"web_search",
-	"web_fetch",
-]);
-
-export function isCoordinatorTopology(mode: AgentSessionMode, roleProfileId: string): boolean {
-	return mode === "main" && roleProfileId === "general";
-}
-
-export function partitionWorkspaceCustomTools(
-	allCustomTools: ToolDefinition[],
-	opts: { hasTargetSource: boolean; coordinatorMode?: boolean },
-): { directCoreTools: ToolDefinition[]; deferredDomainTools: ToolDefinition[] } {
-	const coreSet = opts.coordinatorMode ? COORDINATOR_DIRECT_TOOL_NAMES : CORE_DIRECT_TOOL_NAMES;
-	const directCoreTools: ToolDefinition[] = [];
-	const deferredDomainTools: ToolDefinition[] = [];
-	for (const tool of allCustomTools) {
-		const isConditionalDirect =
-			!opts.coordinatorMode &&
-			(tool.name === "http_inspect" ||
-				(opts.hasTargetSource && (tool.name === "source_grep" || tool.name === "source_read")));
-		if (coreSet.has(tool.name) || isConditionalDirect) {
-			directCoreTools.push(tool);
-		} else {
-			deferredDomainTools.push(tool);
-		}
-	}
-	return { directCoreTools, deferredDomainTools };
-}
-
 export class AgentSessionFactory {
 	private readonly engineAdapter: AgentEngineAdapter;
 
@@ -302,8 +203,6 @@ export class AgentSessionFactory {
 		const profile = resolved.profile;
 		const effectiveFocusPacks = resolved.focusPacks.length > 0 ? resolved.focusPacks : undefined;
 
-		// Unified tree doctrine: no Leader/Worker personality or tool-table caste.
-		const isCoordinator = false;
 		const isReadOnly =
 			opts.mode === "main"
 				? false
@@ -493,12 +392,6 @@ export class AgentSessionFactory {
 				}),
 				createBoardRecallTool({ workspaceId: ws.id }),
 				createBoardDocTool({ workspaceId: ws.id }),
-				...this.deps.opsGraph.createTools(
-					ws.id,
-					(ev) => this.deps.broadcastWorkspaceEvent(ws.id, ev),
-					opts.sessionId,
-					{ includeLegacyOps: false },
-				),
 			);
 		}
 		if (toolGroups.has("toolpack")) {
@@ -524,18 +417,11 @@ export class AgentSessionFactory {
 				});
 			}
 		}
-		const { directCoreTools, deferredDomainTools } = partitionWorkspaceCustomTools(customTools, {
-			hasTargetSource: Boolean(ws.target_source_dir?.trim()),
-			coordinatorMode: true,
-		});
-		const leanCoreTools = directCoreTools.filter((t) => LEAN_RUNTIME_DIRECT_NAMES.has(t.name));
-		const leanDeferredTools = [
-			...deferredDomainTools,
-			...directCoreTools.filter((t) => !LEAN_RUNTIME_DIRECT_NAMES.has(t.name)),
-		];
+		const directCoreTools = customTools.filter((t) => LEAN_RUNTIME_DIRECT_NAMES.has(t.name));
+		const deferredDomainTools = customTools.filter((t) => !LEAN_RUNTIME_DIRECT_NAMES.has(t.name));
 		const partitioned = buildDynamicToolSearch({
-			coreTools: [...leanCoreTools, ...lazyMcpTools],
-			deferredTools: leanDeferredTools,
+			coreTools: [...directCoreTools, ...lazyMcpTools],
+			deferredTools: deferredDomainTools,
 		});
 		directToolNameSet = new Set(partitioned.directTools.map((t) => t.name));
 		const finalCustomTools: ToolDefinition[] = [

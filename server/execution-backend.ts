@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -180,8 +181,8 @@ export function findWindowsGitBash(forceRefresh = false): string | null {
 			pushIfSafe(path.join(gitRoot, "bin", "bash.exe"));
 			pushIfSafe(path.join(gitRoot, "usr", "bin", "bash.exe"));
 		}
-	} catch {
-		/* git not on PATH */
+	} catch (err) {
+		ignoreExpectedError("execution-backend: git not on PATH", err);
 	}
 
 	for (const candidate of candidates) {
@@ -190,8 +191,8 @@ export function findWindowsGitBash(forceRefresh = false): string | null {
 				cachedWindowsGitBash = candidate;
 				return candidate;
 			}
-		} catch {
-			/* ignore inaccessible path */
+		} catch (err) {
+			ignoreExpectedError("execution-backend: inaccessible git bash candidate", err);
 		}
 	}
 	cachedWindowsGitBash = null;
@@ -205,8 +206,8 @@ function killWindowsProcessTree(pid: number): void {
 			stdio: "ignore",
 		});
 		proc.unref();
-	} catch {
-		/* ignore */
+	} catch (err) {
+		ignoreExpectedError("execution-backend: best-effort helper process launch", err);
 	}
 }
 
@@ -231,8 +232,8 @@ export function parseExecConfig(ws: Pick<WorkspaceRow, "slug" | "exec_config_jso
 			if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
 				raw = parsed as Partial<ExecBackendConfig>;
 			}
-		} catch {
-			/* ignore malformed config json */
+		} catch (err) {
+			console.warn("[execution-backend] malformed exec_config_json; using defaults", err instanceof Error ? err.message : String(err));
 		}
 	}
 	const safeSlug = ws.slug.replace(/[^a-zA-Z0-9_.-]/g, "-").slice(0, 40) || "workspace";
@@ -418,8 +419,8 @@ function spawnStreamingCommand(
 				} catch {
 					try {
 						child.kill("SIGKILL");
-					} catch {
-						/* ignore */
+					} catch (err) {
+						ignoreExpectedError("execution-backend: SIGKILL child already exited", err);
 					}
 				}
 			}
@@ -866,8 +867,8 @@ export class ExecutionBackendManager {
 		if (fs.existsSync(scopePath)) {
 			try {
 				scope = JSON.parse(fs.readFileSync(scopePath, "utf8")) as ScopeConfig;
-			} catch {
-				/* use safe default */
+			} catch (err) {
+				console.warn("[execution-backend] invalid scope config; using safe default", err instanceof Error ? err.message : String(err));
 			}
 		}
 		const script = generateDockerScopeFirewallScript(scope);

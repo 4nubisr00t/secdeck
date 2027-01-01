@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { canonicalFilesystemPathSync } from "../hanako/shared/link-aware-fs.js";
@@ -435,8 +436,8 @@ export function searchTargetSource(
 							if (hits.length >= limit) break;
 						}
 					}
-				} catch {
-					/* ignore unreadable file */
+				} catch (err) {
+					ignoreExpectedError("workspace-manager: unreadable file during content search", err);
 				}
 			}
 		}

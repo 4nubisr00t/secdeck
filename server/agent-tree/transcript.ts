@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import * as fs from "node:fs";
 import { type OpsNodeRow, type SubagentRunRow, getOpsNodeById, getSubagentRunById, listSubagentRunsBySession } from "../db.js";
 import { extractOrange } from "./shared.js";
@@ -21,8 +22,8 @@ function parseSessionFile(file: string): Array<Record<string, unknown>> {
 			} else if (entry.type === "custom_message") {
 				messages.push({ role: "system", content: extractOrange(entry.content), timestamp: entry.timestamp ?? null, entryType: "custom_message" });
 			}
-		} catch {
-			/* skip malformed line */
+		} catch (err) {
+			ignoreExpectedError("transcript: skip malformed JSONL line", err);
 		}
 	}
 	return messages;

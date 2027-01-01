@@ -66,8 +66,8 @@ function writeFileAtomic(target: string, content: string): void {
 		// Windows cannot always replace an existing file via rename; fall back defensively.
 		try {
 			fs.rmSync(target, { force: true });
-		} catch {
-			/* ignore */
+		} catch (err) {
+			console.warn("[board-mirror] failed to remove previous mirror file before replace", err instanceof Error ? err.message : String(err));
 		}
 		fs.renameSync(tmp, target);
 	}

@@ -71,8 +71,8 @@ export class RunTraceRecorder {
 		};
 		try {
 			fs.appendFileSync(this.filePath, `${JSON.stringify(full)}\n`, "utf8");
-		} catch {
-			/* best-effort trace capture never breaks execution */
+		} catch (err) {
+			console.warn("[trace-recorder] failed to append trace record", err instanceof Error ? err.message : String(err));
 		}
 		return full;
 	}

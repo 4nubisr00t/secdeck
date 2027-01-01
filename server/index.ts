@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -181,12 +182,12 @@ if (isDirectExecution()) {
 			for (const client of wss.clients) {
 				try {
 					client.close(1001, "Server shutting down");
-				} catch {
-					/* ignore */
+				} catch (err) {
+					ignoreExpectedError("index: closing websocket clients during shutdown", err);
 				}
 			}
-		} catch {
-			/* ignore */
+		} catch (err) {
+			ignoreExpectedError("index: closing websocket server during shutdown", err);
 		}
 
 		await new Promise<void>((resolve) => {

@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 // Portable path expansion & command resolution helpers shared by MCP probe (B)
 // and toolpack one-click binding (C).
 //
@@ -42,8 +43,8 @@ function homeDir(env?: NodeJS.ProcessEnv): string {
 	try {
 		const resolved = os.homedir();
 		if (resolved && resolved.length > 1) return resolved;
-	} catch {
-		// fall through to environment based resolution
+	} catch (err) {
+		ignoreExpectedError("mcp-portable: os.homedir fallback to env", err);
 	}
 	return readEnv(env, "USERPROFILE") || readEnv(env, "HOME") || "";
 }
@@ -115,8 +116,8 @@ function findExistingFile(target: string, env: NodeJS.ProcessEnv): string | unde
 	for (const candidate of executableCandidates(target, env)) {
 		try {
 			if (fs.statSync(candidate).isFile()) return candidate;
-		} catch {
-			// try the next PATHEXT candidate
+		} catch (err) {
+			ignoreExpectedError("mcp-portable: PATHEXT candidate stat miss", err);
 		}
 	}
 	return undefined;

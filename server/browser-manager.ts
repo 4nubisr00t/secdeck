@@ -529,8 +529,8 @@ export class BrowserManager {
 					const filename = `browser-shot-${Date.now()}.png`;
 					fs.writeFileSync(path.join(scratchDir, filename), buf);
 					savedRelPath = `.scratch/${filename}`;
-				} catch {
-					/* best-effort scratch save */
+				} catch (err) {
+					console.warn("[browser-manager] failed to save screenshot copy into .scratch", err instanceof Error ? err.message : String(err));
 				}
 				return {
 					content: [

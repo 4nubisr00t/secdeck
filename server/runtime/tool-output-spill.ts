@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -63,8 +64,8 @@ function summarizeJsonStructure(text: string): { isJson: boolean; summary: strin
 			const extra = arrayNotes.length > 0 ? `；数组字段: ${arrayNotes.join(", ")}` : "";
 			return { isJson: true, summary: `JSON 对象（keys: ${keysPreview}${extra}）` };
 		}
-	} catch {
-		/* not valid JSON */
+	} catch (err) {
+		ignoreExpectedError("tool-output-spill: output is not valid JSON; degrade to plain text", err);
 	}
 	return { isJson: false, summary: "" };
 }
@@ -238,8 +239,8 @@ export function filterToolOutputText(
 					};
 				}
 			}
-		} catch {
-			/* fall through to line-based grep */
+		} catch (err) {
+			ignoreExpectedError("tool-output-spill: JSON block parse fallback to line-based grep", err);
 		}
 	}
 

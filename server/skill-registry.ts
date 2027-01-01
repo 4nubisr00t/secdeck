@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -177,8 +178,8 @@ function collectSkillEntriesRecursive(
 			// A skill directory owns its supporting assets (examples/references/scripts).
 			return out;
 		}
-	} catch {
-		/* ignore unreadable SKILL.md and continue scanning */
+	} catch (err) {
+		console.warn("[skill-registry] skipped unreadable SKILL.md", err instanceof Error ? err.message : String(err));
 	}
 
 	let entries: fs.Dirent[];
@@ -794,8 +795,8 @@ export class SkillRegistry {
 							if (sub.name === "SKILL.md" || sub.name.startsWith(".")) continue;
 							extras.push(path.join(target.baseDir, sub.name));
 						}
-					} catch {
-						/* ignore */
+					} catch (err) {
+						ignoreExpectedError("skill-registry: readdir extras failed", err);
 					}
 				}
 				const header = [

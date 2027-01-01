@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ThinkingLevel } from "@mariozechner/pi-agent-core";
@@ -176,8 +177,8 @@ export class SessionRuntimeManager {
 		this.patrolTimer = setInterval(() => {
 			try {
 				this.warBoard.tickPatrolAll();
-			} catch {
-				/* patrol must never crash runtime */
+			} catch (err) {
+				console.warn("[session-runtime] war-board patrol tick failed", err instanceof Error ? err.message : String(err));
 			}
 		}, 15_000);
 		this.patrolTimer.unref?.();
@@ -239,8 +240,8 @@ export class SessionRuntimeManager {
 		for (const sub of reloaded.subscribers) {
 			try {
 				sub(snapshot);
-			} catch {
-				/* ignore listener error */
+			} catch (err) {
+				console.warn("[session-runtime] reloaded session subscriber threw", err instanceof Error ? err.message : String(err));
 			}
 		}
 		return reloaded;
@@ -342,8 +343,8 @@ export class SessionRuntimeManager {
 			for (const cb of entry.subscribers) {
 				try {
 					cb(envelope.event);
-				} catch {
-					/* ignore listener error */
+				} catch (err) {
+					console.warn("[session-runtime] session event subscriber threw", err instanceof Error ? err.message : String(err));
 				}
 			}
 		}
@@ -401,8 +402,8 @@ export class SessionRuntimeManager {
 				return;
 			}
 			await entry.agentSession.prompt(message);
-		} catch {
-			/* wake best-effort; board state remains durable */
+		} catch (err) {
+			console.warn("[session-runtime] best-effort wake prompt failed for session", err instanceof Error ? err.message : String(err));
 		}
 	}
 
@@ -438,8 +439,8 @@ export class SessionRuntimeManager {
 			for (const cb of entry.subscribers) {
 				try {
 					cb({ type: "session_patrol_updated", session: updated });
-				} catch {
-					/* ignore */
+				} catch (err) {
+					console.warn("[session-runtime] patrol-updated subscriber threw", err instanceof Error ? err.message : String(err));
 				}
 			}
 		}
@@ -531,8 +532,8 @@ export class SessionRuntimeManager {
 			for (const cb of entry.subscribers) {
 				try {
 					cb(envelope.event);
-				} catch {
-					/* ignore listener error */
+				} catch (err) {
+					console.warn("[session-runtime] session event subscriber threw", err instanceof Error ? err.message : String(err));
 				}
 			}
 		}
@@ -595,8 +596,8 @@ export class SessionRuntimeManager {
 			for (const cb of subscribers) {
 				try {
 					cb(event);
-				} catch {
-					/* ignore listener error */
+				} catch (err) {
+					console.warn("[session-runtime] session event subscriber threw", err instanceof Error ? err.message : String(err));
 				}
 			}
 		};
@@ -708,8 +709,8 @@ export class SessionRuntimeManager {
 		// The harness owns retries so frontend clients receive cancellable `stream_retry` events.
 		try {
 			agentSession.settingsManager.applyOverrides({ retry: { enabled: false } });
-		} catch {
-			/* best-effort: keep Pi defaults if override API is unavailable */
+		} catch (err) {
+			ignoreExpectedError("session-runtime: retry override API unavailable", err);
 		}
 
 		const entry: ActiveSessionEntry = {
@@ -913,8 +914,8 @@ export class SessionRuntimeManager {
 							try {
 								await entry.agentSession.setModel(nextModel);
 								shouldRetry = true;
-							} catch {
-								/* keep original failure if switching model fails */
+							} catch (err) {
+								console.warn("[session-runtime] failed to switch model during retry; keeping original failure", err instanceof Error ? err.message : String(err));
 							}
 						}
 					}
@@ -1009,8 +1010,8 @@ export class SessionRuntimeManager {
 		for (const cb of entry.subscribers) {
 			try {
 				cb(event);
-			} catch {
-				/* ignore listener error */
+			} catch (err) {
+				console.warn("[session-runtime] session event subscriber threw", err instanceof Error ? err.message : String(err));
 			}
 		}
 	}
@@ -1041,8 +1042,8 @@ export class SessionRuntimeManager {
 			try {
 				await entry.agentSession.prompt(message, { streamingBehavior: "steer" });
 				steeredSessionIds.push(entry.sessionId);
-			} catch {
-				/* ignore individual steer failure */
+			} catch (err) {
+				console.warn("[session-runtime] failed to steer running session", err instanceof Error ? err.message : String(err));
 			}
 		}
 		return {
@@ -1061,8 +1062,8 @@ export class SessionRuntimeManager {
 			for (const sub of entry.subscribers) {
 				try {
 					sub({ type: "usage_updated", contextUsage, stats });
-				} catch {
-					/* ignore */
+				} catch (err) {
+					console.warn("[session-runtime] usage-updated subscriber threw", err instanceof Error ? err.message : String(err));
 				}
 			}
 			return { contextUsage, stats };
@@ -1251,8 +1252,8 @@ export class SessionRuntimeManager {
 			if (ok && row.session_file && fs.existsSync(row.session_file)) {
 				try {
 					fs.unlinkSync(row.session_file);
-				} catch {
-					/* ignore */
+				} catch (err) {
+					ignoreExpectedError("session-runtime: unlink session file cleanup", err);
 				}
 			}
 			return ok;

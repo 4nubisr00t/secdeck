@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import { type ChildProcess, spawn as nodeSpawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -467,8 +468,8 @@ export class FoxProfileManager {
 		if (child.exitCode !== null || child.killed) return;
 		try {
 			child.kill();
-		} catch {
-			/* best-effort cleanup of our own child only */
+		} catch (err) {
+			ignoreExpectedError("foxprofile: kill own child cleanup", err);
 		}
 		if (typeof child.once === "function") {
 			await Promise.race([
@@ -540,8 +541,8 @@ export class FoxProfileManager {
 				if (isRecord(info) && String(info.name || "").trim().toLowerCase() === "foxprofile") {
 					return this.probeStatus();
 				}
-			} catch {
-				/* still starting */
+			} catch (err) {
+				ignoreExpectedError("foxprofile: probe while child still starting", err);
 			}
 			await this.sleep(this.healthPollIntervalMs);
 		}
@@ -571,8 +572,8 @@ export class FoxProfileManager {
 		if (this.launchInFlight) {
 			try {
 				await this.launchInFlight;
-			} catch {
-				/* ignore failed launch during shutdown */
+			} catch (err) {
+				ignoreExpectedError("foxprofile: launch in flight during shutdown", err);
 			}
 		}
 		await this.stopManagedChild();

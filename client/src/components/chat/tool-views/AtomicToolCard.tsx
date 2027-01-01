@@ -91,20 +91,6 @@ const SHELL_TOOL_NAMES = new Set([
 
 const MCP_SERVICE_TOKENS = new Set(["mcp", "ghidra", "ida", "x64dbg", "pwndbg", "jadx", "kali"]);
 
-const CANVAS_TOOL_LABELS: Record<string, string> = {
-	ops_scope_get: "读取授权范围",
-	ops_asset_upsert: "录入资产节点",
-	ops_intent_manage: "管理测试意图",
-	ops_step_log: "记录执行步骤",
-	ops_finding_upsert: "登记漏洞发现",
-	ops_phase_report: "生成阶段报告",
-	ops_phase_advance: "推进作战阶段",
-	canvas_upsert_node: "写入画布节点",
-	canvas_group_nodes: "聚合画布分组",
-	canvas_record_capability: "沉淀能力账本",
-	canvas_update_frontier: "更新覆盖前沿",
-};
-
 const SUBAGENT_TOOL_LABELS: Record<string, string> = {
 	subagent_spawn: "派生子代理",
 	subagent_fork: "分叉子代理",
@@ -860,7 +846,7 @@ export function CanvasToolView({ tool, open, onToggle }: ToolViewProps) {
 		]) ||
 		pickString(resultRecord, ["label", "semantic_name", "semanticName", "title", "name"]);
 	const nodeType = inferCanvasNodeType(tool.name, args, resultRecord);
-	const opLabel = CANVAS_TOOL_LABELS[tool.name] || tool.name;
+	const opLabel = tool.name;
 	const argsPretty = formatJsonText(tool.argsText);
 	const output = tool.resultText || "";
 	const hasArgs = Boolean(tool.argsText && tool.argsText.trim() && argsPretty !== "{}");

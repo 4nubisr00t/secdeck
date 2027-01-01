@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "./ignore-expected-error.js";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -104,8 +105,8 @@ function probeHostToolsZeroFork(): string[] {
 						hit = true;
 						break;
 					}
-				} catch {
-					/* ignore unreadable PATH entries */
+				} catch (err) {
+					ignoreExpectedError("env-fingerprint: unreadable PATH entry", err);
 				}
 			}
 			if (hit) break;
@@ -161,8 +162,8 @@ function probeRemoteLinuxTools(
 				.filter(Boolean);
 			return { osLabel, tools: Array.from(new Set(tools)) };
 		}
-	} catch {
-		/* fall back cleanly if WSL/Docker is offline */
+	} catch (err) {
+		console.warn("[env-fingerprint] backend tool probe failed; using fallback fingerprint", err instanceof Error ? err.message : String(err));
 	}
 	return { osLabel: `${backend} (probe-fallback)`, tools: [] };
 }

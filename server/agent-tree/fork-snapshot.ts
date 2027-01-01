@@ -1,3 +1,4 @@
+import { ignoreExpectedError } from "../ignore-expected-error.js";
 import type { SessionManager } from "@mariozechner/pi-coding-agent";
 
 export interface ForkPrefixResult {
@@ -137,8 +138,8 @@ export function readSessionMessages(manager: SessionManager | null | undefined):
 			if (msg) messages.push(msg);
 		}
 		if (messages.length > 0) return messages;
-	} catch {
-		/* fall through to resolved context */
+	} catch (err) {
+		ignoreExpectedError("fork-snapshot: session entries unavailable, falling back to context", err);
 	}
 	try {
 		const ctx = manager.buildSessionContext() as { messages?: unknown[] };
@@ -174,8 +175,8 @@ export function seedForkedSession(input: {
 	for (const msg of prefix.messages) {
 		try {
 			input.childSessionManager.appendMessage(cloneMessage(msg) as never);
-		} catch {
-			/* skip malformed legacy message rather than poisoning the child session */
+		} catch (err) {
+			console.warn("[fork-snapshot] skipped malformed legacy message while seeding child session", err instanceof Error ? err.message : String(err));
 		}
 	}
 	return { ...prefix, childSessionManager: input.childSessionManager };
