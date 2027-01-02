@@ -22,7 +22,7 @@ export interface UserPreferences {
 	defaultModel: string;
 	pinnedModels: string[];
 	compactThresholdPct: number;
-	webSearchEnabled?: boolean;
+	finalReportEnabled?: boolean;
 	treeQuotaPresets?: TreeQuotaPreset[];
 }
 

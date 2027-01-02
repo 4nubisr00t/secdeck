@@ -911,7 +911,7 @@ test("KbManager: kb_add -> kb_search (mixed zh/en tokens) -> kb_show works and p
 	assert.equal(typeof onDisk.created_at, "string");
 });
 
-test("real sec-arsenal: M7A cleaned structure — 49 categorized skills, no skills/core, no kb/legacy-skills", () => {
+test("real sec-arsenal: M7A cleaned structure — 50 categorized skills, no skills/core, no kb/legacy-skills", () => {
 	const bundledArsenal = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "sec-arsenal");
 	const siblingArsenal = path.resolve(bundledArsenal, "..", "..", "sec-arsenal");
 	const targets = [bundledArsenal];
@@ -924,7 +924,7 @@ test("real sec-arsenal: M7A cleaned structure — 49 categorized skills, no skil
 		assert.equal(fs.existsSync(realLegacy), false, `legacy kb/legacy-skills must be removed: ${realLegacy}`);
 
 		const allSkillFiles = walkFiles(skillsRoot).filter((file) => path.basename(file) === "SKILL.md");
-		assert.equal(allSkillFiles.length, 49, `expected 49 SKILL.md files in ${arsenalRoot}, got ${allSkillFiles.length}`);
+		assert.equal(allSkillFiles.length, 50, `expected 50 SKILL.md files in ${arsenalRoot}, got ${allSkillFiles.length}`);
 		const byCategory = new Map<string, number>();
 		for (const file of allSkillFiles) {
 			const rel = path.relative(skillsRoot, file).replace(/\\/g, "/");
@@ -936,7 +936,7 @@ test("real sec-arsenal: M7A cleaned structure — 49 categorized skills, no skil
 			"cloud-mobile": 2,
 			"ctf-infra": 4,
 			pwn: 13,
-			"recon-report": 3,
+			"recon-report": 4,
 			reverse: 13,
 			web: 6,
 			whitebox: 3,

@@ -1,6 +1,6 @@
 // Milestone 7A-1 acceptance guards: multi-skill node binding, grouped SkillRegistry catalog
 // with legacy root_path migration, static <kb_catalog> + Root-only live lessons (KV-cache safety),
-// 49-skill quality gate, cleanup/privacy scan, dual-repo sync, NOTICE compliance, red lines.
+// 50-skill quality gate, cleanup/privacy scan, dual-repo sync, NOTICE compliance, red lines.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import * as crypto from "node:crypto";
@@ -170,7 +170,7 @@ function extractBlock(text: string, tag: string): string {
 // Guard B: grouped SkillRegistry discovery + legacy root_path migration
 // ═══════════════════════════════════════════════════════════════════════════
 
-test("Guard B: SkillRegistry migrates a legacy skills/core root_path to skills/ and emits the grouped 49-skill catalog", () => {
+test("Guard B: SkillRegistry migrates a legacy skills/core root_path to skills/ and emits the grouped 50-skill catalog", () => {
 	const ws = makeWorkspace("registry");
 	const legacyCore = path.join(BUNDLED_ARSENAL, "skills", "core");
 	dbMod.insertSkillSource({
@@ -188,10 +188,10 @@ test("Guard B: SkillRegistry migrates a legacy skills/core root_path to skills/ 
 	assert.equal(rows.length, 1, "exactly one sec-arsenal source row");
 	assert.equal(path.resolve(rows[0].root_path), path.resolve(BUNDLED_ARSENAL, "skills"), "legacy root_path must be migrated");
 	assert.equal(Boolean(rows[0].is_builtin), true);
-	assert.equal(view.skills.filter((s: any) => s.bundleId === "sec-arsenal").length, 49, "all 49 skills must be discovered after migration");
+	assert.equal(view.skills.filter((s: any) => s.bundleId === "sec-arsenal").length, 50, "all 50 skills must be discovered after migration");
 
 	const catalog = registry.buildCoreSkillCatalog(ws.id);
-	assert.match(catalog, /<skill_catalog count="49">/);
+	assert.match(catalog, /<skill_catalog count="50">/);
 	for (const header of [
 		"[Root 战役指挥与自进化]",
 		"[Node 阶段与战术指挥]",
@@ -205,7 +205,7 @@ test("Guard B: SkillRegistry migrates a legacy skills/core root_path to skills/ 
 	]) {
 		assert.ok(catalog.includes(header), `grouped catalog missing ${header}`);
 	}
-	assert.equal(catalog.split(/\r?\n/).filter((l) => l.startsWith("- ")).length, 49);
+	assert.equal(catalog.split(/\r?\n/).filter((l) => l.startsWith("- ")).length, 50);
 	assert.ok(catalog.includes("Root 首轮仅加载 1 个战役 Skill（cmd-*）"));
 	assert.ok(catalog.includes("- cmd-src-pentest:"));
 	assert.ok(catalog.includes("- root-self-evolve:"));
@@ -429,7 +429,7 @@ test("Guard C: <kb_catalog> is byte-identical for Root and children; <root_live_
 	// Static catalog pointers
 	const rootCatalog = extractBlock(rootStatic, "skill_catalog");
 	const childCatalog = extractBlock(child1, "skill_catalog");
-	assert.match(rootCatalog, /<skill_catalog count="49">/);
+	assert.match(rootCatalog, /<skill_catalog count="50">/);
 	assert.equal(rootCatalog, childCatalog, "skill catalog must be byte-identical across Root and children");
 
 	const kbRoot = extractBlock(rootStatic, "kb_catalog");
@@ -501,7 +501,7 @@ test("Guard C: <kb_catalog> is byte-identical for Root and children; <root_live_
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Guard D: 49-skill quality gate + 7 migrated Python scripts compile
+// Guard D: 50-skill quality gate + 9 migrated Python scripts compile + JS syntax check
 // ═══════════════════════════════════════════════════════════════════════════
 
 const REVIVED_PWN = [
@@ -515,10 +515,10 @@ const REVIVED_RE = [
 	"re-android-apk-jni", "re-emulation-sidechannel", "re-patch-hook-bypass", "re-to-pwn-handoff",
 ];
 
-test("Guard D: exactly 49 uniquely named skills, no hollow templates, 22 core skills carry split points, 7 Python scripts compile", () => {
+test("Guard D: exactly 50 uniquely named skills, no hollow templates, 22 core skills carry split points, 9 Python scripts compile", () => {
 	const skillsRoot = path.join(BUNDLED_ARSENAL, "skills");
 	const skillFiles = walkFiles(skillsRoot).filter((f) => path.basename(f) === "SKILL.md");
-	assert.equal(skillFiles.length, 49, `expected 49 SKILL.md files, got ${skillFiles.length}`);
+	assert.equal(skillFiles.length, 50, `expected 50 SKILL.md files, got ${skillFiles.length}`);
 
 	const seen = new Set<string>();
 	const byCategory: Record<string, number> = {};
@@ -538,14 +538,14 @@ test("Guard D: exactly 49 uniquely named skills, no hollow templates, 22 core sk
 		"cloud-mobile": 2,
 		"ctf-infra": 4,
 		pwn: 13,
-		"recon-report": 3,
+		"recon-report": 4,
 		reverse: 13,
 		web: 6,
 		whitebox: 3,
 	});
 
 	const revived = new Set([...REVIVED_PWN, ...REVIVED_RE]);
-	const core22 = [...seen].filter((name) => !revived.has(name) && !["fofa-lite-asset-recon", "web-search-recon", "vuln-report-evidence"].includes(name));
+	const core22 = [...seen].filter((name) => !revived.has(name) && !["fofa-lite-asset-recon", "web-search-recon", "vuln-report-evidence", "butian-report-submit"].includes(name));
 	assert.equal(core22.length, 22, `expected 22 rewritten core/strategy/specialist skills, got ${core22.length}`);
 
 	let totalLines = 0;
@@ -568,11 +568,11 @@ test("Guard D: exactly 49 uniquely named skills, no hollow templates, 22 core sk
 			assert.ok(content.includes("confirmed") && content.includes("ruled_out") && content.includes("open_proof_gap"), `${name} must define the three closure states`);
 		}
 	}
-	assert.ok(totalLines > 8_000, `49 skills must carry real substance, total lines=${totalLines}`);
+	assert.ok(totalLines > 8_000, `50 skills must carry real substance, total lines=${totalLines}`);
 
-	// 7 migrated Python scripts: compile copies in a temp dir so the repo tree stays clean.
+	// 9 migrated Python scripts: compile copies in a temp dir so the repo tree stays clean.
 	const pyFiles = walkFiles(path.join(BUNDLED_ARSENAL, "skills", "recon-report")).filter((f) => f.endsWith(".py"));
-	assert.equal(pyFiles.length, 7, `expected 7 migrated Python scripts, got ${pyFiles.length}`);
+	assert.equal(pyFiles.length, 9, `expected 9 migrated Python scripts, got ${pyFiles.length}`);
 	const compileDir = path.join(tmpRoot, "py-compile");
 	fs.mkdirSync(compileDir, { recursive: true });
 	const compiled: string[] = [];
@@ -583,18 +583,24 @@ test("Guard D: exactly 49 uniquely named skills, no hollow templates, 22 core sk
 		assert.equal(res.status, 0, `py_compile failed for ${path.basename(py)}: ${res.stderr || res.stdout}`);
 		compiled.push(path.basename(py));
 	}
-	assert.deepEqual(compiled.sort(), ["cluster.py", "fetch_first.py", "fingerprint.py", "fofa_lite.py", "free_search.py", "pivot.py", "websearch2.py"]);
+	assert.deepEqual(compiled.sort(), [
+		"build_detail_html.py", "cluster.py", "cors_image_server.py", "fetch_first.py", "fingerprint.py",
+		"fofa_lite.py", "free_search.py", "pivot.py", "websearch2.py",
+	]);
+	const butianJs = path.join(skillsRoot, "recon-report", "butian-report-submit", "scripts", "butian_console.js");
+	const jsCheck = spawnSync("node", ["--check", butianJs], { encoding: "utf8" });
+	assert.equal(jsCheck.status, 0, `node --check failed for butian_console.js: ${jsCheck.stderr || jsCheck.stdout}`);
 	const pivot = fs.readFileSync(path.join(skillsRoot, "recon-report", "fofa-lite-asset-recon", "scripts", "pivot.py"), "utf8");
 	assert.equal(pivot.includes(".dsh"), false, "pivot.py must not depend on .dsh paths");
 	assert.ok(pivot.includes("parents[2]"), "pivot.py must locate free_search.py relative to __file__");
 	assert.equal(walkFiles(path.join(skillsRoot, "recon-report")).some((f) => f.includes(`__pycache__`)), false, "no __pycache__ left in repo");
 });
 
-test("Guard D2: zero phantom skill references across all 49 skills & prompts, valid root-lessons path, and anti-bloat commander rules", () => {
+test("Guard D2: zero phantom skill references across all 50 skills & prompts, valid root-lessons path, and anti-bloat commander rules", () => {
 	const skillsRoot = path.join(BUNDLED_ARSENAL, "skills");
 	const skillFiles = walkFiles(skillsRoot).filter((f) => path.basename(f) === "SKILL.md");
 	const realNames = new Set(skillFiles.map((f) => path.basename(path.dirname(f))));
-	assert.equal(realNames.size, 49);
+	assert.equal(realNames.size, 50);
 
 	const promptFiles = walkFiles(path.join(BUNDLED_ARSENAL, "prompts")).filter((f) => f.endsWith(".md"));
 	const invalidRefs: string[] = [];

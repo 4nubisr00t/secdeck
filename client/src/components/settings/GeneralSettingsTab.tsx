@@ -4,6 +4,7 @@ import {
 	Columns2,
 	Command,
 	Cpu,
+	FileText,
 	GitBranch,
 	Globe,
 	Keyboard,
@@ -419,6 +420,9 @@ export function GeneralSettingsTab() {
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const treeQuotaPresets = useWorkbenchStore((s) => s.treeQuotaPresets);
 	const setTreeQuotaPresets = useWorkbenchStore((s) => s.setTreeQuotaPresets);
+	const finalReportEnabled = useWorkbenchStore((s) => s.finalReportEnabled);
+	const setFinalReportEnabled = useWorkbenchStore((s) => s.setFinalReportEnabled);
+	const toggleFinalReport = useWorkbenchStore((s) => s.toggleFinalReport);
 
 	const [defaultLayoutMode, setDefaultLayoutMode] = useState<WorkspaceMode>("chat");
 	const [layoutSaving, setLayoutSaving] = useState<WorkspaceMode | null>(null);
@@ -442,12 +446,15 @@ export function GeneralSettingsTab() {
 				if (res.preferences?.treeQuotaPresets) {
 					setTreeQuotaPresets(normalizeTreeQuotaPresets(res.preferences.treeQuotaPresets));
 				}
+				if (typeof res.preferences?.finalReportEnabled === "boolean") {
+					setFinalReportEnabled(res.preferences.finalReportEnabled, false);
+				}
 			})
 			.catch(() => {});
 		return () => {
 			cancelled = true;
 		};
-	}, [setTreeQuotaPresets]);
+	}, [setTreeQuotaPresets, setFinalReportEnabled]);
 
 	async function handleSelectLayoutMode(mode: WorkspaceMode) {
 		if (layoutSaving) return;
@@ -814,6 +821,35 @@ export function GeneralSettingsTab() {
 							{quotaNotice}
 						</span>
 					)}
+				</div>
+			</section>
+
+			<section className="settings-section-card" id="generalFinalReportCard">
+				<div className="settings-section-head">
+					<div className="settings-section-title">
+						<SectionIcon icon={FileText} />
+						<span>最终人工报告（阶段 3 终审交付）</span>
+					</div>
+					<span className={`badge ${finalReportEnabled ? "ok" : ""}`}>
+						{finalReportEnabled ? "已开启" : "已关闭（精简）"}
+					</span>
+				</div>
+				<div className="settings-section-desc">
+					默认关闭：阶段 2 收口抽检后 Root 直接在对话中按三态输出复现结论，省去额外采图成稿耗时。开启后（或在输入框点「报告 / 精简」胶囊），阶段 2 全部收口将自动启动 1 个阶段 3 报告头节点（vuln-report-evidence + whitebox-variant-fp）产出正式人工味报告。
+				</div>
+				<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap" }}>
+					<span className="mono-sm">
+						与对话输入框工具栏「{finalReportEnabled ? "报告" : "精简"}」胶囊实时联动，下一轮对话即刻生效。
+					</span>
+					<button
+						type="button"
+						id="btnSettingsFinalReportToggle"
+						aria-pressed={finalReportEnabled}
+						className={finalReportEnabled ? "btn-primary btn-sm" : "btn-secondary btn-sm"}
+						onClick={toggleFinalReport}
+					>
+						{finalReportEnabled ? "切换为精简模式" : "开启最终人工报告"}
+					</button>
 				</div>
 			</section>
 

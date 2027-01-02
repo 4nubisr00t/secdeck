@@ -16,8 +16,7 @@ import {
 	Compass,
 	Cpu,
 	Crosshair,
-	Globe,
-	GlobeLock,
+	FileText,
 	ImagePlus,
 	Send,
 	ShieldCheck,
@@ -103,8 +102,8 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 	const streamRetryNotice = useWorkbenchStore((s) => s.streamRetryNotice);
 	const todos = useWorkbenchStore((s) => s.todos);
 	const workspaceExecStatus = useWorkbenchStore((s) => s.workspaceExecStatus);
-	const webSearchEnabled = useWorkbenchStore((s) => s.webSearchEnabled);
-	const toggleWebSearch = useWorkbenchStore((s) => s.toggleWebSearch);
+	const finalReportEnabled = useWorkbenchStore((s) => s.finalReportEnabled);
+	const toggleFinalReport = useWorkbenchStore((s) => s.toggleFinalReport);
 	const consumeComposerDraft = useWorkbenchStore((s) => s.consumeComposerDraft);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
@@ -747,22 +746,18 @@ export const ComposerBox = forwardRef<ComposerBoxHandle, ComposerBoxProps>(funct
 
 						<button
 							type="button"
-							id="btnWebSearchToggle"
-							className={`env-badge web-search-toggle${webSearchEnabled ? " is-on" : " is-off"}`}
-							aria-pressed={webSearchEnabled}
+							id="btnFinalReportToggle"
+							className={`env-badge final-report-toggle${finalReportEnabled ? " is-on" : " is-off"}`}
+							aria-pressed={finalReportEnabled}
 							title={
-								webSearchEnabled
-									? "联网搜索已开启（可调用 web_search / web_fetch 检索 CVE 与文档）— 点击关闭进入离线模式"
-									: "联网搜索已关闭（离线模式，禁止外部检索）— 点击重新开启"
+								finalReportEnabled
+									? "最终人工报告已开启（阶段 2 收口后自动开启阶段 3 vuln-report-evidence 终审成稿）— 点击切回精简模式"
+									: "最终人工报告已关闭（轻量快速模式：阶段 2 收口后直接精简汇总，省 token 与耗时）— 点击开启正式报告"
 							}
-							onClick={toggleWebSearch}
+							onClick={toggleFinalReport}
 						>
-							{webSearchEnabled ? (
-								<Globe size={11.5} strokeWidth={1.8} aria-hidden="true" />
-							) : (
-								<GlobeLock size={11.5} strokeWidth={1.8} aria-hidden="true" />
-							)}
-							<span>{webSearchEnabled ? "联网" : "离线"}</span>
+							<FileText size={11.5} strokeWidth={1.8} aria-hidden="true" />
+							<span>{finalReportEnabled ? "报告" : "精简"}</span>
 						</button>
 						<button
 							type="button"

@@ -14,33 +14,38 @@ process.env.SECDECK_DATA_DIR = tempRoot;
 process.env.SEC_DATA_DIR = tempRoot;
 
 const providerMod = await import("../server/provider-manager.js");
+const turnCtxMod = await import("../server/runtime/turn-context.js");
+const opsMod = await import("../server/ops-graph.js");
 const webMod = await import("../server/web-search-tools.js");
 const browserMod = await import("../server/browser-manager.js");
 
-test("web_search & web_fetch obey live webSearchEnabled toggle immediately", async () => {
+test("finalReportEnabled defaults to false and toggles <final_report_mode> immediately in ephemeral turn context", () => {
 	const initial = providerMod.getUserPreferences();
-	assert.equal(initial.webSearchEnabled, true);
+	assert.equal(initial.finalReportEnabled, false);
+	const opsGraph = new opsMod.OpsGraphManager();
 
-	const offPrefs = providerMod.updateUserPreferences({ webSearchEnabled: false });
-	assert.equal(offPrefs.webSearchEnabled, false);
-	assert.equal(providerMod.getUserPreferences().webSearchEnabled, false);
-
-	const searchOff = await webMod.runWebSearch({ query: "CVE-2019-16328" });
-	assert.equal(searchOff.ok, false);
-	assert.equal(searchOff.disabled, true);
-	assert.match(searchOff.error || "", /离线模式/);
-
-	const fetchOff = await webMod.runWebFetch({
-		url: "https://example.com",
-		workspaceRootDir: tempRoot,
+	const offCtx = turnCtxMod.buildEphemeralTurnContext({
+		workspaceId: "ws_final_report_test",
+		includeBlackboard: false,
+		opsGraph,
 	});
-	assert.equal(fetchOff.ok, false);
-	assert.equal(fetchOff.disabled, true);
-	assert.match(fetchOff.text, /离线模式/);
+	assert.match(offCtx, /<final_report_mode status="disabled">/);
+	assert.equal(offCtx.includes("<web_search"), false);
 
-	// Re-enable cleanly
-	const onPrefs = providerMod.updateUserPreferences({ webSearchEnabled: true });
-	assert.equal(onPrefs.webSearchEnabled, true);
+	const onPrefs = providerMod.updateUserPreferences({ finalReportEnabled: true });
+	assert.equal(onPrefs.finalReportEnabled, true);
+	assert.equal(providerMod.getUserPreferences().finalReportEnabled, true);
+
+	const onCtx = turnCtxMod.buildEphemeralTurnContext({
+		workspaceId: "ws_final_report_test",
+		includeBlackboard: false,
+		opsGraph,
+	});
+	assert.match(onCtx, /<final_report_mode status="enabled">/);
+
+	// Reset cleanly to default (false)
+	const resetPrefs = providerMod.updateUserPreferences({ finalReportEnabled: false });
+	assert.equal(resetPrefs.finalReportEnabled, false);
 });
 
 test("validatePublicFetchUrl blocks localhost, private IPs, cloud metadata, and non-http protocols", async () => {

@@ -116,7 +116,7 @@ Flag 格式: <flag{...}> | 提交方式: <平台/命令>
 ## 工具与 KB 查表时机
 
 - **Root 自身加载纪律**：Root 仅加载 `cmd-ctf-campaign`，派发单题子房时通过 `subagent_spawn(..., skills=[...])` 将对应领域技能直接绑定给子节点，严禁 Root 替子节点预加载领域专项技能进自身上下文；若派单未绑定，子房开工再按需 `load_skill`。
-- `kb_search(query)`：①读题后按指纹/版本/题型查套路（如 `kb_search("house of force glibc 2.27")`、`kb_search("wasm 逆向 恢复")`）；②子房卡壳且无新证据时查已知解法模式；③确认版本后查对应偏移/绕过。命中后用 `kb_show(id)` 取全文，把关键偏移/步骤摘给子房。
+- `kb_search(query)`：①读题后按指纹/版本/题型查套路（如 `kb_search("house of force glibc 2.27")`、`kb_search("wasm 逆向 恢复")`）；②子房卡壳且无新证据时查已知解法模式；③确认版本后查对应偏移/绕过。命中后用 `kb_show(id)` 取全文，把关键偏移/步骤摘给子房。如需查公开组件文档或协议规范可按需检索，但**严禁对正在打的实时新题反复搜题名/Writeup/Flag**（新题网上不可能有题解，只会灌入垃圾网页加速上下文腐烂）。
 - `todo_write`：开局建全局队列；每次派单、提交、卡壳、收口更新。
 - `board_recall`/`board_doc`/`peek_agent`：仅在子房回报 Flag / 卡顿 / 异常唤醒时抽检原件；`send_message`：调度与纠偏。
 - 时机：分类前查指纹特征；开房时在 `skills=[...]` 绑定；子房遇到确切版本时 `kb_search` + `kb_show`；Flag 回报时抽检原件。

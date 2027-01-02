@@ -6,7 +6,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // Default startup regression: with NO SEC_ARSENAL_DIR override, the bundled
-// workbench/sec-arsenal copy must expose the M7A 49-skill categorized system.
+// workbench/sec-arsenal copy must expose the M7A 50-skill categorized system.
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "m3-default-arsenal-"));
 const dataDir = path.join(tmpRoot, "data");
@@ -53,7 +53,7 @@ after(() => {
 	}
 });
 
-test("default env (no SEC_ARSENAL_DIR) resolves bundled copy and loads 49 categorized skills", () => {
+test("default env (no SEC_ARSENAL_DIR) resolves bundled copy and loads 50 categorized skills", () => {
 	const expectedRoot = path.resolve(repoRoot, "sec-arsenal");
 	assert.equal(configMod.SEC_ARSENAL_DIR, expectedRoot, "default must resolve in-repo sec-arsenal");
 	assert.equal(
@@ -71,12 +71,12 @@ test("default env (no SEC_ARSENAL_DIR) resolves bundled copy and loads 49 catego
 	const view = registry.listWorkspaceSkillBundles(workspace.id);
 	const bundle = view.bundles.find((b) => b.id === "sec-arsenal");
 	assert.ok(bundle, "sec-arsenal bundle must be auto-registered");
-	assert.equal(bundle.totalCount, 49, "default registry must load exactly 49 categorized skills");
-	assert.equal(view.skills.length, 49);
+	assert.equal(bundle.totalCount, 50, "default registry must load exactly 50 categorized skills");
+	assert.equal(view.skills.length, 50);
 	const names = view.skills.map((s) => s.name);
 	const expectedCategories: Record<string, number> = {
 		command: 5,
-		"recon-report": 3,
+		"recon-report": 4,
 		web: 6,
 		whitebox: 3,
 		"cloud-mobile": 2,
@@ -105,6 +105,7 @@ test("default env (no SEC_ARSENAL_DIR) resolves bundled copy and loads 49 catego
 		"fofa-lite-asset-recon",
 		"web-search-recon",
 		"vuln-report-evidence",
+		"butian-report-submit",
 		"web-js-api-mining",
 		"web-business-logic",
 		"whitebox-diff-1day",
@@ -136,8 +137,8 @@ test("default env (no SEC_ARSENAL_DIR) resolves bundled copy and loads 49 catego
 	assert.equal(names.includes("legacy-outside-core"), false);
 
 	const catalog = registry.buildCoreSkillCatalog(workspace.id);
-	assert.match(catalog, /<skill_catalog count="49">/);
-	assert.equal(catalog.split(/\r?\n/).filter((line) => line.startsWith("- ")).length, 49);
+	assert.match(catalog, /<skill_catalog count="50">/);
+	assert.equal(catalog.split(/\r?\n/).filter((line) => line.startsWith("- ")).length, 50);
 	for (const header of [
 		"[Root 战役指挥与自进化]",
 		"[Node 阶段与战术指挥]",

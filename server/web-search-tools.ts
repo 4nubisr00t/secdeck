@@ -4,7 +4,6 @@ import * as net from "node:net";
 import { type ToolDefinition, defineTool } from "@mariozechner/pi-coding-agent";
 import { Type } from "typebox";
 import { EnvHttpProxyAgent, fetch as undiciFetch, type Dispatcher } from "undici";
-import { getUserPreferences } from "./provider-manager.js";
 import { spillLargeToolOutput } from "./runtime/tool-output-spill.js";
 
 export interface WebSearchItem {
@@ -406,16 +405,7 @@ export async function runWebSearch(opts: {
 	query: string;
 	maxResults?: number;
 	source?: "auto" | "web" | "cve" | "github" | "wiki";
-}): Promise<{ ok: boolean; disabled?: boolean; items: WebSearchItem[]; error?: string }> {
-	if (!getUserPreferences().webSearchEnabled) {
-		return {
-			ok: false,
-			disabled: true,
-			items: [],
-			error: "联网搜索开关当前已关闭（离线模式）。如需联网检索，请先点击输入框工具栏的「联网」开关开启。",
-		};
-	}
-
+}): Promise<{ ok: boolean; items: WebSearchItem[]; error?: string }> {
 	const query = opts.query.trim();
 	if (!query) {
 		return { ok: false, items: [], error: "query 不能为空。" };
@@ -491,16 +481,7 @@ export async function runWebFetch(opts: {
 	url: string;
 	maxChars?: number;
 	workspaceRootDir: string;
-}): Promise<{ ok: boolean; disabled?: boolean; status?: number; contentType?: string; text: string; url: string }> {
-	if (!getUserPreferences().webSearchEnabled) {
-		return {
-			ok: false,
-			disabled: true,
-			url: opts.url,
-			text: "联网搜索开关当前已关闭（离线模式）。如需抓取公网文档，请先点击输入框工具栏的「联网」开关开启。",
-		};
-	}
-
+}): Promise<{ ok: boolean; status?: number; contentType?: string; text: string; url: string }> {
 	const check = await validatePublicFetchUrl(opts.url);
 	if (!check.ok) {
 		return { ok: false, url: opts.url, text: `[web_fetch blocked] ${check.reason}` };
@@ -557,7 +538,7 @@ export function createWebSearchTools(workspaceRootDir: string): ToolDefinition[]
 		name: "web_search",
 		label: "Web Search",
 		description:
-			"Search the public internet for CVEs, official documentation, library changelogs, GitHub repos, and technical references. Automatically enriches CVE/GHSA queries with official OSV/NVD advisories. Subject to the user's live Web Search toggle.",
+			"Search the public internet for CVEs, official documentation, library changelogs, GitHub repos, and technical references. Automatically enriches CVE/GHSA queries with official OSV/NVD advisories.",
 		parameters: Type.Object({
 			query: Type.String({ description: "Search query (supports CVE IDs, library versions, error messages, Chinese/English keywords)." }),
 			maxResults: Type.Optional(Type.Number({ description: "Max results to return (1-12, default 6)." })),
@@ -580,13 +561,13 @@ export function createWebSearchTools(workspaceRootDir: string): ToolDefinition[]
 			if (!res.ok) {
 				return {
 					content: [{ type: "text", text: res.error || "联网搜索失败" }],
-					details: { ok: false, disabled: Boolean(res.disabled), count: 0, sources: [] as string[] },
+					details: { ok: false, count: 0, sources: [] as string[] },
 				};
 			}
 			if (res.items.length === 0) {
 				return {
 					content: [{ type: "text", text: `未找到与 "${params.query}" 相关的公开结果，可尝试精简或更换中英文关键词。` }],
-					details: { ok: true, disabled: false, count: 0, sources: [] as string[] },
+					details: { ok: true, count: 0, sources: [] as string[] },
 				};
 			}
 			const formatted = res.items
@@ -599,7 +580,6 @@ export function createWebSearchTools(workspaceRootDir: string): ToolDefinition[]
 				content: [{ type: "text", text: formatted }],
 				details: {
 					ok: true,
-					disabled: false,
 					count: res.items.length,
 					sources: [...new Set(res.items.map((i) => i.source))],
 				},
@@ -611,7 +591,7 @@ export function createWebSearchTools(workspaceRootDir: string): ToolDefinition[]
 		name: "web_fetch",
 		label: "Web Fetch",
 		description:
-			"Fetch a public HTTP/HTTPS webpage, documentation page, advisory, or raw GitHub file and convert HTML into clean readable text/Markdown. Blocks localhost, private IPs, and cloud metadata endpoints. Subject to the user's live Web Search toggle.",
+			"Fetch a public HTTP/HTTPS webpage, documentation page, advisory, or raw GitHub file and convert HTML into clean readable text/Markdown. Blocks localhost, private IPs, and cloud metadata endpoints.",
 		parameters: Type.Object({
 			url: Type.String({ description: "Public http:// or https:// URL to fetch." }),
 			maxChars: Type.Optional(Type.Number({ description: "Max characters to keep (500-40000, default 12000)." })),
@@ -624,7 +604,7 @@ export function createWebSearchTools(workspaceRootDir: string): ToolDefinition[]
 			});
 			return {
 				content: [{ type: "text", text: res.text }],
-				details: { ok: res.ok, disabled: Boolean(res.disabled), status: res.status, url: res.url },
+				details: { ok: res.ok, status: res.status, url: res.url },
 			};
 		},
 	});

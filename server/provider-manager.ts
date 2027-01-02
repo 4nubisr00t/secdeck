@@ -104,7 +104,7 @@ export interface UserPreferences {
 	defaultModel: string;
 	pinnedModels: string[];
 	compactThresholdPct: number;
-	webSearchEnabled: boolean;
+	finalReportEnabled: boolean;
 	treeQuotaPresets: TreeQuotaPreset[];
 }
 
@@ -114,7 +114,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
 	defaultModel: "",
 	pinnedModels: [],
 	compactThresholdPct: 82,
-	webSearchEnabled: true,
+	finalReportEnabled: false,
 	treeQuotaPresets: normalizeTreeQuotaPresets(DEFAULT_TREE_QUOTA_PRESETS),
 };
 
@@ -134,12 +134,12 @@ function normalizeUserPreferences(raw: unknown): UserPreferences {
 	const compactThresholdPct = Number.isFinite(rawThreshold) && rawThreshold > 0
 		? Math.min(99, Math.max(1, Math.round(rawThreshold)))
 		: DEFAULT_USER_PREFERENCES.compactThresholdPct;
-	const webSearchEnabled =
-		typeof rec.webSearchEnabled === "boolean"
-			? rec.webSearchEnabled
-			: DEFAULT_USER_PREFERENCES.webSearchEnabled;
+	const finalReportEnabled =
+		typeof rec.finalReportEnabled === "boolean"
+			? rec.finalReportEnabled
+			: DEFAULT_USER_PREFERENCES.finalReportEnabled;
 	const treeQuotaPresets = normalizeTreeQuotaPresets(rec.treeQuotaPresets);
-	return { theme, defaultLayoutMode, defaultModel, pinnedModels, compactThresholdPct, webSearchEnabled, treeQuotaPresets };
+	return { theme, defaultLayoutMode, defaultModel, pinnedModels, compactThresholdPct, finalReportEnabled, treeQuotaPresets };
 }
 
 export function getUserPreferences(): UserPreferences {

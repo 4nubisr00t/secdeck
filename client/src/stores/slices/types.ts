@@ -79,7 +79,7 @@ export interface UiSlice {
 	toast: string | null;
 	theme: UiTheme;
 	pinnedModels: string[];
-	webSearchEnabled: boolean;
+	finalReportEnabled: boolean;
 	commandPaletteOpen: boolean;
 
 	toggleSidebar: () => void;
@@ -114,8 +114,8 @@ export interface UiSlice {
 	setWorkspaceMode: (mode: WorkspaceMode) => void;
 	setTheme: (theme: UiTheme) => void;
 	togglePinnedModel: (modelKey: string) => void;
-	setWebSearchEnabled: (enabled: boolean) => void;
-	toggleWebSearch: () => void;
+	setFinalReportEnabled: (enabled: boolean, persist?: boolean) => void;
+	toggleFinalReport: () => void;
 	setCommandPaletteOpen: (open: boolean) => void;
 	toggleCommandPalette: () => void;
 }

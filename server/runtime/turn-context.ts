@@ -131,7 +131,10 @@ const KB_DIR_HINTS: Record<string, string> = {
 	"02-Pwn": "glibc 偏移与堆结构速查",
 	"03-Reverse": "架构/加壳/算法常量速查",
 	"04-Crypto": "密码学参数速查",
+	"05-Misc": "文件魔数、归档剥离与媒体隐写速查",
+	"06-Forensics": "PCAP 流量、Volatility 3 内存与日志时间线速查",
 	"07-Mobile": "移动与小程序逆向速查",
+	"08-Cloud": "云元数据 IMDS、对象存储与 K8s RBAC 速查",
 	"11-AI": "LLM 安全速查",
 	entries: "历史复盘结构化沉淀条目（kbNNN.json）",
 };
@@ -615,19 +618,19 @@ export function buildEphemeralTurnContext(opts: {
 		}
 	}
 
-	let webSearchEnabled = true;
+	let finalReportEnabled = false;
 	try {
-		const pref = getAppSetting<{ webSearchEnabled?: unknown }>("user_preferences");
-		if (pref && typeof pref.webSearchEnabled === "boolean") {
-			webSearchEnabled = pref.webSearchEnabled;
+		const pref = getAppSetting<{ finalReportEnabled?: unknown }>("user_preferences");
+		if (pref && typeof pref.finalReportEnabled === "boolean") {
+			finalReportEnabled = pref.finalReportEnabled;
 		}
 	} catch (err) {
-		ignoreExpectedError("turn-context: user_preferences read failed; defaulting webSearchEnabled=true", err);
+		ignoreExpectedError("turn-context: user_preferences read failed; defaulting finalReportEnabled=false", err);
 	}
 	sections.push(
-		webSearchEnabled
-			? '<web_search status="enabled">联网搜索已开启：仅在需要查询公开组件文档、标准协议/算法规范、开源代码、最新 CVE 或报错排查时调用 web_search / web_fetch；严禁对正在打的实时新题反复搜索题名/Writeup/Flag（新题网上不可能有题解，无效搜索会灌入大量垃圾网页加速上下文腐烂）。查看内置浏览器画面可调用 browser_screenshot（需先 browser_navigate）。</web_search>'
-			: '<web_search status="disabled">联网搜索开关当前已由用户关闭（离线模式）：严禁调用 web_search、web_fetch 或通过 bash/curl 联网检索外部资料，仅依靠本地环境、知识库与目标文件开展分析。</web_search>',
+		finalReportEnabled
+			? '<final_report_mode status="enabled">最终人工报告已开启：阶段 2 全部收口并完成零信任抽检后，Root 需开启 1 个阶段 3 终审报告头节点（绑定 vuln-report-evidence + whitebox-variant-fp），产出可复现、去 AI 味、带真实证据链的最终漏洞报告。</final_report_mode>'
+			: '<final_report_mode status="disabled">最终人工报告已关闭（轻量快速模式）：阶段 2 收口并完成零信任抽检后，Root 直接在对话中按三态汇总已确认发现、关键复现命令与未决缺口即可，无需开启阶段 3 报告头节点，也无需调用 vuln-report-evidence 采图成稿；仅当用户在对话中显式要求「写正式报告」时才开启阶段 3。</final_report_mode>',
 	);
 	const sharedBrowserHint = String(opts.sharedBrowserHint || "").trim();
 	if (sharedBrowserHint) {

@@ -26,7 +26,7 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 	toast: null,
 	theme: "dark",
 	pinnedModels: [],
-	webSearchEnabled: true,
+	finalReportEnabled: false,
 	commandPaletteOpen: false,
 
 	toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
@@ -86,18 +86,18 @@ export const createUiSlice: WorkbenchSliceCreator<UiSlice> = (set, get) => ({
 		}));
 		api.savePreferences({ pinnedModels: get().pinnedModels }).catch(() => {});
 	},
-	setWebSearchEnabled: (enabled) => {
-		set({ webSearchEnabled: Boolean(enabled) });
-		api.savePreferences({ webSearchEnabled: Boolean(enabled) }).catch(() => {});
+	setFinalReportEnabled: (enabled, persist = true) => {
+		set({ finalReportEnabled: Boolean(enabled) });
+		if (persist) api.savePreferences({ finalReportEnabled: Boolean(enabled) }).catch(() => {});
 	},
-	toggleWebSearch: () => {
-		const next = !get().webSearchEnabled;
-		set({ webSearchEnabled: next });
-		api.savePreferences({ webSearchEnabled: next }).catch(() => {});
+	toggleFinalReport: () => {
+		const next = !get().finalReportEnabled;
+		set({ finalReportEnabled: next });
+		api.savePreferences({ finalReportEnabled: next }).catch(() => {});
 		get().showToast(
 			next
-				? "已开启联网搜索（web_search / web_fetch 即刻生效）"
-				: "已关闭联网搜索（当前为离线模式）",
+				? "已开启最终人工报告（阶段 2 收口后自动启动阶段 3 终审成稿）"
+				: "已关闭最终人工报告（轻量快速模式：阶段 2 收口后直接精简汇总）",
 		);
 	},
 	setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
