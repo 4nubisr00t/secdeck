@@ -1,10 +1,32 @@
 /* ==========================================================================
-   SecDeck Design Tokens · v3 "Obsidian Glass / Alabaster Porcelain"
-   DeepSeek Harness Desktop × Linear × Raycast × Zed inspired.
-   - Default dark: :root, [data-theme="dark"], [data-theme="midnight"]
-   - Light theme:  [data-theme="light"]
-   - 4px spacing ladder, unified radii, layered glass shadows, bold typography
+   SecDeck Design Tokens · v4 "Milky Way Observatory / Sunlit Xuan Paper"
+   - Dark default: Deep celestial navy-obsidian + Moonlit Silver / Champagne Gold
+     / Celadon / Velvet Carmine / Starlight Ice
+   - Light theme: Warm Xuan rice paper + Sumi Ink / Cinnabar / Celadon Pine
+     / Ochre Gold / Indigo Slate
+   - Zero neon traffic-light noise, zero blocking external fonts.
    ========================================================================== */
+
+@theme inline {
+  --color-canvas: var(--bg-canvas);
+  --color-stage: var(--bg);
+  --color-surface: var(--bg-surface);
+  --color-elevated: var(--bg-elevated);
+  --color-inset: var(--bg-inset);
+  --color-sidebar: var(--sidebar-bg);
+  --color-hairline: var(--border);
+  --color-hairline-subtle: var(--border-subtle);
+  --color-hairline-strong: var(--border-strong);
+  --color-ink: var(--text);
+  --color-ink-2: var(--text-secondary);
+  --color-ink-muted: var(--text-muted);
+  --color-gold: var(--accent-gold);
+  --color-carmine: var(--accent-carmine);
+  --color-celadon: var(--accent-celadon);
+  --color-starlight: var(--accent-starlight);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
 
 :root {
   color-scheme: dark;
@@ -26,12 +48,11 @@
 
   /* ── Radii ─────────────────────────────────────────────────────────────── */
   --radius-xs: 5px;
-  --radius-sm: 7px;
-  --radius-md: 10px;
+  --radius-sm: 8px;
+  --radius-md: 11px;
   --radius-lg: 14px;
   --radius-xl: 18px;
   --radius-pill: 999px;
-  /* Legacy aliases (kept for existing components / inline styles) */
   --radius-input: var(--radius-sm);
   --radius-card: var(--radius-md);
   --radius-chat-surface: var(--radius-lg);
@@ -40,15 +61,15 @@
   --duration-instant: 0.08s;
   --duration-fast: 0.14s;
   --duration-slow: 0.24s;
-  --duration-slower: 0.36s;
+  --duration-slower: 0.34s;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 
-  /* ── Typography ────────────────────────────────────────────────────────── */
-  --font-display: "Space Grotesk", "Inter", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  /* ── Typography (native high-DPI crisp stack, zero external font stalls) ── */
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --font-display: var(--font-sans);
+  --font-mono: "Cascadia Code", "JetBrains Mono", "SF Mono", Consolas, ui-monospace, monospace;
   --font-ui: var(--font-sans);
 
   --fs-2xs: 10px;
@@ -59,12 +80,10 @@
   --fs-xl: 18px;
   --fs-2xl: 22px;
   --fs-3xl: 28px;
-  /* Reading & code ramp — optimized for long-form conversation and code review */
   --fs-body: 14px;
-  --lh-body: 1.68;
+  --lh-body: 1.66;
   --fs-code: 13px;
-  --lh-code: 1.6;
-  /* Legacy aliases (referenced by existing components) */
+  --lh-code: 1.58;
   --fs-title: 15px;
   --fs-ui: 13px;
   --fs-caption: 12px;
@@ -73,20 +92,20 @@
 
   --leading-tight: 1.25;
   --leading-normal: 1.5;
-  --leading-relaxed: 1.68;
-  --leading-code: 1.6;
+  --leading-relaxed: 1.66;
+  --leading-code: 1.58;
   --tracking-tight: -0.015em;
   --tracking-wide: 0.06em;
 
   /* ── Layout dimensions ─────────────────────────────────────────────────── */
-  --titlebar-h: 44px;
-  --sidebar-width: 260px;
-  --sidebar-width-expanded: 260px;
-  --sidebar-width-hover: 248px;
+  --titlebar-h: 46px;
+  --sidebar-width: 248px;
+  --sidebar-width-expanded: 248px;
+  --sidebar-width-hover: 244px;
   --sidebar-width-collapsed: 52px;
   --sidebar-rail-width: 52px;
   --preview-panel-width: 480px;
-  --ops-panel-width: 620px;
+  --ops-panel-width: 640px;
   --jian-sidebar-width: 288px;
   --chat-column-width: 820px;
   --chat-column-max: 820px;
@@ -107,154 +126,175 @@
   --z-modal: 90;
   --z-cmdk: 100;
 
-  /* ── Blur / Glass ──────────────────────────────────────────────────────── */
+  /* ── Blur (kept for legacy popovers/modals only; zero blur on canvas) ─── */
   --blur-sm: 8px;
-  --blur-md: 16px;
-  --blur-lg: 24px;
+  --blur-md: 14px;
+  --blur-lg: 20px;
 }
 
 /* ==========================================================================
-   Obsidian Platinum × Crimson Signal (dark default)
-   92% achromatic architectural carbon/graphite/platinum + single Leica crimson signal.
+   Night: Dense Milky Way Observatory · Moonlit Silver & Champagne Gold
    ========================================================================== */
 :root,
 [data-theme="dark"],
 [data-theme="midnight"] {
   color-scheme: dark;
 
-  /* Surfaces — Pure Achromatic Obsidian / Machined Graphite ladder (zero muddy tint) */
-  --bg-canvas: #050608;
-  --bg: #090a0d;
-  --bg-surface: #101217;
-  --bg-elevated: #171a21;
-  --bg-hover: rgba(255, 255, 255, 0.048);
-  --bg-active: rgba(255, 255, 255, 0.09);
-  --bg-inset: #060709;
-  --bg-subtle: #0c0e13;
-  --sidebar-bg: #07080b;
-  --topbar-bg: rgba(9, 10, 13, 0.88);
+  /* Surfaces */
+  --bg-canvas: #04060d;
+  --bg: #070a12;
+  --bg-surface: #121624;
+  --bg-elevated: #1a2033;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(230, 234, 248, 0.10);
+  --bg-inset: #0b0e18;
+  --bg-subtle: #0c101b;
+  --sidebar-bg: #080b14;
+  --topbar-bg: #090c16;
+  --stage-ambient: radial-gradient(620px 300px at 50% -8%, rgba(214, 198, 165, 0.065) 0%, rgba(126, 152, 214, 0.03) 45%, transparent 75%);
 
-  /* Borders — Architectural Chrome Hairline */
-  --border: rgba(255, 255, 255, 0.095);
-  --border-subtle: rgba(255, 255, 255, 0.055);
-  --border-strong: rgba(255, 255, 255, 0.18);
-  --border-focus: rgba(243, 244, 246, 0.55);
+  /* Borders */
+  --border: rgba(216, 224, 248, 0.10);
+  --border-subtle: rgba(216, 224, 248, 0.06);
+  --border-strong: rgba(235, 214, 174, 0.24);
+  --border-focus: rgba(230, 199, 134, 0.55);
 
-  /* Text — Stark Ivory Platinum Ink */
-  --text: #f3f4f6;
-  --text-secondary: #a1a7b3;
-  --text-muted: #717886;
-  --text-muted-rgb: 113, 120, 134;
-  --text-inverse: #07080a;
-  --edge-dim-opacity: 0.30;
-  --canvas-dot-grid: rgba(255, 255, 255, 0.10);
+  /* Text */
+  --text: #f3f4f8;
+  --text-secondary: #c5cbdb;
+  --text-muted: #8b94ab;
+  --text-muted-rgb: 139, 148, 171;
+  --text-inverse: #0b0e18;
+  --edge-dim-opacity: 0.28;
+  --canvas-edge: rgba(208, 218, 245, 0.26);
+  --canvas-dot-grid: rgba(208, 218, 245, 0.08);
+  --fold-fill: #232a40;
+  --card-solid: #121624;
 
-  /* Accent & semantic — Stark Platinum Primary × Single Leica Crimson Signal */
-  --accent: #f3f4f6;
+  /* V6 Harmonized Mineral-Celestial Accents */
+  --accent-gold: #e6c786;
+  --accent-gold-soft: rgba(230, 199, 134, 0.13);
+  --accent-gold-ring: rgba(230, 199, 134, 0.42);
+
+  --accent-carmine: #d97580;
+  --accent-carmine-soft: rgba(217, 117, 128, 0.13);
+  --accent-carmine-ring: rgba(217, 117, 128, 0.42);
+
+  --accent-celadon: #84c5b2;
+  --accent-celadon-soft: rgba(132, 197, 178, 0.13);
+  --accent-celadon-ring: rgba(132, 197, 178, 0.40);
+
+  --accent-starlight: #9bb8e8;
+  --accent-starlight-soft: rgba(155, 184, 232, 0.13);
+  --accent-starlight-ring: rgba(155, 184, 232, 0.40);
+
+  /* 1px Top-Edge Specular Glints */
+  --glint-neutral: linear-gradient(90deg, transparent 8%, rgba(232, 238, 255, 0.28) 50%, transparent 92%);
+  --glint-gold: linear-gradient(90deg, transparent 8%, rgba(230, 199, 134, 0.72) 50%, transparent 92%);
+  --glint-carmine: linear-gradient(90deg, transparent 8%, rgba(217, 117, 128, 0.74) 50%, transparent 92%);
+  --glint-celadon: linear-gradient(90deg, transparent 8%, rgba(132, 197, 178, 0.68) 50%, transparent 92%);
+  --glint-ice: linear-gradient(90deg, transparent 8%, rgba(155, 184, 232, 0.68) 50%, transparent 92%);
+
+  /* Legacy semantic aliases mapped to V6 celestial palette */
+  --accent: #ebe6db;
   --accent-hover: #ffffff;
-  --accent-rgb: 243, 244, 246;
-  --accent-light: rgba(243, 244, 246, 0.11);
-  --accent-soft: rgba(243, 244, 246, 0.06);
-  --accent-glow: rgba(243, 244, 246, 0.14);
+  --accent-rgb: 235, 230, 219;
+  --accent-light: rgba(230, 199, 134, 0.14);
+  --accent-soft: rgba(235, 230, 219, 0.08);
+  --accent-glow: rgba(230, 199, 134, 0.16);
+  --signal-crimson: #d97580;
+  --signal-crimson-rgb: 217, 117, 128;
+  --dedsec-magenta: #d97580;
+  --dedsec-magenta-rgb: 217, 117, 128;
+  --cyan: #9bb8e8;
+  --cyan-rgb: 155, 184, 232;
+  --green: #84c5b2;
+  --green-rgb: 132, 197, 178;
+  --amber: #e6c786;
+  --amber-rgb: 230, 199, 134;
+  --danger: #d97580;
+  --danger-rgb: 217, 117, 128;
+  --violet: #b6bce6;
+  --violet-rgb: 182, 188, 230;
+  --blue: #9bb8e8;
+  --blue-rgb: 155, 184, 232;
 
-  /* Single luxury strategic signal color */
-  --signal-crimson: #ff2e4c;
-  --signal-crimson-rgb: 255, 46, 76;
-  --dedsec-magenta: #ff2e4c;
-  --dedsec-magenta-rgb: 255, 46, 76;
-
-  /* Desaturated precision telemetry accents (restrained, never neon) */
-  --cyan: #93c5fd;
-  --cyan-rgb: 147, 197, 253;
-  --green: #6ee7b7;
-  --green-rgb: 110, 231, 183;
-  --amber: #e5a93c;
-  --amber-rgb: 229, 169, 60;
-  --danger: #ff2e4c;
-  --danger-rgb: 255, 46, 76;
-  --violet: #c4b5fd;
-  --violet-rgb: 196, 181, 253;
-  --blue: #93c5fd;
-  --blue-rgb: 147, 197, 253;
-
-  /* Overlay ladder */
-  --overlay-1: rgba(255, 255, 255, 0.024);
-  --overlay-2: rgba(255, 255, 255, 0.048);
-  --overlay-3: rgba(255, 255, 255, 0.088);
+  /* Overlays */
+  --overlay-1: rgba(255, 255, 255, 0.032);
+  --overlay-2: rgba(255, 255, 255, 0.055);
+  --overlay-3: rgba(255, 255, 255, 0.095);
   --overlay-subtle: var(--overlay-1);
   --overlay-light: var(--overlay-2);
   --overlay-medium: var(--overlay-3);
-  --overlay-strong: rgba(255, 255, 255, 0.16);
+  --overlay-strong: rgba(216, 224, 248, 0.16);
 
-  /* Selection & input affordances */
-  --selection-bg: rgba(255, 46, 76, 0.24);
-  --user-bg: rgba(255, 255, 255, 0.055);
+  /* Surfaces & code */
+  --selection-bg: rgba(230, 199, 134, 0.24);
+  --user-bg: rgba(230, 234, 248, 0.065);
   --tool-bg: var(--overlay-1);
-  --code-bg: #07080b;
-  --code-inline-bg: rgba(255, 255, 255, 0.075);
-  --terminal-bg: #050608;
-  --terminal-text: #e5e7eb;
-  --terminal-muted: #6b7280;
+  --code-bg: #080b14;
+  --code-inline-bg: rgba(216, 224, 248, 0.085);
+  --terminal-bg: #05070e;
+  --terminal-text: #e6e9f2;
+  --terminal-muted: #7b849b;
 
-  /* Surface light — machined aluminum top specular edge */
+  /* Elevation & sheen */
+  --card-grad: linear-gradient(180deg, rgba(20, 24, 38, 0.92) 0%, rgba(13, 16, 26, 0.95) 100%);
+  --card-grad-hover: linear-gradient(180deg, rgba(27, 32, 50, 0.95) 0%, rgba(18, 22, 35, 0.97) 100%);
+  --orb-bg: radial-gradient(circle at 30% 24%, #2c334a 0%, #151929 58%, #0b0e18 100%);
+  --orb-border: rgba(226, 232, 248, 0.28);
+  --orb-shadow: 0 0 0 5px rgba(226, 232, 248, 0.035), 0 10px 28px -4px rgba(0, 0, 0, 0.82), inset 0 1.5px 1px rgba(255, 250, 240, 0.26), inset 0 -3px 8px rgba(0, 0, 0, 0.62);
   --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.065);
-  --surface-highlight-strong: inset 0 1px 0 rgba(255, 255, 255, 0.13);
+  --surface-highlight-strong: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 
-  /* Shadows — deep architectural elevation */
+  /* Shadows */
   --shadow: rgba(0, 0, 0, 0.72);
-  --shadow-color: rgba(0, 0, 0, 0.64);
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.50), 0 1px 1px rgba(0, 0, 0, 0.32);
-  --shadow-md: 0 12px 30px rgba(0, 0, 0, 0.62), 0 2px 8px rgba(0, 0, 0, 0.38);
-  --shadow-lg: 0 26px 68px rgba(0, 0, 0, 0.78), 0 6px 18px rgba(0, 0, 0, 0.46);
-  --shadow-popover: 0 28px 76px rgba(0, 0, 0, 0.84), 0 8px 22px rgba(0, 0, 0, 0.52),
-    0 0 0 1px rgba(255, 255, 255, 0.10);
-  --shadow-glow: 0 0 0 1px rgba(255, 255, 255, 0.18), 0 14px 38px rgba(0, 0, 0, 0.65);
+  --shadow-color: rgba(2, 4, 12, 0.76);
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 10px 28px -8px rgba(2, 4, 12, 0.74), 0 2px 8px rgba(0, 0, 0, 0.46);
+  --shadow-lg: 0 24px 60px rgba(2, 4, 12, 0.82), 0 6px 18px rgba(0, 0, 0, 0.50);
+  --shadow-popover: 0 24px 64px rgba(2, 4, 12, 0.86), 0 0 0 1px rgba(216, 224, 248, 0.12);
+  --shadow-glow: 0 0 0 1px rgba(235, 214, 174, 0.26), 0 14px 36px rgba(2, 4, 12, 0.72);
 
-  /* Glass surfaces */
-  --glass-bg: rgba(13, 15, 20, 0.86);
-  --glass-border: rgba(255, 255, 255, 0.11);
+  --glass-bg: rgba(15, 19, 31, 0.94);
+  --glass-border: rgba(216, 224, 248, 0.12);
   --glass-highlight: var(--surface-highlight);
-  --glass-blur: blur(20px) saturate(130%);
-
-  /* Backdrop scrim */
-  --backdrop: rgba(2, 3, 5, 0.76);
+  --glass-blur: blur(14px) saturate(120%);
+  --backdrop: rgba(2, 4, 10, 0.74);
   --scrim-45: var(--backdrop);
 
-  /* Scrollbar */
-  --scrollbar-thumb: rgba(255, 255, 255, 0.12);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.25);
+  --scrollbar-thumb: rgba(216, 224, 248, 0.15);
+  --scrollbar-thumb-hover: rgba(230, 199, 134, 0.34);
   --scrollbar-track: transparent;
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px rgba(230, 199, 134, 0.45);
 
-  /* Focus ring */
-  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px rgba(243, 244, 246, 0.45);
+  /* Syntax highlight (calm moonlit tones) */
+  --syntax-text: #d3daf0;
+  --syntax-keyword: #c5b6e8;
+  --syntax-built-in: #e6c786;
+  --syntax-type: #84c5b2;
+  --syntax-literal: #e2a486;
+  --syntax-number: #e2a486;
+  --syntax-string: #9fd0b8;
+  --syntax-regexp: #9bb8e8;
+  --syntax-title: #9bb8e8;
+  --syntax-title-class: #e6c786;
+  --syntax-params: #d3daf0;
+  --syntax-comment: #6e7790;
+  --syntax-doctag: #9bb8e8;
+  --syntax-meta: #c5b6e8;
+  --syntax-attr: #84c5b2;
+  --syntax-attribute: #c5b6e8;
+  --syntax-variable: #e4e8f5;
+  --syntax-symbol: #d97580;
+  --syntax-operator: #9bb8e8;
+  --syntax-punctuation: #919ab3;
+  --syntax-addition: #84c5b2;
+  --syntax-addition-bg: rgba(132, 197, 178, 0.14);
+  --syntax-deletion: #d97580;
+  --syntax-deletion-bg: rgba(217, 117, 128, 0.16);
 
-  /* highlight.js — Vibrant Tokyo Night Pro (vivid, razor-sharp code readability on Obsidian Noir) */
-  --syntax-text: #c9d4f5;
-  --syntax-keyword: #c084fc;
-  --syntax-built-in: #f5b95b;
-  --syntax-type: #5eead4;
-  --syntax-literal: #fb923c;
-  --syntax-number: #fb923c;
-  --syntax-string: #86efac;
-  --syntax-regexp: #67e8f9;
-  --syntax-title: #60a5fa;
-  --syntax-title-class: #38bdf8;
-  --syntax-params: #d8dee9;
-  --syntax-comment: #667085;
-  --syntax-doctag: #67e8f9;
-  --syntax-meta: #c084fc;
-  --syntax-attr: #5eead4;
-  --syntax-attribute: #c084fc;
-  --syntax-variable: #e2e8f0;
-  --syntax-symbol: #fb7185;
-  --syntax-operator: #7dd3fc;
-  --syntax-punctuation: #94a3b8;
-  --syntax-addition: #4ade80;
-  --syntax-addition-bg: rgba(74, 222, 128, 0.14);
-  --syntax-deletion: #fb7185;
-  --syntax-deletion-bg: rgba(255, 46, 76, 0.16);
-
-  /* Compatibility aliases (legacy component contract) */
+  /* Compatibility aliases */
   --bg-card: var(--bg-surface);
   --text-light: var(--text);
   --warn: var(--amber);
@@ -266,136 +306,163 @@
 }
 
 /* ==========================================================================
-   Alabaster Porcelain (light) — ceramic paper, crisp ink, calm indigo
+   Day: Sunlit Xuan Rice Paper by the Window · Sumi Ink & Mineral Pigments
    ========================================================================== */
 [data-theme="light"] {
   color-scheme: light;
 
   /* Surfaces */
-  --bg-canvas: #f1f5f9;
-  --bg: #ffffff;
-  --bg-surface: #f8f9fc;
-  --bg-elevated: #ffffff;
-  --bg-hover: rgba(15, 23, 42, 0.04);
-  --bg-active: rgba(15, 23, 42, 0.07);
-  --bg-inset: #eef2f7;
-  --bg-subtle: #f1f4f8;
-  --sidebar-bg: #f3f5f9;
-  --topbar-bg: rgba(255, 255, 255, 0.84);
+  --bg-canvas: #f2ece0;
+  --bg: #f5f0e4;
+  --bg-surface: #fbf8f0;
+  --bg-elevated: #fffdf8;
+  --bg-hover: rgba(68, 56, 38, 0.055);
+  --bg-active: rgba(68, 56, 38, 0.09);
+  --bg-inset: #e8e0cf;
+  --bg-subtle: #ede6d6;
+  --sidebar-bg: #ebe4d5;
+  --topbar-bg: #f6f2e8;
+  --stage-ambient: linear-gradient(128deg, rgba(255, 251, 240, 0.90) 0%, rgba(255, 247, 226, 0.35) 38%, rgba(216, 204, 182, 0.16) 72%, rgba(196, 184, 162, 0.22) 100%);
 
   /* Borders */
-  --border: rgba(15, 23, 42, 0.09);
-  --border-subtle: rgba(15, 23, 42, 0.055);
-  --border-strong: rgba(15, 23, 42, 0.16);
-  --border-focus: rgba(5, 150, 105, 0.55);
+  --border: rgba(74, 61, 44, 0.12);
+  --border-subtle: rgba(74, 61, 44, 0.075);
+  --border-strong: rgba(74, 61, 44, 0.24);
+  --border-focus: rgba(158, 109, 43, 0.55);
 
   /* Text */
-  --text: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #526074;
-  --text-muted-rgb: 82, 96, 116;
-  --text-inverse: #ffffff;
-  --edge-dim-opacity: 0.42;
-  --canvas-dot-grid: #cbd5e1;
+  --text: #201d19;
+  --text-secondary: #514b42;
+  --text-muted: #787063;
+  --text-muted-rgb: 120, 112, 99;
+  --text-inverse: #fbf8f1;
+  --edge-dim-opacity: 0.38;
+  --canvas-edge: rgba(74, 61, 44, 0.28);
+  --canvas-dot-grid: rgba(74, 61, 44, 0.14);
+  --fold-fill: #e7decb;
+  --card-solid: #fbf8f0;
 
-  /* Accent & semantic — Deep Forest Emerald × Cobalt */
-  --accent: #059669;
-  --accent-hover: #047857;
-  --accent-rgb: 5, 150, 105;
-  --accent-light: rgba(5, 150, 105, 0.11);
-  --accent-soft: rgba(5, 150, 105, 0.06);
-  --accent-glow: rgba(5, 150, 105, 0.14);
-  --cyan: #0284c7;
-  --cyan-rgb: 2, 132, 199;
-  --green: #059669;
-  --green-rgb: 5, 150, 105;
-  --amber: #d97706;
-  --amber-rgb: 217, 119, 6;
-  --danger: #e11d48;
-  --danger-rgb: 225, 29, 72;
-  --violet: #0284c7;
-  --violet-rgb: 2, 132, 199;
-  --blue: #2563eb;
-  --blue-rgb: 37, 99, 235;
+  /* Traditional Mineral Pigments */
+  --accent-gold: #9e6d2b;
+  --accent-gold-soft: rgba(158, 109, 43, 0.11);
+  --accent-gold-ring: rgba(158, 109, 43, 0.36);
 
-  /* Overlay ladder */
-  --overlay-1: rgba(15, 23, 42, 0.025);
-  --overlay-2: rgba(15, 23, 42, 0.05);
-  --overlay-3: rgba(15, 23, 42, 0.085);
+  --accent-carmine: #b24034;
+  --accent-carmine-soft: rgba(178, 64, 52, 0.10);
+  --accent-carmine-ring: rgba(178, 64, 52, 0.38);
+
+  --accent-celadon: #367360;
+  --accent-celadon-soft: rgba(54, 115, 96, 0.10);
+  --accent-celadon-ring: rgba(54, 115, 96, 0.36);
+
+  --accent-starlight: #446688;
+  --accent-starlight-soft: rgba(68, 102, 136, 0.10);
+  --accent-starlight-ring: rgba(68, 102, 136, 0.36);
+
+  /* 1px Top-Edge Glints */
+  --glint-neutral: linear-gradient(90deg, transparent 8%, rgba(255, 255, 255, 0.95) 50%, transparent 92%);
+  --glint-gold: linear-gradient(90deg, transparent 8%, rgba(168, 118, 46, 0.56) 50%, transparent 92%);
+  --glint-carmine: linear-gradient(90deg, transparent 8%, rgba(178, 64, 52, 0.62) 50%, transparent 92%);
+  --glint-celadon: linear-gradient(90deg, transparent 8%, rgba(54, 115, 96, 0.56) 50%, transparent 92%);
+  --glint-ice: linear-gradient(90deg, transparent 8%, rgba(68, 102, 136, 0.56) 50%, transparent 92%);
+
+  /* Legacy semantic aliases */
+  --accent: #26221c;
+  --accent-hover: #14120e;
+  --accent-rgb: 38, 34, 28;
+  --accent-light: rgba(158, 109, 43, 0.11);
+  --accent-soft: rgba(68, 56, 38, 0.06);
+  --accent-glow: rgba(158, 109, 43, 0.14);
+  --signal-crimson: #b24034;
+  --signal-crimson-rgb: 178, 64, 52;
+  --dedsec-magenta: #b24034;
+  --dedsec-magenta-rgb: 178, 64, 52;
+  --cyan: #446688;
+  --cyan-rgb: 68, 102, 136;
+  --green: #367360;
+  --green-rgb: 54, 115, 96;
+  --amber: #9e6d2b;
+  --amber-rgb: 158, 109, 43;
+  --danger: #b24034;
+  --danger-rgb: 178, 64, 52;
+  --violet: #5d5785;
+  --violet-rgb: 93, 87, 133;
+  --blue: #446688;
+  --blue-rgb: 68, 102, 136;
+
+  /* Overlays */
+  --overlay-1: rgba(68, 56, 38, 0.036);
+  --overlay-2: rgba(68, 56, 38, 0.062);
+  --overlay-3: rgba(68, 56, 38, 0.095);
   --overlay-subtle: var(--overlay-1);
   --overlay-light: var(--overlay-2);
   --overlay-medium: var(--overlay-3);
-  --overlay-strong: rgba(15, 23, 42, 0.16);
+  --overlay-strong: rgba(74, 61, 44, 0.18);
 
-  /* Selection & input affordances */
-  --selection-bg: rgba(5, 150, 105, 0.20);
-  --user-bg: rgba(5, 150, 105, 0.07);
+  /* Surfaces & code */
+  --selection-bg: rgba(178, 64, 52, 0.16);
+  --user-bg: rgba(68, 56, 38, 0.065);
   --tool-bg: var(--overlay-1);
-  --code-bg: #f6f8fb;
-  --code-inline-bg: rgba(15, 23, 42, 0.055);
-  --terminal-bg: #0b0e14;
-  --terminal-text: #d8e0f0;
-  --terminal-muted: #7b879a;
+  --code-bg: #efe9dc;
+  --code-inline-bg: rgba(74, 61, 44, 0.075);
+  --terminal-bg: #171512;
+  --terminal-text: #efe9dc;
+  --terminal-muted: #9e9381;
 
-  /* Surface light — porcelain highlight */
-  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  --surface-highlight-strong: inset 0 1px 0 rgba(255, 255, 255, 1);
+  --card-grad: linear-gradient(180deg, rgba(255, 253, 248, 0.96) 0%, rgba(250, 246, 237, 0.94) 100%);
+  --card-grad-hover: linear-gradient(180deg, #fffefb 0%, #faf6ec 100%);
+  --orb-bg: radial-gradient(circle at 30% 24%, #fffefb 0%, #f7f2e7 64%, #eae2d2 100%);
+  --orb-border: rgba(74, 61, 44, 0.22);
+  --orb-shadow: 0 0 0 5px rgba(178, 64, 52, 0.035), 0 10px 24px -6px rgba(72, 56, 34, 0.16), inset 0 1.5px 1px #ffffff, inset 0 -2px 5px rgba(82, 66, 44, 0.08);
+  --surface-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --surface-highlight-strong: inset 0 1px 0 #ffffff;
 
-  /* Shadows — soft ceramic elevation */
-  --shadow: rgba(15, 23, 42, 0.18);
-  --shadow-color: rgba(15, 23, 42, 0.16);
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.055), 0 1px 1px rgba(15, 23, 42, 0.035);
-  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.045);
-  --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.06);
-  --shadow-popover: 0 28px 72px rgba(15, 23, 42, 0.18), 0 8px 20px rgba(15, 23, 42, 0.08),
-    0 0 0 1px rgba(15, 23, 42, 0.055);
-  --shadow-glow: 0 0 0 1px rgba(99, 102, 241, 0.18), 0 12px 32px rgba(99, 102, 241, 0.12);
+  --shadow: rgba(68, 54, 34, 0.16);
+  --shadow-color: rgba(78, 60, 36, 0.14);
+  --shadow-sm: 0 1px 2px rgba(68, 54, 34, 0.06);
+  --shadow-md: 0 10px 26px -8px rgba(78, 60, 36, 0.13), 0 2px 6px rgba(68, 54, 34, 0.06);
+  --shadow-lg: 0 20px 50px rgba(68, 54, 34, 0.16), 0 4px 12px rgba(68, 54, 34, 0.07);
+  --shadow-popover: 0 22px 56px rgba(68, 54, 34, 0.18), 0 0 0 1px rgba(74, 61, 44, 0.10);
+  --shadow-glow: 0 0 0 1px rgba(158, 109, 43, 0.25), 0 12px 28px rgba(78, 60, 36, 0.14);
 
-  /* Glass surfaces */
-  --glass-bg: rgba(255, 255, 255, 0.85);
-  --glass-border: rgba(15, 23, 42, 0.09);
+  --glass-bg: rgba(251, 248, 240, 0.95);
+  --glass-border: rgba(74, 61, 44, 0.12);
   --glass-highlight: var(--surface-highlight);
-  --glass-blur: blur(18px) saturate(140%);
-
-  /* Backdrop scrim */
-  --backdrop: rgba(15, 23, 42, 0.30);
+  --glass-blur: blur(12px) saturate(110%);
+  --backdrop: rgba(32, 29, 25, 0.34);
   --scrim-45: var(--backdrop);
 
-  /* Scrollbar */
-  --scrollbar-thumb: rgba(15, 23, 42, 0.16);
-  --scrollbar-thumb-hover: rgba(15, 23, 42, 0.30);
+  --scrollbar-thumb: rgba(74, 61, 44, 0.20);
+  --scrollbar-thumb-hover: rgba(158, 109, 43, 0.38);
   --scrollbar-track: transparent;
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px rgba(158, 109, 43, 0.42);
 
-  /* Focus ring */
-  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px rgba(var(--accent-rgb), 0.42);
+  /* Syntax highlight (ink on Xuan paper) */
+  --syntax-text: #2a251e;
+  --syntax-keyword: #9e3228;
+  --syntax-built-in: #8c5a18;
+  --syntax-type: #2c6553;
+  --syntax-literal: #325577;
+  --syntax-number: #8c5a18;
+  --syntax-string: #2c6553;
+  --syntax-regexp: #325577;
+  --syntax-title: #325577;
+  --syntax-title-class: #8c5a18;
+  --syntax-params: #2a251e;
+  --syntax-comment: #857b6c;
+  --syntax-doctag: #325577;
+  --syntax-meta: #9e3228;
+  --syntax-attr: #2c6553;
+  --syntax-attribute: #9e3228;
+  --syntax-variable: #7a4b15;
+  --syntax-symbol: #9e3228;
+  --syntax-operator: #9e3228;
+  --syntax-punctuation: #665e52;
+  --syntax-addition: #2c6553;
+  --syntax-addition-bg: rgba(54, 115, 96, 0.12);
+  --syntax-deletion: #9e3228;
+  --syntax-deletion-bg: rgba(178, 64, 52, 0.10);
 
-  /* highlight.js — GitHub Light inspired high contrast */
-  --syntax-text: #24292f;
-  --syntax-keyword: #cf222e;
-  --syntax-built-in: #953800;
-  --syntax-type: #8250df;
-  --syntax-literal: #0550ae;
-  --syntax-number: #0550ae;
-  --syntax-string: #0a3069;
-  --syntax-regexp: #0a3069;
-  --syntax-title: #8250df;
-  --syntax-title-class: #953800;
-  --syntax-params: #24292f;
-  --syntax-comment: #6e7781;
-  --syntax-doctag: #0550ae;
-  --syntax-meta: #0550ae;
-  --syntax-attr: #0550ae;
-  --syntax-attribute: #0550ae;
-  --syntax-variable: #953800;
-  --syntax-symbol: #8250df;
-  --syntax-operator: #cf222e;
-  --syntax-punctuation: #57606a;
-  --syntax-addition: #116329;
-  --syntax-addition-bg: rgba(5, 150, 105, 0.12);
-  --syntax-deletion: #82071e;
-  --syntax-deletion-bg: rgba(225, 29, 72, 0.10);
-
-  /* Compatibility aliases */
   --bg-card: var(--bg-surface);
   --text-light: var(--text);
   --warn: var(--amber);

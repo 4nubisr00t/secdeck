@@ -1,8 +1,11 @@
 /* ==========================================================================
-   SecDeck Stylesheet Entry
-   Modular design system — see client/src/styles/CLASS_CONTRACT.md
-   Order: tokens → base → layout → chat → canvas → settings
+   SecDeck Stylesheet Entry · v4 "Milky Way Observatory / Sunlit Xuan Paper"
+   Tailwind CSS v4 (layered theme + utilities, no destructive Preflight)
+   Order: tailwindcss layers -> tokens -> base -> layout -> chat -> canvas -> settings
    ========================================================================== */
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
 
 @import "./styles/tokens.css";
 @import "./styles/base.css";

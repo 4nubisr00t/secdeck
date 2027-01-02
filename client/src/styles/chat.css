@@ -3076,10 +3076,10 @@
 }
 
 /* ==========================================================================
-   DedSec Obsidian × Crimson — launch stage, composer, DSH lineage & subagent window
+   V6 Milky Way Observatory / Sunlit Xuan Paper — launch stage & composer
    ========================================================================== */
 
-/* ── EmptyStage: Full-Bleed Architectural Depth Field + Fox/Nexus Emblem ─── */
+/* ── EmptyStage: Calm Workspace Launch Surface + Static Fox Medallion ────── */
 .chat-column.is-empty-stage {
   max-width: 100%;
   padding: 0 16px 136px;
@@ -3096,16 +3096,7 @@
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  border-radius: 0;
-}
-
-.dedsec-empty-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-  z-index: 0;
+  background: var(--stage-ambient);
 }
 
 .empty-stage-shell > .empty-stage.empty-stage-minimal {
@@ -3115,219 +3106,114 @@
   background: transparent;
 }
 
-.dedsec-sigil-hero {
+.dedsec-sigil-hero-wrap {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 114px;
-  height: 114px;
-  padding: 0;
-  margin-bottom: 4px;
-  border: none;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.045) 0%, transparent 70%);
-  cursor: pointer;
-  outline: none;
-  transition: transform 220ms var(--ease-spring);
+  margin-bottom: 10px;
 }
 
-.dedsec-sigil-hero:hover {
-  transform: scale(1.035);
-}
-
-.dedsec-sigil-hero:active {
-  transform: scale(0.965);
-}
-
-.dedsec-sigil-hero:focus-visible {
-  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px rgba(243, 244, 246, 0.5);
-}
-
-.dedsec-hero-svg {
-  overflow: visible;
-}
-
-.dedsec-parallax-layer {
-  transition: transform 150ms ease-out;
-}
-
-.dedsec-ring-cw {
-  transform-origin: 70px 70px;
-  animation: dedsec-spin-cw 44s linear infinite;
-}
-
-.dedsec-hero-ghost-crimson,
-.dedsec-hero-ghost-silver {
-  opacity: 0;
-  transition: transform 170ms var(--ease-out), opacity 170ms var(--ease-out);
-}
-
-.dedsec-sigil-hero:hover .dedsec-hero-ghost-crimson {
-  transform: translate(2.2px, -0.8px);
-  opacity: 0.65;
-}
-
-.dedsec-sigil-hero:hover .dedsec-hero-ghost-silver {
-  transform: translate(-2.2px, 0.8px);
-  opacity: 0.35;
-}
-
-.dedsec-sigil-hero.is-glitching .dedsec-hero-mask {
-  animation: dedsec-burst-jitter 260ms steps(2, end) 1;
-}
-
-.dedsec-sigil-hero.is-glitching .dedsec-hero-ghost-crimson {
-  animation: dedsec-burst-crimson 280ms steps(2, end) 1;
-}
-
-@keyframes dedsec-burst-jitter {
-  0% { transform: translate(20px, 20px); }
-  30% { transform: translate(17px, 20.5px); }
-  65% { transform: translate(22.5px, 19.5px); }
-  100% { transform: translate(20px, 20px); }
-}
-
-@keyframes dedsec-burst-crimson {
-  0% { transform: translate(20px, 20px); opacity: 0.85; }
-  35% { transform: translate(25px, 18.5px); opacity: 0.95; }
-  70% { transform: translate(16.5px, 21.5px); opacity: 0.75; }
-  100% { transform: translate(20px, 20px); opacity: 0; }
-}
-
-.dedsec-hero-sonar {
+.dedsec-sigil-halo {
   position: absolute;
-  inset: 14px;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 46, 76, 0.78);
+  inset: -26px;
+  border-radius: 9999px;
+  background: radial-gradient(circle, var(--accent-gold-soft) 0%, transparent 66%);
   pointer-events: none;
-  animation: dedsec-sonar-expand 580ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
-@keyframes dedsec-sonar-expand {
-  0% { transform: scale(0.8); opacity: 0.9; }
-  100% { transform: scale(2.05); opacity: 0; }
-}
-
-:root:not([data-theme="light"]) .empty-stage.empty-stage-minimal .empty-stage-title {
-  font-family: var(--font-display);
-  font-size: 28px;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  color: #f3f4f6;
-}
-
-.empty-dedsec-tag {
-  display: inline-flex;
+.dedsec-sigil-badge {
+  position: relative;
+  width: 74px;
+  height: 74px;
+  border-radius: 20px;
+  display: flex;
   align-items: center;
-  gap: 7px;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
-  color: var(--text-muted);
+  justify-content: center;
+  background: var(--card-grad);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
 }
 
-.empty-dedsec-tag-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--signal-crimson);
-  box-shadow: 0 0 8px rgba(255, 46, 76, 0.75);
-  animation: dedsec-dot-pulse 2.4s ease-in-out infinite;
-}
-
-@keyframes dedsec-dot-pulse {
-  0%, 100% { opacity: 0.5; transform: scale(0.9); }
-  50% { opacity: 1; transform: scale(1.15); }
-}
-
-:root:not([data-theme="light"]) .empty-quick-chip {
-  position: relative;
-  overflow: hidden;
-  border-radius: 7px;
-  border-color: rgba(255, 255, 255, 0.11);
-  background: rgba(15, 17, 22, 0.85);
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
-  color: var(--text-secondary);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-}
-
-:root:not([data-theme="light"]) .empty-quick-chip svg {
-  color: var(--text-muted);
-  transition: color 150ms ease;
-}
-
-:root:not([data-theme="light"]) .empty-quick-chip:hover {
-  border-color: rgba(255, 255, 255, 0.28);
-  background: rgba(23, 26, 33, 0.94);
-  color: #f3f4f6;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 8px 24px rgba(0, 0, 0, 0.5);
-}
-
-:root:not([data-theme="light"]) .empty-quick-chip:hover svg {
-  color: var(--signal-crimson);
-}
-
-/* ── Composer Box: Machined Slate + Corner Register Marks + Platinum CTA ─── */
-:root:not([data-theme="light"]) .composer-box {
-  position: relative;
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: linear-gradient(180deg, rgba(16, 18, 23, 0.96), rgba(11, 12, 16, 0.98));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.065),
-    0 20px 54px rgba(0, 0, 0, 0.72);
-  transition: border-color 180ms var(--ease-out), box-shadow 220ms var(--ease-out);
-}
-
-:root:not([data-theme="light"]) .composer-box::before {
+.dedsec-sigil-badge::before {
   content: "";
   position: absolute;
-  width: 9px;
-  height: 9px;
-  pointer-events: none;
-  opacity: 0.32;
-  transition: opacity 180ms var(--ease-out);
   top: -1px;
-  left: -1px;
-  border-top: 1.5px solid #f3f4f6;
-  border-left: 1.5px solid #f3f4f6;
-  border-top-left-radius: 12px;
+  left: 14px;
+  right: 14px;
+  height: 1px;
+  background: var(--glint-gold);
+  pointer-events: none;
 }
 
-:root:not([data-theme="light"]) .composer-box::after {
+.empty-stage.empty-stage-minimal .empty-stage-title {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.empty-quick-chip {
+  position: relative;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--card-grad);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-sm);
+}
+
+.empty-quick-chip::before {
   content: "";
   position: absolute;
-  width: 9px;
-  height: 9px;
+  top: -1px;
+  left: 12px;
+  right: 12px;
+  height: 1px;
+  background: var(--glint-neutral);
   pointer-events: none;
-  opacity: 0.32;
-  transition: opacity 180ms var(--ease-out);
-  bottom: -1px;
-  right: -1px;
-  border-bottom: 1.5px solid var(--signal-crimson);
-  border-right: 1.5px solid var(--signal-crimson);
-  border-bottom-right-radius: 12px;
 }
 
-:root:not([data-theme="light"]) .composer-box:focus-within {
-  border-color: rgba(255, 255, 255, 0.28);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 22px 58px rgba(0, 0, 0, 0.78);
+.empty-quick-chip.tone-starlight svg { color: var(--accent-starlight); }
+.empty-quick-chip.tone-carmine svg { color: var(--accent-carmine); }
+.empty-quick-chip.tone-celadon svg { color: var(--accent-celadon); }
+
+.empty-quick-chip:hover {
+  border-color: var(--border-strong);
+  background: var(--card-grad-hover);
+  color: var(--text);
 }
 
-:root:not([data-theme="light"]) .composer-box:focus-within::before,
-:root:not([data-theme="light"]) .composer-box:focus-within::after {
-  opacity: 0.95;
+/* ── Composer Box: V6 Satin Card + 1px Top Glint + Clean Send CTA ────────── */
+.composer-box {
+  position: relative;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--card-grad);
+  box-shadow: var(--shadow-md);
+  transition: border-color 160ms var(--ease-out), box-shadow 180ms var(--ease-out);
 }
 
-/* Streaming platinum → crimson precision scanline */
+.composer-box::before {
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 16px;
+  right: 16px;
+  height: 1px;
+  background: var(--glint-neutral);
+  pointer-events: none;
+}
+
+.composer-box:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-glow);
+}
+
+.composer-box:focus-within::before {
+  background: var(--glint-gold);
+}
+
+/* Subtle streaming progress line */
 .composer-stream-laser {
   position: absolute;
   top: -1px;
@@ -3346,12 +3232,12 @@
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(243, 244, 246, 0.85) 40%,
-    var(--signal-crimson) 62%,
+    var(--accent-gold) 45%,
+    var(--accent-carmine) 62%,
     transparent 100%
   );
   background-size: 220% 100%;
-  animation: dedsec-laser-sweep 1.6s linear infinite;
+  animation: dedsec-laser-sweep 1.8s linear infinite;
 }
 
 @keyframes dedsec-laser-sweep {
@@ -3359,23 +3245,21 @@
   100% { background-position: -120% 0; }
 }
 
-/* Stark Ivory Platinum Send CTA (Nothing OS / Linear / Vercel aesthetic) */
-:root:not([data-theme="light"]) .composer-send-btn {
-  background: #f3f4f6;
-  color: #07080a;
-  font-weight: 650;
-  border: 1px solid #ffffff;
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.45);
-  transition: transform 120ms ease, background 150ms ease, box-shadow 180ms ease;
+.composer-send-btn {
+  background: var(--accent);
+  color: var(--text-inverse);
+  font-weight: 600;
+  border: 1px solid transparent;
+  box-shadow: var(--shadow-sm);
+  transition: opacity 140ms ease, transform 120ms ease;
 }
 
-:root:not([data-theme="light"]) .composer-send-btn:hover:not(:disabled) {
-  background: #ffffff;
-  box-shadow: 0 4px 18px rgba(255, 255, 255, 0.18);
-  transform: translateY(-1px);
+.composer-send-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  opacity: 0.96;
 }
 
-:root:not([data-theme="light"]) .composer-send-btn:active:not(:disabled) {
+.composer-send-btn:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -4196,9 +4080,6 @@
 
 /* ── Reduced Motion Accessibility ────────────────────────────────────────── */
 @media (prefers-reduced-motion: reduce) {
-  .dedsec-ring-cw,
-  .dedsec-hero-sonar,
-  .empty-dedsec-tag-dot,
   .composer-stream-laser::before {
     animation: none !important;
   }

@@ -1680,81 +1680,41 @@ textarea.input-control {
 }
 
 /* ==========================================================================
-   DedSec Obsidian × Crimson — shared controls, modals & utilities
+   V6 Observatory / Xuan Paper — shared controls, modals & utilities
    ========================================================================== */
-
-/* ── Editorial Print-Offset Glitch Typography ────────────────────────────── */
-.dedsec-glitch-text {
-  position: relative;
-  display: inline-block;
-  font-family: var(--font-display);
-}
-
-:root:not([data-theme="light"]) .dedsec-glitch-text::before,
-:root:not([data-theme="light"]) .dedsec-glitch-text::after {
-  content: attr(data-text);
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0;
-}
-
-:root:not([data-theme="light"]) .dedsec-glitch-text:hover::before {
-  color: var(--signal-crimson);
-  opacity: 0.65;
-  animation: dedsec-print-offset-a 240ms steps(2, end) 1;
-}
-
-:root:not([data-theme="light"]) .dedsec-glitch-text:hover::after {
-  color: #cbd5e1;
-  opacity: 0.55;
-  animation: dedsec-print-offset-b 240ms steps(2, end) 1;
-}
-
-@keyframes dedsec-print-offset-a {
-  0% { transform: translate(-1.5px, 0); clip-path: inset(12% 0 58% 0); }
-  50% { transform: translate(1.5px, -0.5px); clip-path: inset(52% 0 18% 0); }
-  100% { transform: translate(0, 0); opacity: 0; }
-}
-
-@keyframes dedsec-print-offset-b {
-  0% { transform: translate(1.5px, 0); clip-path: inset(58% 0 12% 0); }
-  50% { transform: translate(-1.5px, 0.5px); clip-path: inset(18% 0 54% 0); }
-  100% { transform: translate(0, 0); opacity: 0; }
-}
 
 @keyframes dedsec-spin-cw {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
 
-/* Primary buttons across modals/drawers stay stark ivory-black */
+/* Primary buttons across modals/drawers follow V6 ivory/sumi ink */
 :root:not([data-theme="light"]) .btn-primary {
-  background: #f3f4f6;
-  color: #07080a;
-  border-color: #ffffff;
+  background: var(--accent);
+  color: var(--text-inverse);
+  border-color: transparent;
 }
 
 :root:not([data-theme="light"]) .btn-primary:hover:not(:disabled) {
-  background: #ffffff;
+  background: var(--accent-hover);
 }
 
 /* ── Modals, Command Palette & Toast ─────────────────────────────────────── */
 :root:not([data-theme="light"]) .modal-card,
 :root:not([data-theme="light"]) .cmdk-modal {
-  border-color: rgba(255, 255, 255, 0.13);
-  background: rgba(12, 14, 19, 0.97);
+  border-color: rgba(216, 224, 248, 0.14);
+  background: #0d111d;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 28px 80px rgba(0, 0, 0, 0.86);
+    0 24px 64px rgba(2, 4, 12, 0.84);
 }
 
 :root:not([data-theme="light"]) .toast-bar {
-  border-color: rgba(255, 255, 255, 0.18);
-  background: rgba(12, 14, 19, 0.96);
+  border-color: rgba(235, 214, 174, 0.24);
+  background: #101524;
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.10),
-    0 14px 36px rgba(0, 0, 0, 0.76);
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 12px 32px rgba(2, 4, 12, 0.72);
 }
 
 /* ── Rebuilt Folder Picker Modal (Drives + Breadcrumbs + Quick Select) ───── */
@@ -2195,8 +2155,7 @@ textarea.input-control {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dedsec-glitch-text::before,
-  .dedsec-glitch-text::after {
-    animation: none !important;
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
   }
 }

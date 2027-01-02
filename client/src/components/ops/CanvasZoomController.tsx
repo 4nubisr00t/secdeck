@@ -1,18 +1,18 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import {
 	getNodesBounds,
 	getViewportForBounds,
 	useReactFlow,
-	useViewport,
+	useViewportStore,
 	type Viewport,
 } from "@xyflow/react";
 import { Map as MapIcon, Maximize2, Minus, Plus } from "lucide-react";
 
 const MIN_ZOOM = 0.28;
 const MAX_ZOOM = 1.85;
-const HUD_TOP_CLEARANCE = 72;
-const DOCK_BOTTOM_CLEARANCE = 60;
-const SIDE_PADDING = 18;
+const HUD_TOP_CLEARANCE = 64;
+const DOCK_BOTTOM_CLEARANCE = 56;
+const SIDE_PADDING = 20;
 
 function clamp(v: number, lo: number, hi: number): number {
 	return Math.max(lo, Math.min(hi, v));
@@ -45,6 +45,23 @@ function isInsideNestedScrollable(target: EventTarget | null, boundary: HTMLElem
 	return false;
 }
 
+/** Leaf zoom readout — strictly quantized integer percentage so pan/zoom never re-renders the controller. */
+const ZoomPercentButton = memo(function ZoomPercentButton({ onReset }: { onReset: () => void }) {
+	const zoomPercent = useViewportStore((s) => Math.round(s.transform[2] * 100));
+	return (
+		<button
+			type="button"
+			id="btnCanvasZoomReset"
+			className="canvas-zoom-pct tabular-nums"
+			title="当前缩放比例（点击平滑重置为 100%）"
+			aria-label={`当前缩放 ${zoomPercent}%，点击重置为 100%`}
+			onClick={onReset}
+		>
+			{zoomPercent}%
+		</button>
+	);
+});
+
 export interface CanvasLayoutBounds {
 	x: number;
 	y: number;
@@ -68,7 +85,7 @@ export interface CanvasZoomControllerProps {
 	onToggleMiniMap: () => void;
 }
 
-export function CanvasZoomController({
+export const CanvasZoomController = memo(function CanvasZoomController({
 	containerRef,
 	workspaceMode,
 	graphContextKey,
@@ -84,7 +101,6 @@ export function CanvasZoomController({
 	onToggleMiniMap,
 }: CanvasZoomControllerProps) {
 	const { getNodes, getViewport, setViewport } = useReactFlow();
-	const viewport = useViewport();
 
 	const tweenRafRef = useRef<number>(0);
 	const springRafRef = useRef<number>(0);
@@ -92,7 +108,6 @@ export function CanvasZoomController({
 	const springTargetRef = useRef<Viewport | null>(null);
 	const springLastTsRef = useRef<number>(0);
 
-	// Per-context (workspace + session/scope + viewMode) viewport memory for flicker-free switching.
 	const viewportMemoryRef = useRef<Map<string, Viewport>>(new Map());
 	const framedContextRef = useRef<string | null>(null);
 	const userInteractedRef = useRef<boolean>(false);
@@ -104,6 +119,12 @@ export function CanvasZoomController({
 		canvasWidth,
 		nodeCount,
 	});
+
+	const saveCurrentViewport = useCallback(() => {
+		if (!isGraphSynced || nodeCount === 0) return;
+		if (framedContextRef.current !== graphContextKey) return;
+		viewportMemoryRef.current.set(graphContextKey, getViewport());
+	}, [isGraphSynced, nodeCount, graphContextKey, getViewport]);
 
 	const cancelAllAnimations = useCallback(() => {
 		if (tweenRafRef.current) {
@@ -119,7 +140,7 @@ export function CanvasZoomController({
 	}, []);
 
 	const animateToViewport = useCallback(
-		(target: Viewport, durationMs = 280) => {
+		(target: Viewport, durationMs = 260) => {
 			cancelAllAnimations();
 			const clampedTarget: Viewport = {
 				x: target.x,
@@ -128,6 +149,7 @@ export function CanvasZoomController({
 			};
 			if (durationMs <= 0 || prefersReducedMotion()) {
 				setViewport(clampedTarget, { duration: 0 });
+				viewportMemoryRef.current.set(graphContextKey, clampedTarget);
 				return;
 			}
 			const start = getViewport();
@@ -135,23 +157,22 @@ export function CanvasZoomController({
 			const tick = (now: number) => {
 				const rawT = clamp((now - startTs) / durationMs, 0, 1);
 				const e = easeOutCubic(rawT);
-				setViewport(
-					{
-						x: start.x + (clampedTarget.x - start.x) * e,
-						y: start.y + (clampedTarget.y - start.y) * e,
-						zoom: start.zoom + (clampedTarget.zoom - start.zoom) * e,
-					},
-					{ duration: 0 },
-				);
+				const next = {
+					x: start.x + (clampedTarget.x - start.x) * e,
+					y: start.y + (clampedTarget.y - start.y) * e,
+					zoom: start.zoom + (clampedTarget.zoom - start.zoom) * e,
+				};
+				setViewport(next, { duration: 0 });
 				if (rawT < 1) {
 					tweenRafRef.current = requestAnimationFrame(tick);
 				} else {
 					tweenRafRef.current = 0;
+					viewportMemoryRef.current.set(graphContextKey, clampedTarget);
 				}
 			};
 			tweenRafRef.current = requestAnimationFrame(tick);
 		},
-		[cancelAllAnimations, getViewport, setViewport],
+		[cancelAllAnimations, getViewport, setViewport, graphContextKey],
 	);
 
 	const computeSmartFitViewport = useCallback(
@@ -166,33 +187,29 @@ export function CanvasZoomController({
 				const nodes = getNodes();
 				if (nodes.length > 0 && nodes.length === nodeCount) {
 					const measured = getNodesBounds(nodes);
-					if (measured.width > 0 && measured.height > 0) {
-						bounds = measured;
-					}
+					if (measured.width > 0 && measured.height > 0) bounds = measured;
 				}
 			}
-			if (!bounds) {
-				bounds = layoutBounds;
-			}
+			if (!bounds) bounds = layoutBounds;
 			if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null;
 
 			const usableWidth = Math.max(160, rect.width - SIDE_PADDING * 2);
 			const usableHeight = Math.max(160, rect.height - HUD_TOP_CLEARANCE - DOCK_BOTTOM_CLEARANCE);
-
 			const fitted = getViewportForBounds(bounds, usableWidth, usableHeight, MIN_ZOOM, 1.0, 0.04);
 			const targetZoom = clamp(fitted.zoom, MIN_ZOOM, 1.0);
 			const scaledW = bounds.width * targetZoom;
 			const scaledH = bounds.height * targetZoom;
-
-			const x = SIDE_PADDING + (usableWidth - scaledW) / 2 - bounds.x * targetZoom;
-			const y = HUD_TOP_CLEARANCE + Math.max(0, (usableHeight - scaledH) / 2) - bounds.y * targetZoom;
-			return { x, y, zoom: targetZoom };
+			return {
+				x: SIDE_PADDING + (usableWidth - scaledW) / 2 - bounds.x * targetZoom,
+				y: HUD_TOP_CLEARANCE + Math.max(0, (usableHeight - scaledH) / 2) - bounds.y * targetZoom,
+				zoom: targetZoom,
+			};
 		},
 		[containerRef, getNodes, layoutBounds, nodeCount],
 	);
 
 	const handleSmoothFit = useCallback(
-		(durationMs = 260) => {
+		(durationMs = 240) => {
 			const target = computeSmartFitViewport(true);
 			if (target) animateToViewport(target, durationMs);
 		},
@@ -200,7 +217,7 @@ export function CanvasZoomController({
 	);
 
 	const handleZoomStep = useCallback(
-		(factor: number, durationMs = 260) => {
+		(factor: number, durationMs = 220) => {
 			const container = containerRef.current;
 			const cur = springTargetRef.current ?? getViewport();
 			const nextZoom = clamp(cur.zoom * factor, MIN_ZOOM, MAX_ZOOM);
@@ -214,11 +231,7 @@ export function CanvasZoomController({
 			const worldX = (cx - cur.x) / cur.zoom;
 			const worldY = (cy - cur.y) / cur.zoom;
 			animateToViewport(
-				{
-					x: cx - worldX * nextZoom,
-					y: cy - worldY * nextZoom,
-					zoom: nextZoom,
-				},
+				{ x: cx - worldX * nextZoom, y: cy - worldY * nextZoom, zoom: nextZoom },
 				durationMs,
 			);
 		},
@@ -229,7 +242,7 @@ export function CanvasZoomController({
 		const container = containerRef.current;
 		const cur = getViewport();
 		if (!container) {
-			animateToViewport({ x: cur.x, y: cur.y, zoom: 1 }, 280);
+			animateToViewport({ x: cur.x, y: cur.y, zoom: 1 }, 240);
 			return;
 		}
 		const rect = container.getBoundingClientRect();
@@ -237,22 +250,9 @@ export function CanvasZoomController({
 		const cy = rect.height / 2;
 		const worldX = (cx - cur.x) / cur.zoom;
 		const worldY = (cy - cur.y) / cur.zoom;
-		animateToViewport({ x: cx - worldX, y: cy - worldY, zoom: 1 }, 280);
+		animateToViewport({ x: cx - worldX, y: cy - worldY, zoom: 1 }, 240);
 	}, [animateToViewport, containerRef, getViewport]);
 
-	// Persist current viewport for the active context once it has been framed.
-	useEffect(() => {
-		if (!isGraphSynced || nodeCount === 0) return;
-		if (framedContextRef.current !== graphContextKey) return;
-		viewportMemoryRef.current.set(graphContextKey, {
-			x: viewport.x,
-			y: viewport.y,
-			zoom: viewport.zoom,
-		});
-	}, [viewport, graphContextKey, isGraphSynced, nodeCount]);
-
-	// Instant, pre-paint viewport restore or smart-fit when switching sessions/workspaces/views.
-	// Eliminates the (0,0) jump, 110ms pause, and 300ms drift animation across the screen.
 	useLayoutEffect(() => {
 		if (workspaceMode === "chat" || !flowReady) return;
 		if (!isGraphSynced) {
@@ -294,16 +294,13 @@ export function CanvasZoomController({
 		setViewport,
 	]);
 
-	// Smoothly re-frame ONLY for deliberate layout changes within the SAME session context
-	// (auto-layout button, drawer toggle, split/canvas switch, panel resize, or initial node arrival).
 	useEffect(() => {
 		const prev = prevLayoutRef.current;
 		const sameContext = prev.contextKey === graphContextKey;
 		const layoutSeedChanged = prev.layoutSeed !== layoutSeed;
 		const modeChanged = prev.workspaceMode !== workspaceMode;
 		const windowsChanged = prev.openWindowCount !== openWindowCount;
-		const widthChanged =
-			prev.canvasWidth !== canvasWidth && prev.canvasWidth > 0 && canvasWidth > 0;
+		const widthChanged = prev.canvasWidth !== canvasWidth && prev.canvasWidth > 0 && canvasWidth > 0;
 		const nodesGrewFromEmpty = prev.nodeCount === 0 && nodeCount > 0;
 		const nodesChanged = prev.nodeCount !== nodeCount;
 
@@ -321,10 +318,9 @@ export function CanvasZoomController({
 		if (layoutSeedChanged) {
 			viewportMemoryRef.current.delete(graphContextKey);
 			userInteractedRef.current = false;
-			const raf = requestAnimationFrame(() => handleSmoothFit(260));
+			const raf = requestAnimationFrame(() => handleSmoothFit(240));
 			return () => cancelAnimationFrame(raf);
 		}
-
 		if (nodesGrewFromEmpty) {
 			userInteractedRef.current = false;
 			const raf = requestAnimationFrame(() => handleSmoothFit(220));
@@ -332,17 +328,11 @@ export function CanvasZoomController({
 		}
 
 		const shouldRefit =
-			modeChanged ||
-			windowsChanged ||
-			widthChanged ||
-			(nodesChanged && !userInteractedRef.current);
-
+			modeChanged || windowsChanged || widthChanged || (nodesChanged && !userInteractedRef.current);
 		if (!shouldRefit) return;
 
 		const delay = widthChanged && !windowsChanged && !modeChanged ? 70 : 16;
-		const timer = window.setTimeout(() => {
-			handleSmoothFit(220);
-		}, delay);
+		const timer = window.setTimeout(() => handleSmoothFit(220), delay);
 		return () => window.clearTimeout(timer);
 	}, [
 		graphContextKey,
@@ -355,7 +345,6 @@ export function CanvasZoomController({
 		handleSmoothFit,
 	]);
 
-	// 60fps pointer-anchored damped-spring wheel zoom on the canvas container.
 	useEffect(() => {
 		const el = containerRef.current;
 		if (!el) return;
@@ -382,6 +371,7 @@ export function CanvasZoomController({
 
 			if (done) {
 				setViewport(target, { duration: 0 });
+				saveCurrentViewport();
 				springCurrentRef.current = null;
 				springTargetRef.current = null;
 				springRafRef.current = 0;
@@ -396,37 +386,30 @@ export function CanvasZoomController({
 			if (isInsideNestedScrollable(ev.target, el)) return;
 			ev.preventDefault();
 			userInteractedRef.current = true;
-
 			if (tweenRafRef.current) {
 				cancelAnimationFrame(tweenRafRef.current);
 				tweenRafRef.current = 0;
 			}
-
 			const rect = el.getBoundingClientRect();
 			const mx = ev.clientX - rect.left;
 			const my = ev.clientY - rect.top;
-
 			if (!springCurrentRef.current || !springTargetRef.current) {
 				const live = getViewport();
 				springCurrentRef.current = { ...live };
 				springTargetRef.current = { ...live };
 			}
-
 			const target = springTargetRef.current;
 			let dy = ev.deltaY;
 			if (ev.deltaMode === 1) dy *= 28;
 			else if (ev.deltaMode === 2) dy *= 320;
 			dy = clamp(dy, -220, 220);
-
 			const sensitivity = ev.ctrlKey ? 0.008 : 0.0022;
 			const nextZoom = clamp(target.zoom * Math.exp(-dy * sensitivity), MIN_ZOOM, MAX_ZOOM);
-
 			const worldX = (mx - target.x) / target.zoom;
 			const worldY = (my - target.y) / target.zoom;
 			target.zoom = nextZoom;
 			target.x = mx - worldX * nextZoom;
 			target.y = my - worldY * nextZoom;
-
 			if (!springRafRef.current) {
 				springLastTsRef.current = performance.now();
 				springRafRef.current = requestAnimationFrame(runSpring);
@@ -440,99 +423,81 @@ export function CanvasZoomController({
 			}
 		};
 
+		const onPointerUp = () => {
+			saveCurrentViewport();
+		};
+
 		el.addEventListener("wheel", onWheel, { passive: false });
 		el.addEventListener("pointerdown", onPointerDown, { passive: true });
+		el.addEventListener("pointerup", onPointerUp, { passive: true });
 		return () => {
+			saveCurrentViewport();
 			el.removeEventListener("wheel", onWheel);
 			el.removeEventListener("pointerdown", onPointerDown);
+			el.removeEventListener("pointerup", onPointerUp);
 			cancelAllAnimations();
 		};
-	}, [containerRef, getViewport, setViewport, cancelAllAnimations]);
-
-	const zoomPercent = Math.round(viewport.zoom * 100);
-	const coordX = Math.round(viewport.x);
-	const coordY = Math.round(viewport.y);
-	const coordXStr = `${coordX >= 0 ? "+" : ""}${coordX}`;
-	const coordYStr = `${coordY >= 0 ? "+" : ""}${coordY}`;
+	}, [containerRef, getViewport, setViewport, cancelAllAnimations, saveCurrentViewport]);
 
 	return (
-		<>
-			<div
-				id="opsCanvasZoomDock"
-				className="canvas-zoom-dock nodrag nopan"
-				role="toolbar"
-				aria-label="画布缩放控制"
-				style={showSelectionCapsule ? { bottom: 72 } : undefined}
+		<div
+			id="opsCanvasZoomDock"
+			className="canvas-zoom-dock nodrag nopan"
+			role="toolbar"
+			aria-label="画布缩放控制"
+			style={showSelectionCapsule ? { bottom: 68 } : undefined}
+		>
+			<button
+				type="button"
+				id="btnCanvasZoomOut"
+				className="canvas-zoom-btn"
+				title="平滑缩小"
+				aria-label="平滑缩小"
+				onClick={() => handleZoomStep(0.78)}
 			>
-				<button
-					type="button"
-					id="btnCanvasZoomOut"
-					className="canvas-zoom-btn"
-					title="平滑缩小"
-					aria-label="平滑缩小"
-					onClick={() => handleZoomStep(0.78)}
-				>
-					<Minus size={13} strokeWidth={1.9} aria-hidden="true" />
-				</button>
+				<Minus size={13} strokeWidth={1.9} aria-hidden="true" />
+			</button>
 
-				<button
-					type="button"
-					id="btnCanvasZoomReset"
-					className="canvas-zoom-pct tabular-nums"
-					title="当前缩放比例（点击平滑重置为 100%）"
-					aria-label={`当前缩放 ${zoomPercent}%，点击重置为 100%`}
-					onClick={handleResetZoom100}
-				>
-					{zoomPercent}%
-				</button>
+			<ZoomPercentButton onReset={handleResetZoom100} />
 
-				<button
-					type="button"
-					id="btnCanvasZoomIn"
-					className="canvas-zoom-btn"
-					title="平滑放大"
-					aria-label="平滑放大"
-					onClick={() => handleZoomStep(1.28)}
-				>
-					<Plus size={13} strokeWidth={1.9} aria-hidden="true" />
-				</button>
+			<button
+				type="button"
+				id="btnCanvasZoomIn"
+				className="canvas-zoom-btn"
+				title="平滑放大"
+				aria-label="平滑放大"
+				onClick={() => handleZoomStep(1.28)}
+			>
+				<Plus size={13} strokeWidth={1.9} aria-hidden="true" />
+			</button>
 
-				<span className="canvas-zoom-sep" aria-hidden="true" />
+			<span className="canvas-zoom-sep" aria-hidden="true" />
 
-				<button
-					type="button"
-					id="btnCanvasFitView"
-					className="canvas-zoom-btn"
-					title="平滑自适应全图"
-					aria-label="平滑自适应全图"
-					onClick={() => {
-						userInteractedRef.current = false;
-						handleSmoothFit(260);
-					}}
-				>
-					<Maximize2 size={12.5} strokeWidth={1.85} aria-hidden="true" />
-				</button>
+			<button
+				type="button"
+				id="btnCanvasFitView"
+				className="canvas-zoom-btn"
+				title="平滑自适应全图"
+				aria-label="平滑自适应全图"
+				onClick={() => {
+					userInteractedRef.current = false;
+					handleSmoothFit(240);
+				}}
+			>
+				<Maximize2 size={12.5} strokeWidth={1.85} aria-hidden="true" />
+			</button>
 
-				<button
-					type="button"
-					id="btnCanvasToggleMiniMap"
-					className={`canvas-zoom-btn${showMiniMap ? " is-active" : ""}`}
-					title={showMiniMap ? "隐藏缩略图" : "显示缩略图"}
-					aria-label={showMiniMap ? "隐藏缩略图" : "显示缩略图"}
-					aria-pressed={showMiniMap}
-					onClick={onToggleMiniMap}
-				>
-					<MapIcon size={12.5} strokeWidth={1.85} aria-hidden="true" />
-				</button>
-			</div>
-
-			<div className="canvas-telemetry-hud tabular-nums" aria-hidden="true">
-				<span className="canvas-telemetry-dot" />
-				<span>X {coordXStr}</span>
-				<span>Y {coordYStr}</span>
-				<span>{viewport.zoom.toFixed(2)}×</span>
-				<span>// {nodeCount} NODES</span>
-			</div>
-		</>
+			<button
+				type="button"
+				id="btnCanvasToggleMiniMap"
+				className={`canvas-zoom-btn${showMiniMap ? " is-active" : ""}`}
+				title={showMiniMap ? "隐藏缩略图" : "显示缩略图"}
+				aria-label={showMiniMap ? "隐藏缩略图" : "显示缩略图"}
+				aria-pressed={showMiniMap}
+				onClick={onToggleMiniMap}
+			>
+				<MapIcon size={12.5} strokeWidth={1.85} aria-hidden="true" />
+			</button>
+		</div>
 	);
-}
+});

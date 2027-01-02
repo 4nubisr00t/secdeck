@@ -1166,11 +1166,11 @@ test("m5-G: frontend pure canvas functions — flat inline expand/collapse, brea
 		});
 		const agentBox = boxes.find((b: { id: string }) => b.id === "l_agent_root")!;
 		const folderBox = boxes.find((b: { id: string }) => b.id === "l_folder")!;
-		assert.equal(agentBox.width, 196);
-		assert.equal(agentBox.height, 148);
+		assert.equal(agentBox.width, 152);
+		assert.equal(agentBox.height, 112);
 		assert.equal(agentBox.kind, "agentCircle");
-		assert.equal(folderBox.width, 296);
-		assert.equal(folderBox.height, 188);
+		assert.equal(folderBox.width, 280);
+		assert.equal(folderBox.height, 166);
 		assert.equal(folderBox.kind, "scopeFolder");
 		if (rankdir === "LR") {
 			const ordered = [...boxes].sort((a: { x: number }, b: { x: number }) => a.x - b.x);

@@ -3,12 +3,12 @@ import { MarkerType, type Edge, type Node } from "@xyflow/react";
 import type { OpsViewMode } from "../../stores/useWorkbenchStore";
 import type { OpsEdge, OpsGraphSnapshot, OpsNode, OpsNodeType } from "../../types";
 
-export const NODE_WIDTH = 296;
+export const NODE_WIDTH = 268;
 export const MIN_NODE_GAP = 18;
-export const AGENT_CIRCLE_WIDTH = 196;
-export const AGENT_CIRCLE_HEIGHT = 148;
-export const SCOPE_FOLDER_WIDTH = 296;
-export const SCOPE_FOLDER_HEIGHT = 188;
+export const AGENT_CIRCLE_WIDTH = 152;
+export const AGENT_CIRCLE_HEIGHT = 112;
+export const SCOPE_FOLDER_WIDTH = 280;
+export const SCOPE_FOLDER_HEIGHT = 166;
 export type FlowRankDir = "LR" | "TB";
 export type FlowNodeKind = "opsCard" | "agentCircle" | "scopeFolder";
 
@@ -491,19 +491,45 @@ export function readNodeDomainHints(node: OpsNode): {
 }
 
 /**
- * Content-aware height estimate for dagre layout. Mirrors the real card
- * variants rendered by OpsNodeCard so nodes never overlap vertically.
+ * Content-aware height estimate matching the V6 dual-archetype OpsNodeCard:
+ * - report: dog-ear dossier sheet (~136px)
+ * - group / dual-name: taller stadium capsule (~104px)
+ * - finding / fact / asset / intent / step: compact diamond-crested pill (~78px)
  */
 export function estimateNodeHeight(node: OpsNode): number {
-	if (node.node_type === "group") return 190;
+	if (node.node_type === "report") return 138;
+	if (node.node_type === "group") return 108;
 	const hints = readNodeDomainHints(node);
 	const hasDualName = Boolean(hints.semanticName && hints.originalName);
-	const hasVerdict = Boolean(node.human_verdict && node.human_verdict !== "unreviewed");
-	const hasFooter = hasVerdict || Boolean(hints.address) || Boolean(node.body_md?.trim());
-	const longSummary = (node.summary?.trim().length ?? 0) > 40 || (node.body_md?.trim().length ?? 0) > 40;
-	if (hasDualName || (hasFooter && longSummary)) return 184;
-	if (hasFooter || longSummary) return 168;
-	return 148;
+	const hasHintsOrLock = Boolean(node.claimed_by_run_id?.trim()) || Boolean(hints.address);
+	if (hasDualName) return 104;
+	if (hasHintsOrLock) return 96;
+	return 78;
+}
+
+/**
+ * Pure topology fingerprint for caching Dagre layout:
+ * Intentionally excludes summary, livePulse, latestText, and status text so
+ * streaming agent updates trigger ZERO Dagre recomputes.
+ */
+export function computeTopologySignature(
+	rawNodes: OpsNode[],
+	rawEdges: OpsEdge[],
+	rankdir: FlowRankDir,
+	layoutSeed: number,
+): string {
+	const nodePart = rawNodes
+		.map((n) => {
+			const size = resolveNodeBoxSize(n);
+			return `${n.id}:${size.kind}:${size.width}x${size.height}:${n.is_collapsed ?? 0}`;
+		})
+		.sort()
+		.join("|");
+	const edgePart = rawEdges
+		.map((e) => `${e.source_id}->${e.target_id}`)
+		.sort()
+		.join("|");
+	return `${rankdir}:${layoutSeed}:${nodePart}::${edgePart}`;
 }
 
 /**
@@ -740,9 +766,14 @@ export function buildFlowElements(
 			},
 			markerEnd: {
 				type: MarkerType.ArrowClosed,
-				width: 14,
-				height: 14,
-				color: edgeKind === "intel" ? "rgba(var(--cyan-rgb), 0.8)" : edgeKind === "message" ? "#a78bfa" : "var(--text-muted)",
+				width: 13,
+				height: 13,
+				color:
+					edgeKind === "intel"
+						? "var(--accent-starlight)"
+						: edgeKind === "message"
+							? "var(--accent-gold)"
+							: "var(--canvas-edge)",
 			},
 		};
 	});

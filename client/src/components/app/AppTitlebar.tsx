@@ -1,8 +1,7 @@
-import type { ComponentType, CSSProperties } from "react";
+import type { ComponentType } from "react";
 import { Download, FolderKanban } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { WorkspaceMode } from "../../types";
-import { CyberGlitchText } from "../dedsec/CyberGlitchText";
 import { DedSecSigil } from "../dedsec/DedSecSigil";
 import {
 	IconArsenal,
@@ -17,7 +16,7 @@ import {
 	type TacticalIconProps,
 } from "../icons/SecDeckIcons";
 
-const ICON_STROKE = 1.6;
+const ICON_STROKE = 1.65;
 
 const MODE_OPTIONS: Array<{
 	mode: WorkspaceMode;
@@ -37,31 +36,6 @@ function detectMacPlatform(): boolean {
 	const userAgent = navigator.userAgent || "";
 	return /Mac|iPhone|iPad|iPod/i.test(`${platform} ${userAgent}`);
 }
-
-const ACTIVITY_CAPSULE_STYLE: CSSProperties = {
-	display: "inline-flex",
-	alignItems: "center",
-	gap: 6,
-	height: 22,
-	padding: "0 8px 0 7px",
-	borderRadius: "var(--radius-pill)",
-	border: "1px solid var(--border-strong)",
-	background: "var(--overlay-1)",
-	color: "var(--text-secondary)",
-	fontSize: 10.5,
-	fontWeight: 600,
-	lineHeight: 1,
-	whiteSpace: "nowrap",
-	flexShrink: 0,
-};
-
-const BREADCRUMB_SEP_STYLE: CSSProperties = {
-	color: "var(--text-muted)",
-	fontSize: 11,
-	lineHeight: 1,
-	opacity: 0.7,
-	flexShrink: 0,
-};
 
 export function AppTitlebar() {
 	const previewOpen = useWorkbenchStore((s) => s.previewOpen);
@@ -93,12 +67,12 @@ export function AppTitlebar() {
 	const activityTitle =
 		[
 			pendingApprovals.length > 0 ? `待审批 ${pendingApprovals.length}` : "",
-			runningBackgroundCount > 0 ? `运行中 ${runningBackgroundCount}` : "",
+			runningBackgroundCount > 0 ? `推进中 ${runningBackgroundCount}` : "",
 		]
 			.filter(Boolean)
 			.join(" · ") || "无待处理事项";
 	const activityLabel =
-		pendingApprovals.length > 0 ? `待审批 ${pendingApprovals.length}` : `运行 ${runningBackgroundCount}`;
+		pendingApprovals.length > 0 ? `待审批 ${pendingApprovals.length}` : `推进中 · ${runningBackgroundCount}`;
 
 	const isMacPlatform = detectMacPlatform();
 	const paletteShortcutLabel = isMacPlatform ? "⌘K" : "Ctrl K";
@@ -114,23 +88,17 @@ export function AppTitlebar() {
 	};
 
 	const enabledPackCount = toolpacks.filter((p) => p.enabled).length;
-	const activeModeIdx = Math.max(
-		0,
-		MODE_OPTIONS.findIndex((o) => o.mode === workspaceMode),
-	);
 
 	return (
 		<header className="titlebar">
 			<div className="tb-left-group">
-				<span className="tb-brand-wrap" title="SecDeck // DEDSEC Cyber-Ops Workbench">
+				<span className="tb-brand-wrap" title="SecDeck · Security Operations Workbench">
 					<DedSecSigil size="sm" />
-					<CyberGlitchText text="SECDECK" className="tb-brand" scrambleOnMount={false} />
+					<span className="tb-brand">SECDECK</span>
 				</span>
 				{activeWorkspace && (
 					<>
-						<span className="tb-breadcrumb-sep" style={BREADCRUMB_SEP_STYLE} aria-hidden="true">
-							/
-						</span>
+						<span className="tb-breadcrumb-sep" aria-hidden="true">/</span>
 						<button
 							type="button"
 							id="tbWorkspaceChip"
@@ -138,12 +106,10 @@ export function AppTitlebar() {
 							title={`当前工作区：${activeWorkspace.name}（点击进入工作区设置）`}
 							onClick={() => openSettings("workspace")}
 						>
-							<FolderKanban size={12} strokeWidth={ICON_STROKE} aria-hidden="true" style={{ flexShrink: 0, opacity: 0.8 }} />
+							<FolderKanban size={12.5} strokeWidth={ICON_STROKE} aria-hidden="true" />
 							<span className="truncate">{activeWorkspace.name}</span>
 						</button>
-						<span className="tb-breadcrumb-sep" style={BREADCRUMB_SEP_STYLE} aria-hidden="true">
-							/
-						</span>
+						<span className="tb-breadcrumb-sep" aria-hidden="true">/</span>
 					</>
 				)}
 				<span className="tb-session-title" title={activeSession?.title || "安全智能体工作台"}>
@@ -152,12 +118,7 @@ export function AppTitlebar() {
 			</div>
 
 			<div className="tb-center-group">
-				<div className="mode-segmented has-slider" role="tablist" aria-label="工作台四态布局">
-					<span
-						className="mode-seg-slider"
-						aria-hidden="true"
-						style={{ transform: `translateX(${activeModeIdx * 100}%)` }}
-					/>
+				<div className="mode-segmented" role="tablist" aria-label="工作台四态布局">
 					{MODE_OPTIONS.map((opt) => {
 						const active = workspaceMode === opt.mode;
 						const ModeIcon = opt.Icon;
@@ -172,7 +133,7 @@ export function AppTitlebar() {
 								title={opt.title}
 								onClick={() => setWorkspaceMode(opt.mode)}
 							>
-								<ModeIcon size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />
+								<ModeIcon size={13.5} strokeWidth={ICON_STROKE} aria-hidden="true" />
 								<span>{opt.label}</span>
 							</button>
 						);
@@ -181,12 +142,11 @@ export function AppTitlebar() {
 				{hasActivity && (
 					<span
 						className="tb-activity-capsule"
-						style={ACTIVITY_CAPSULE_STYLE}
 						title={activityTitle}
 						aria-label={activityTitle}
 						role="status"
 					>
-						<span className="session-status-dot is-running" aria-hidden="true" style={{ width: 6, height: 6 }} />
+						<span className="tb-activity-dot" aria-hidden="true" />
 						<span>{activityLabel}</span>
 					</span>
 				)}
@@ -195,10 +155,10 @@ export function AppTitlebar() {
 			<div className="tb-right-group">
 				<button
 					type="button"
-					className="tb-pill"
+					className="tb-toggle"
 					id="tbExportLog"
 					disabled={!activeSessionId && !activeSubagentRunId}
-					title="导出对话日志（Markdown / PDF 打印版 / JSON / JSONL，含子代理与思考链）"
+					title="导出对话日志（Markdown / PDF 打印版 / JSON / JSONL）"
 					aria-label="导出对话日志"
 					onClick={() => {
 						if (activeSubagentRunId) {
@@ -218,24 +178,24 @@ export function AppTitlebar() {
 						}
 					}}
 				>
-					<Download size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-					<span>导出日志</span>
+					<Download size={14.5} strokeWidth={ICON_STROKE} aria-hidden="true" />
 				</button>
 
 				<button
 					type="button"
-					className="tb-runtime-pill"
+					className="tb-pill tb-runtime-pill"
 					id="tbOpenRuntime"
-					title="打开统一能力中心（能力包 / MCP / Skills）"
+					title={`打开统一能力中心（当前启用 ${enabledPackCount} 个能力包）`}
+					aria-label={`能力包 ${enabledPackCount}`}
 					onClick={() => openSettings("assistants")}
 				>
-					<IconArsenal size={13} strokeWidth={ICON_STROKE} aria-hidden="true" />
-					<span>能力包 {enabledPackCount}</span>
+					<IconArsenal size={13.5} strokeWidth={ICON_STROKE} aria-hidden="true" />
+					<span className="tabular-nums">{enabledPackCount}</span>
 				</button>
 
 				<button
 					type="button"
-					className="tb-pill"
+					className="tb-pill tb-cmdk-pill"
 					id="tbCommandPalette"
 					title={`打开命令面板 (${paletteShortcutLabel})`}
 					aria-label="打开命令面板"
@@ -255,7 +215,7 @@ export function AppTitlebar() {
 					aria-pressed={secondaryDrawerOpen}
 					onClick={toggleSecondaryDrawer}
 				>
-					<IconDrawer size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+					<IconDrawer size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
 				</button>
 
 				<button
@@ -266,7 +226,7 @@ export function AppTitlebar() {
 					aria-label="打开上手指南"
 					onClick={openGuide}
 				>
-					<IconGuideBook size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+					<IconGuideBook size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
 				</button>
 
 				<button
@@ -277,7 +237,7 @@ export function AppTitlebar() {
 					aria-label="设置"
 					onClick={() => openSettings("providers")}
 				>
-					<IconSettingsHex size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />
+					<IconSettingsHex size={15} strokeWidth={ICON_STROKE} aria-hidden="true" />
 				</button>
 			</div>
 		</header>

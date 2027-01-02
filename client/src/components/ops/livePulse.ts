@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { createElement, memo, useEffect, useState } from "react";
 
 export interface LivePulseSnapshot {
 	taskSnippet: string;
@@ -51,3 +51,24 @@ export function useLiveNow(active: boolean): number {
 	}, [active]);
 	return now;
 }
+
+/** Isolated leaf timer so ticking seconds never re-render parent Agent / Scope cards. */
+export const ElapsedText = memo(function ElapsedText({
+	startedAt,
+	active,
+	prefix = "",
+	suffix = "",
+	className = "",
+}: {
+	startedAt: number;
+	active: boolean;
+	prefix?: string;
+	suffix?: string;
+	className?: string;
+}) {
+	const now = useLiveNow(active && startedAt > 0);
+	if (!startedAt || startedAt <= 0) return null;
+	const text = formatElapsed(startedAt, now);
+	if (!text) return null;
+	return createElement("span", { className }, `${prefix}${text}${suffix}`);
+});

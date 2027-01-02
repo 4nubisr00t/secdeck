@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
 import c from "highlight.js/lib/languages/c";
@@ -27,7 +27,10 @@ import {
 import { api } from "../../api";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import { BrowserPanel } from "../BrowserPanel";
-import { TerminalPanel } from "../TerminalPanel";
+
+const TerminalPanel = lazy(() =>
+	import("../TerminalPanel").then((m) => ({ default: m.TerminalPanel })),
+);
 
 hljs.registerLanguage("typescript", typescript);
 hljs.registerLanguage("javascript", javascript);
@@ -313,7 +316,9 @@ export function PreviewPanel({ onStartResize }: PreviewPanelProps) {
 
 					{terminalMounted && (
 						<div style={{ display: showTerminal ? "flex" : "none", flexDirection: "column", flex: 1, height: "100%" }}>
-							<TerminalPanel workspace={activeWorkspace} />
+							<Suspense fallback={null}>
+								<TerminalPanel workspace={activeWorkspace} />
+							</Suspense>
 						</div>
 					)}
 

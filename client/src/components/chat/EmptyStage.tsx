@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { useMemo } from "react";
 import {
 	FileCode2,
 	FolderKanban,
@@ -9,8 +9,6 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { ModelInfo, Session } from "../../types";
-import { CyberGlitchText } from "../dedsec/CyberGlitchText";
-import { DedSecEmptyCanvas } from "../dedsec/DedSecEmptyCanvas";
 import { DedSecSigil } from "../dedsec/DedSecSigil";
 
 export interface EmptyStageProps {
@@ -26,10 +24,9 @@ interface QuickStarter {
 	label: string;
 	title: string;
 	icon: LucideIcon;
+	tone: "starlight" | "carmine" | "celadon";
 	onTrigger: () => void;
 }
-
-const PULSE_CODES = ["0xF0B5", "0x2A85", "0xDE5C", "0xC705", "0x1337"];
 
 export function EmptyStage({
 	workspaceName,
@@ -45,65 +42,10 @@ export function EmptyStage({
 	const toolpacks = useWorkbenchStore((s) => s.toolpacks);
 	const mcpServers = useWorkbenchStore((s) => s.mcpServers);
 	const opsGraph = useWorkbenchStore((s) => s.opsGraph);
-	const wsConnected = useWorkbenchStore((s) => s.wsConnected);
 
 	const openGuide = useWorkbenchStore((s) => s.openGuide);
 	const openSettings = useWorkbenchStore((s) => s.openSettings);
 	const setWorkspaceMode = useWorkbenchStore((s) => s.setWorkspaceMode);
-
-	const shellRef = useRef<HTMLDivElement | null>(null);
-	const pointerRef = useRef<{ x: number; y: number; active: boolean }>({ x: -9999, y: -9999, active: false });
-	const tiltRafRef = useRef<number>(0);
-	const pendingTiltRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-	const [tilt, setTilt] = useState({ x: 0, y: 0 });
-	const [pulseTag, setPulseTag] = useState<string | null>(null);
-	const pulseTimerRef = useRef<number | null>(null);
-	const pulseIdxRef = useRef(0);
-
-	useEffect(() => {
-		return () => {
-			if (tiltRafRef.current) cancelAnimationFrame(tiltRafRef.current);
-			if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
-		};
-	}, []);
-
-	const handleMouseMove = useCallback((ev: ReactMouseEvent<HTMLDivElement>) => {
-		const el = shellRef.current;
-		if (!el) return;
-		const rect = el.getBoundingClientRect();
-		const rx = ev.clientX - rect.left;
-		const ry = ev.clientY - rect.top;
-		pointerRef.current = { x: rx, y: ry, active: true };
-
-		if (rect.width > 0 && rect.height > 0) {
-			pendingTiltRef.current = {
-				x: Math.max(-1, Math.min(1, (rx / rect.width - 0.5) * 2)),
-				y: Math.max(-1, Math.min(1, (ry / rect.height - 0.5) * 2)),
-			};
-			if (!tiltRafRef.current) {
-				tiltRafRef.current = requestAnimationFrame(() => {
-					tiltRafRef.current = 0;
-					setTilt(pendingTiltRef.current);
-				});
-			}
-		}
-	}, []);
-
-	const handleMouseLeave = useCallback(() => {
-		pointerRef.current = { x: -9999, y: -9999, active: false };
-		setTilt({ x: 0, y: 0 });
-	}, []);
-
-	const handleGlitchPulse = useCallback(() => {
-		const code = PULSE_CODES[pulseIdxRef.current % PULSE_CODES.length];
-		pulseIdxRef.current += 1;
-		setPulseTag(`SIGNAL_OVERRIDE // ${code}`);
-		if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
-		pulseTimerRef.current = window.setTimeout(() => {
-			setPulseTag(null);
-			pulseTimerRef.current = null;
-		}, 1200);
-	}, []);
 
 	const activeWs = workspaces.find((w) => w.id === activeWsId) || null;
 	const hydrated = workspaces.length > 0 || models.length > 0;
@@ -131,6 +73,7 @@ export function EmptyStage({
 				label: `复核发现：${pendingFinding.label}`,
 				title: `独立复核节点 ${pendingFinding.id}`,
 				icon: ShieldAlert,
+				tone: "carmine",
 				onTrigger: () =>
 					onPickStarter(
 						`请以 verify 独立复核模式核验黑板发现「${pendingFinding.label}」（${pendingFinding.id}），核查复现命令与证据链，确认或证伪后写回节点状态。`,
@@ -144,6 +87,7 @@ export function EmptyStage({
 				label: `审计源码（${targetSourceFiles.length}）`,
 				title: activeWs?.target_source_dir || "检索已挂载只读源码目录",
 				icon: FileCode2,
+				tone: "starlight",
 				onTrigger: () =>
 					onPickStarter(
 						`请使用 source_grep 与 source_read 检索已挂载只读源码目录（共 ${targetSourceFiles.length} 个文件），定位入口路由与高危函数调用链，并附精确文件行号。`,
@@ -156,9 +100,10 @@ export function EmptyStage({
 		if (list.length < 3) {
 			list.push({
 				id: "live-workspace-check",
-				label: hasScope ? `盘点目录与范围（${fileCount}）` : `盘点目录文件（${fileCount}）`,
+				label: hasScope ? `盘点范围（${fileCount}）` : `盘点目录（${fileCount}）`,
 				title: activeWs?.root_dir || "查看当前工作区文件",
 				icon: FolderKanban,
+				tone: "starlight",
 				onTrigger: () =>
 					onPickStarter(
 						`请先读取当前工作区目录文件${hasScope ? "及 scope.json 授权边界" : ""}，确认当前目标与待分析工件，并同步更新作战黑板。`,
@@ -169,9 +114,10 @@ export function EmptyStage({
 		if (list.length < 3) {
 			list.push({
 				id: "live-cli-ingest",
-				label: "导入扫描输出入图",
-				title: "直接解析 checksec / nmap / httpx / nuclei 输出到作战画布",
+				label: "导入扫描",
+				title: "配置工作区并导入扫描输出到作战星图",
 				icon: Terminal,
+				tone: "celadon",
 				onTrigger: () => openSettings("runtime"),
 			});
 		}
@@ -182,38 +128,15 @@ export function EmptyStage({
 	const graphNodeCount = opsGraph?.nodes.length ?? 0;
 
 	return (
-		<div
-			ref={shellRef}
-			className="empty-stage-shell"
-			onMouseMove={handleMouseMove}
-			onMouseLeave={handleMouseLeave}
-		>
-			<DedSecEmptyCanvas pointerRef={pointerRef} />
-
+		<div className="empty-stage-shell">
 			<div
 				key={activeSession?.id || activeWsId || "empty"}
 				className="empty-stage empty-stage-minimal session-stage-enter"
 				data-session-id={activeSession?.id || ""}
 			>
-				<DedSecSigil
-					size="lg"
-					interactive
-					tiltX={tilt.x}
-					tiltY={tilt.y}
-					onGlitchPulse={handleGlitchPulse}
-				/>
+				<DedSecSigil size="lg" />
 
-				<div className="empty-dedsec-tag" aria-live="polite">
-					<span className="empty-dedsec-tag-dot" aria-hidden="true" />
-					<span>{pulseTag || (wsConnected ? "NEXUS // ONLINE" : "NEXUS // STANDBY")}</span>
-				</div>
-
-				<h2 className="empty-stage-title">
-					<CyberGlitchText
-						text={workspaceName}
-						triggerKey={activeSession?.id || activeWsId || "ws"}
-					/>
-				</h2>
+				<h2 className="empty-stage-title">{workspaceName}</h2>
 
 				{activeWs?.root_dir && (
 					<p className="empty-stage-path mono-sm" title={activeWs.root_dir}>
@@ -283,11 +206,11 @@ export function EmptyStage({
 								<button
 									key={item.id}
 									type="button"
-									className="empty-quick-chip"
+									className={`empty-quick-chip tone-${item.tone}`}
 									title={item.title}
 									onClick={item.onTrigger}
 								>
-									<Icon size={13} strokeWidth={1.75} aria-hidden="true" />
+									<Icon size={13.5} strokeWidth={1.8} aria-hidden="true" />
 									<span>{item.label}</span>
 								</button>
 							);

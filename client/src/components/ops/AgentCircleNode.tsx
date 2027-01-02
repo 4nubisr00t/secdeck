@@ -1,8 +1,10 @@
-import { useContext, type CSSProperties, type ReactNode } from "react";
-import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { OpsCanvasFocusContext } from "./OpsCanvasFocusContext";
+import { memo, useContext, useEffect, type CSSProperties } from "react";
+import { Handle, Position, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
+import { Check, Clock, Cpu, Terminal, X } from "lucide-react";
 import type { OpsNode } from "../../types";
-import { formatElapsed, parseLivePulse, shortenCompact, useLiveNow } from "./livePulse";
+import { DedSecSigil } from "../dedsec/DedSecSigil";
+import { OpsCanvasFocusContext } from "./OpsCanvasFocusContext";
+import { ElapsedText, parseLivePulse, shortenCompact } from "./livePulse";
 
 export interface AgentCircleNodeData extends Record<string, unknown> {
 	raw: OpsNode;
@@ -35,10 +37,10 @@ function readMeta(metaJson: string | undefined): Record<string, unknown> {
 }
 
 /**
- * ● Agent circle: breathing status ring + depth badge + role pill + 2-line live pulse strip.
- * Consumes OpsCanvasFocusContext for hover/selection lineage highlight.
+ * Pure circular celestial orb for Root and child Agent nodes.
+ * Zero rectangular framing, zero raw emojis, leaf-isolated ElapsedText timer.
  */
-export function AgentCircleNode({ data, selected }: NodeProps) {
+export const AgentCircleNode = memo(function AgentCircleNode({ data, selected }: NodeProps) {
 	const nodeData = data as AgentCircleNodeData;
 	const raw = nodeData.raw;
 	const meta = readMeta(raw.meta_json);
@@ -49,83 +51,95 @@ export function AgentCircleNode({ data, selected }: NodeProps) {
 		focus.selectedNodeId === raw.id ||
 		focus.lineageNodeIds.has(raw.id);
 	const dimmed = focus.lineageActive && !focus.lineageNodeIds.has(raw.id) && !selected;
-	const depth = typeof meta.depth === "number" ? meta.depth : null;
+	const depth = typeof meta.depth === "number" ? meta.depth : typeof nodeData.depth === "number" ? nodeData.depth : null;
+	const isRoot = depth === 0 || meta.isRoot === true || meta.role === "root";
 	const role = typeof meta.role === "string" && meta.role ? meta.role : raw.subtype || "agent";
 	const childCount =
 		(typeof meta.childCount === "number" ? meta.childCount : 0) ||
 		(typeof meta.children === "number" ? meta.children : 0);
 	const isTb = nodeData.rankdir === "TB";
+	const updateNodeInternals = useUpdateNodeInternals();
+	useEffect(() => {
+		updateNodeInternals(raw.id);
+	}, [raw.id, isTb, isRoot, updateNodeInternals]);
 	const pulse = parseLivePulse(meta.livePulse) ?? parseLivePulse(nodeData.livePulse);
 	const taskSnippet = shortenCompact(
 		pulse?.taskSnippet ||
 			(typeof meta.taskSnippet === "string" && meta.taskSnippet) ||
 			raw.label ||
 			role,
-		26,
+		22,
 	);
 	const metaLatest = typeof meta.latestText === "string" ? meta.latestText : "";
-	const doneSummary = shortenCompact(pulse?.latestText || metaLatest || raw.summary || "", 24);
-	const latestText = shortenCompact(pulse?.latestText || "", 14);
-	const toolName = pulse?.toolName || "";
-	const now = useLiveNow(tone === "running" || tone === "waiting");
-	const elapsed = pulse ? formatElapsed(pulse.startedAt, now) : "";
-	const shortRole = shortenCompact(role, 12);
-	const style: CSSProperties = { opacity: dimmed ? 0.42 : 1 };
-	let liveLine: ReactNode;
-	if (tone === "running") {
-		if (latestText) {
-			liveLine = (
-				<>
-					<span className="agent-circle-live-text">{latestText}</span>
-					{toolName && <span className="agent-circle-tool-badge">🔧 {shortenCompact(toolName, 8)}</span>}
-				</>
-			);
-		} else {
-			const tool = toolName ? `🔧 ${shortenCompact(toolName, 10)} · ` : "🔧 ";
-			liveLine = `${tool}第 ${pulse?.turns ?? 0} 轮${elapsed ? ` · ${elapsed}` : ""}`;
-		}
-	} else if (tone === "waiting") {
-		liveLine = childCount > 0 ? `⏳ 等待 ${childCount} 个子节点` : "⏳ 等待子节点";
-	} else if (tone === "done") {
-		liveLine = `✅ ${doneSummary || "已完成"}`;
-	} else if (tone === "failed") {
-		liveLine = `✖ ${doneSummary || "失败"}`;
-	} else {
-		liveLine = doneSummary || "待命";
-	}
+	const doneSummary = shortenCompact(pulse?.latestText || metaLatest || raw.summary || "", 16);
+	const toolName = pulse?.toolName ? shortenCompact(pulse.toolName, 10) : "";
+
+	const orbToneClass = isRoot
+		? "tone-gold"
+		: tone === "running"
+			? "tone-carmine"
+			: tone === "waiting"
+				? "tone-gold"
+				: tone === "done"
+					? "tone-celadon"
+					: tone === "failed"
+						? "tone-carmine"
+						: "tone-idle";
+
+	const renderCenterIcon = () => {
+		if (isRoot) return <DedSecSigil size="sm" pixelSize={30} />;
+		if (tone === "done") return <Check size={19} strokeWidth={2} />;
+		if (tone === "waiting") return <Clock size={18} strokeWidth={1.85} />;
+		if (tone === "failed") return <X size={18} strokeWidth={2} />;
+		if (tone === "running") return <Terminal size={18} strokeWidth={1.85} />;
+		return <Cpu size={18} strokeWidth={1.8} />;
+	};
+
+	const statusText = (() => {
+		if (tone === "running") return toolName || (pulse?.turns ? `第 ${pulse.turns} 轮` : "执行中");
+		if (tone === "waiting") return childCount > 0 ? `等 ${childCount} 子节点` : "等待子节点";
+		if (tone === "done") return doneSummary || "已完成";
+		if (tone === "failed") return doneSummary || "已失败";
+		return doneSummary || "待命";
+	})();
+
+	const style: CSSProperties = { opacity: dimmed ? 0.36 : 1 };
+
 	return (
 		<div
-			className={`agent-circle-node tone-${tone}${isFocus ? " is-focus" : ""}${dimmed ? " is-dimmed" : ""}${selected ? " is-selected" : ""}`}
+			className={`agent-circle-node tone-${tone}${isRoot ? " is-root" : ""}${isFocus ? " is-focus" : ""}${dimmed ? " is-dimmed" : ""}${selected ? " is-selected" : ""}`}
 			data-node-id={raw.id}
 			data-node-kind="agent"
 			data-status={raw.status}
 			data-rankdir={isTb ? "TB" : "LR"}
 			style={style}
-			title={`${raw.label} · ${raw.status}${depth !== null ? ` · depth=${depth}` : ""}`}
+			title={`${raw.label} · ${raw.status}${depth !== null ? ` · depth=${depth}` : ""} · ${taskSnippet}`}
 		>
-			{isTb ? (
-				<Handle type="target" position={Position.Top} className="agent-circle-handle" />
-			) : (
-				<Handle type="target" position={Position.Left} className="agent-circle-handle" />
-			)}
-			<div className="agent-circle-ring">
-				<span className="agent-circle-core">●</span>
+			<Handle
+				type="target"
+				position={isTb ? Position.Top : Position.Left}
+				className={`agent-circle-handle agent-pin-in${isTb ? " agent-handle-tb-top" : ""}`}
+			/>
+			<div className="agent-orb-shell">
+				<div className={`agent-orb ${orbToneClass}${isRoot ? " is-root-orb" : ""}`}>
+					{renderCenterIcon()}
+					{depth !== null && <span className="agent-orb-depth">d{depth}</span>}
+				</div>
 			</div>
-			{depth !== null && <span className="agent-circle-depth">d{depth}</span>}
-			<div className="agent-circle-label">{shortenCompact(raw.label || raw.id, 18)}</div>
-			<div className="agent-circle-role">
-				<span className="agent-circle-role-pill">{shortRole}</span>
-				{childCount > 0 && <span className="agent-circle-children">×{childCount}</span>}
+			<div className="agent-orb-caption">
+				<div className="agent-orb-title">{shortenCompact(raw.label || role, 14)}</div>
+				<div className={`agent-orb-sub tone-${orbToneClass}`}>
+					<span className="agent-orb-sub-text">{statusText}</span>
+					{tone === "running" && pulse?.startedAt ? (
+						<ElapsedText startedAt={pulse.startedAt} active prefix=" · " className="agent-orb-elapsed" />
+					) : null}
+				</div>
 			</div>
-			<div className="agent-circle-pulse" data-pulse-tone={tone} title={`${taskSnippet}${latestText || doneSummary ? ` · ${latestText || doneSummary}` : ""}`}>
-				<div className="agent-circle-task">{taskSnippet}</div>
-				<div className="agent-circle-live">{liveLine}</div>
-			</div>
-			{isTb ? (
-				<Handle type="source" position={Position.Bottom} className="agent-circle-handle" />
-			) : (
-				<Handle type="source" position={Position.Right} className="agent-circle-handle" />
-			)}
+			<Handle
+				type="source"
+				position={isTb ? Position.Bottom : Position.Right}
+				className={`agent-circle-handle agent-pin-out${isTb ? " agent-handle-tb-bottom" : ""}`}
+			/>
 		</div>
 	);
-}
+});

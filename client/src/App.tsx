@@ -1,21 +1,40 @@
-import { useCallback, useEffect, useRef } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef } from "react";
 import { api, ensureClientAuthToken, refreshClientAuthToken } from "./api";
 import { AppTitlebar } from "./components/app/AppTitlebar";
 import { ChatSidebar } from "./components/app/ChatSidebar";
 import { ChatPage } from "./components/chat/ChatPage";
-import { CommandPalette } from "./components/common/CommandPalette";
 import { RegionalErrorBoundary } from "./components/common/ErrorBoundary";
-import { QuickStartGuideModal } from "./components/guide/QuickStartGuideModal";
-import { OpsGraphPanel } from "./components/ops/OpsGraphPanel";
-import { PreviewPanel } from "./components/preview/PreviewPanel";
-import { WorkspaceCompanionRail } from "./components/right-workspace/WorkspaceCompanionRail";
-import { ExportLogModal } from "./components/session/ExportLogModal";
-import { FolderPickerModal } from "./components/session/FolderPickerModal";
-import { NewSessionModal } from "./components/session/NewSessionModal";
-import { SettingsModalShell } from "./components/settings/SettingsModalShell";
 import { usePanelResize } from "./hooks/usePanelResize";
 import { useWorkbenchStore } from "./stores/useWorkbenchStore";
 import type { PromptImageAttachment, ThinkingLevel } from "./types";
+
+const OpsGraphPanel = lazy(() =>
+	import("./components/ops/OpsGraphPanel").then((m) => ({ default: m.OpsGraphPanel })),
+);
+const PreviewPanel = lazy(() =>
+	import("./components/preview/PreviewPanel").then((m) => ({ default: m.PreviewPanel })),
+);
+const WorkspaceCompanionRail = lazy(() =>
+	import("./components/right-workspace/WorkspaceCompanionRail").then((m) => ({ default: m.WorkspaceCompanionRail })),
+);
+const SettingsModalShell = lazy(() =>
+	import("./components/settings/SettingsModalShell").then((m) => ({ default: m.SettingsModalShell })),
+);
+const QuickStartGuideModal = lazy(() =>
+	import("./components/guide/QuickStartGuideModal").then((m) => ({ default: m.QuickStartGuideModal })),
+);
+const NewSessionModal = lazy(() =>
+	import("./components/session/NewSessionModal").then((m) => ({ default: m.NewSessionModal })),
+);
+const FolderPickerModal = lazy(() =>
+	import("./components/session/FolderPickerModal").then((m) => ({ default: m.FolderPickerModal })),
+);
+const ExportLogModal = lazy(() =>
+	import("./components/session/ExportLogModal").then((m) => ({ default: m.ExportLogModal })),
+);
+const CommandPalette = lazy(() =>
+	import("./components/common/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
 
 const WS_INITIAL_RECONNECT_MS = 1000;
 const WS_MAX_RECONNECT_MS = 15000;
@@ -25,6 +44,15 @@ export function App() {
 	const activeWsId = useWorkbenchStore((s) => s.activeWsId);
 	const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
 	const workspaceMode = useWorkbenchStore((s) => s.workspaceMode);
+	const opsOpen = useWorkbenchStore((s) => s.opsOpen);
+	const previewOpen = useWorkbenchStore((s) => s.previewOpen);
+	const jianOpen = useWorkbenchStore((s) => s.jianOpen);
+	const settingsOpen = useWorkbenchStore((s) => s.settingsOpen);
+	const guideOpen = useWorkbenchStore((s) => s.guideOpen);
+	const newSessionModalOpen = useWorkbenchStore((s) => s.newSessionModalOpen);
+	const folderPickerOpen = useWorkbenchStore((s) => s.folderPickerOpen);
+	const exportModalTarget = useWorkbenchStore((s) => s.exportModalTarget);
+	const commandPaletteOpen = useWorkbenchStore((s) => s.commandPaletteOpen);
 	const theme = useWorkbenchStore((s) => s.theme);
 	const toast = useWorkbenchStore((s) => s.toast);
 
@@ -109,8 +137,6 @@ export function App() {
 	}, []);
 
 	useEffect(() => {
-		// Restore cached turns immediately or enter skeleton loading state on session switch
-		// so EmptyStage never flashes while a long conversation is loading.
 		resetSessionRuntimeState(activeSessionId);
 		if (!activeSessionId) {
 			setWsConnected(false);
@@ -283,6 +309,8 @@ export function App() {
 		appendUserTurn(mode === "steer" ? `[插话纠偏] ${text}` : text, images);
 	}
 
+	const mountOpsPanel = workspaceMode !== "chat" || opsOpen;
+
 	return (
 		<div className="app-shell">
 			<AppTitlebar />
@@ -324,49 +352,85 @@ export function App() {
 					/>
 				)}
 
-				<RegionalErrorBoundary region="作战图谱" resetKeys={[activeWsId]}>
-					<OpsGraphPanel onStartResize={(e) => startResize("ops", e)} />
-				</RegionalErrorBoundary>
+				{mountOpsPanel && (
+					<RegionalErrorBoundary region="作战图谱" resetKeys={[activeWsId]}>
+						<Suspense fallback={null}>
+							<OpsGraphPanel onStartResize={(e) => startResize("ops", e)} />
+						</Suspense>
+					</RegionalErrorBoundary>
+				)}
 
-				{/* Secondary utility drawers: only rendered as right-side overlays when explicitly opened. */}
-				<RegionalErrorBoundary region="预览工作区" resetKeys={[activeWsId]}>
-					<PreviewPanel onStartResize={(e) => startResize("preview", e)} />
-				</RegionalErrorBoundary>
+				{/* Secondary utility drawers: only loaded & rendered when explicitly opened. */}
+				{previewOpen && (
+					<RegionalErrorBoundary region="预览工作区" resetKeys={[activeWsId]}>
+						<Suspense fallback={null}>
+							<PreviewPanel onStartResize={(e) => startResize("preview", e)} />
+						</Suspense>
+					</RegionalErrorBoundary>
+				)}
 
-				<RegionalErrorBoundary region="右侧伴随面板" resetKeys={[activeWsId]}>
-					<WorkspaceCompanionRail onStartResize={(e) => startResize("jian", e)} />
-				</RegionalErrorBoundary>
+				{jianOpen && (
+					<RegionalErrorBoundary region="右侧伴随面板" resetKeys={[activeWsId]}>
+						<Suspense fallback={null}>
+							<WorkspaceCompanionRail onStartResize={(e) => startResize("jian", e)} />
+						</Suspense>
+					</RegionalErrorBoundary>
+				)}
 			</div>
 
-			<RegionalErrorBoundary region="系统设置">
-				<SettingsModalShell />
-			</RegionalErrorBoundary>
+			{settingsOpen && (
+				<RegionalErrorBoundary region="系统设置">
+					<Suspense fallback={null}>
+						<SettingsModalShell />
+					</Suspense>
+				</RegionalErrorBoundary>
+			)}
 
-			<RegionalErrorBoundary region="新手指南">
-				<QuickStartGuideModal />
-			</RegionalErrorBoundary>
+			{guideOpen && (
+				<RegionalErrorBoundary region="新手指南">
+					<Suspense fallback={null}>
+						<QuickStartGuideModal />
+					</Suspense>
+				</RegionalErrorBoundary>
+			)}
 
-			<RegionalErrorBoundary region="开局装配台">
-				<NewSessionModal />
-			</RegionalErrorBoundary>
+			{newSessionModalOpen && (
+				<RegionalErrorBoundary region="开局装配台">
+					<Suspense fallback={null}>
+						<NewSessionModal />
+					</Suspense>
+				</RegionalErrorBoundary>
+			)}
 
-			<RegionalErrorBoundary region="文件夹选择器">
-				<FolderPickerModal />
-			</RegionalErrorBoundary>
+			{folderPickerOpen && (
+				<RegionalErrorBoundary region="文件夹选择器">
+					<Suspense fallback={null}>
+						<FolderPickerModal />
+					</Suspense>
+				</RegionalErrorBoundary>
+			)}
 
-			<RegionalErrorBoundary region="导出日志">
-				<ExportLogModal />
-			</RegionalErrorBoundary>
+			{exportModalTarget && (
+				<RegionalErrorBoundary region="导出日志">
+					<Suspense fallback={null}>
+						<ExportLogModal />
+					</Suspense>
+				</RegionalErrorBoundary>
+			)}
 
-			<RegionalErrorBoundary region="命令面板">
-				<CommandPalette
-					onNewSession={handleCreateSession}
-					onCompactSession={() => sendWs({ type: "compact" })}
-					onSelectModel={(provider, modelId) => sendWs({ type: "set_model", provider, modelId })}
-					onSelectRoleProfile={handleSelectRoleProfile}
-					onExportSession={handleExportSession}
-				/>
-			</RegionalErrorBoundary>
+			{commandPaletteOpen && (
+				<RegionalErrorBoundary region="命令面板">
+					<Suspense fallback={null}>
+						<CommandPalette
+							onNewSession={handleCreateSession}
+							onCompactSession={() => sendWs({ type: "compact" })}
+							onSelectModel={(provider, modelId) => sendWs({ type: "set_model", provider, modelId })}
+							onSelectRoleProfile={handleSelectRoleProfile}
+							onExportSession={handleExportSession}
+						/>
+					</Suspense>
+				</RegionalErrorBoundary>
+			)}
 
 			{toast && <div className="toast-bar">{toast}</div>}
 		</div>
