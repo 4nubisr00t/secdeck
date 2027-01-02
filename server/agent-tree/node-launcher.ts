@@ -129,23 +129,101 @@ function resolveTierModel(deps: SubagentRunnerDeps, tier: string): { provider: s
 	return factory.resolveTierModel?.(raw);
 }
 
-function loadSkillPayload(deps: SubagentRunnerDeps, workspaceId: string, skillName?: string): { name: string | null; prompt: string; error?: string } {
-	const clean = String(skillName || "").trim();
-	if (!clean) return { name: null, prompt: "" };
+const MAX_BOUND_SKILLS = 3;
+const SKILL_PAYLOAD_TOTAL_BUDGET = 24_000;
+const SKILL_PAYLOAD_SINGLE_CAP = 12_000;
+
+type BoundSkill = { name: string; description: string; filePath: string; enabled: boolean; content: string };
+
+/**
+ * Loads 1~3 orthogonal primary Skills bound to a child node.
+ * - merges `skill` + `skills`, trims, drops empties, dedupes case-insensitively
+ * - hard cap 3 (explicit error), missing names are reported explicitly (never swallowed)
+ * - single skill: <=12_000 chars; multiple skills: <=24_000 total, evenly split, truncated with `...[truncated]`
+ */
+function loadSkillPayload(
+	deps: SubagentRunnerDeps,
+	workspaceId: string,
+	skillName?: string,
+	skillNames?: string[],
+): { name: string | null; prompt: string; error?: string; count: number } {
+	const merged: string[] = [];
+	const seen = new Set<string>();
+	for (const raw of [skillName, ...(Array.isArray(skillNames) ? skillNames : [])]) {
+		const clean = String(raw ?? "").trim();
+		if (!clean) continue;
+		const key = clean.toLowerCase();
+		if (seen.has(key)) continue;
+		seen.add(key);
+		merged.push(clean);
+	}
+	if (merged.length === 0) return { name: null, prompt: "", count: 0 };
+	if (merged.length > MAX_BOUND_SKILLS) {
+		return {
+			name: merged.join(","),
+			prompt: "",
+			count: merged.length,
+			error: `最多只能为单个节点绑定 3 个正交 Skill（当前传入 ${merged.length} 个），请拆分职责或按需调用 load_skill。`,
+		};
+	}
 	const registry = deps.skillRegistry;
-	if (!registry) return { name: clean, prompt: "", error: `SkillRegistry unavailable for requested skill "${clean}".` };
-	const skill = typeof registry.getSingleSkill === "function" ? registry.getSingleSkill(workspaceId, clean) : null;
-	if (!skill) return { name: clean, prompt: "", error: `Skill "${clean}" not found in SkillRegistry.` };
-	const content = skill.content.length > 12_000 ? `${skill.content.slice(0, 12_000)}\n...[truncated]` : skill.content;
+	if (!registry) {
+		return {
+			name: merged.join(","),
+			prompt: "",
+			count: merged.length,
+			error: `SkillRegistry unavailable for requested skill(s) "${merged.join(", ")}".`,
+		};
+	}
+	const resolved: BoundSkill[] = [];
+	const missing: string[] = [];
+	for (const clean of merged) {
+		const skill = typeof registry.getSingleSkill === "function" ? registry.getSingleSkill(workspaceId, clean) : null;
+		if (skill) resolved.push(skill as BoundSkill);
+		else missing.push(clean);
+	}
+	if (missing.length > 0) {
+		return {
+			name: merged.join(","),
+			prompt: "",
+			count: merged.length,
+			error: `Skill(s) not found in SkillRegistry: ${missing.map((m) => `"${m}"`).join(", ")}.`,
+		};
+	}
+	const joinedName = resolved.map((s) => s.name).join(",");
+	const clip = (text: string, cap: number): string =>
+		text.length > cap ? `${text.slice(0, cap)}\n...[truncated]` : text;
+
+	if (resolved.length === 1) {
+		const skill = resolved[0];
+		const prompt = [
+			`<primary_skill name="${skill.name}" path="${skill.filePath}" enabled="${skill.enabled ? "true" : "false"}">`,
+			`描述: ${skill.description}`,
+			"仅绑定这 1 个主 Skill；按需读取其 playbooks / references，不要预加载其它技能。",
+			"",
+			clip(skill.content, SKILL_PAYLOAD_SINGLE_CAP),
+			"</primary_skill>",
+		].join("\n");
+		return { name: joinedName, prompt, count: 1 };
+	}
+
+	const perCap = Math.min(SKILL_PAYLOAD_SINGLE_CAP, Math.floor(SKILL_PAYLOAD_TOTAL_BUDGET / resolved.length));
+	const blocks = resolved.map((skill) =>
+		[
+			`<primary_skill name="${skill.name}" path="${skill.filePath}" enabled="${skill.enabled ? "true" : "false"}">`,
+			`描述: ${skill.description}`,
+			"",
+			clip(skill.content, perCap),
+			"</primary_skill>",
+		].join("\n"),
+	);
 	const prompt = [
-		`<primary_skill name="${skill.name}" path="${skill.filePath}" enabled="${skill.enabled ? "true" : "false"}">`,
-		`描述: ${skill.description}`,
-		"仅绑定这 1 个主 Skill；按需读取其 playbooks / references，不要预加载其它技能。",
-		"",
-		content,
-		"</primary_skill>",
+		`<primary_skills count="${resolved.length}" names="${joinedName}">`,
+		`已为该节点绑定 ${resolved.length} 个正交主 Skill（总预算 ${SKILL_PAYLOAD_TOTAL_BUDGET} 字符，单份上限 ${perCap} 字符）；按任务阶段选择使用，按需读取其 playbooks / references，不要预加载其它技能。`,
+		...blocks,
+		"</primary_skills>",
 	].join("\n");
-	return { name: skill.name, prompt };
+	return { name: joinedName, prompt, count: resolved.length };
 }
 
 function getParentSessionManagerForFork(deps: SubagentRunnerDeps, ws: WorkspaceRow): SessionManager | undefined {
@@ -236,7 +314,7 @@ export async function launchNodeBranchSubagent(
 	const resolved = resolveArchetypeAndPacks(inferred, params.packs);
 	const profile = resolved.profile;
 	const readOnly = params.readOnly !== undefined ? params.readOnly : resolved.archetypeId === "explore" ? true : Boolean(profile.readOnlySubagentDefault);
-	const skillBinding = loadSkillPayload(deps, ws.id, params.skill);
+	const skillBinding = loadSkillPayload(deps, ws.id, params.skill, params.skills);
 	if (skillBinding.error) {
 		return { ok: false, runId: "", branchNodeId: null, anchorNodeId: params.anchorNodeId?.trim() || null, role, status: "failed", error: skillBinding.error, summary: "", deferredTaskId: null, roleProfile: profile.id, spawnMode };
 	}

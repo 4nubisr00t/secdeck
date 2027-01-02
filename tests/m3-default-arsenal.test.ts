@@ -6,7 +6,7 @@ import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // Default startup regression: with NO SEC_ARSENAL_DIR override, the bundled
-// workbench/sec-arsenal copy must expose exactly the cleaned 16 core skills.
+// workbench/sec-arsenal copy must expose the M7A 49-skill categorized system.
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "m3-default-arsenal-"));
 const dataDir = path.join(tmpRoot, "data");
@@ -53,7 +53,7 @@ after(() => {
 	}
 });
 
-test("default env (no SEC_ARSENAL_DIR) resolves bundled cleaned copy and loads 16 core skills", () => {
+test("default env (no SEC_ARSENAL_DIR) resolves bundled copy and loads 49 categorized skills", () => {
 	const expectedRoot = path.resolve(repoRoot, "sec-arsenal");
 	assert.equal(configMod.SEC_ARSENAL_DIR, expectedRoot, "default must resolve in-repo sec-arsenal");
 	assert.equal(
@@ -61,28 +61,100 @@ test("default env (no SEC_ARSENAL_DIR) resolves bundled cleaned copy and loads 1
 		path.join(expectedRoot, "skills"),
 	);
 
-	const coreDir = path.join(expectedRoot, "skills", "core");
-	assert.equal(fs.existsSync(coreDir), true, "bundled sec-arsenal/skills/core must exist");
-	const coreSkillFiles = fs
-		.readdirSync(coreDir, { withFileTypes: true })
-		.filter((d) => d.isDirectory() && fs.existsSync(path.join(coreDir, d.name, "SKILL.md")));
-	assert.equal(coreSkillFiles.length, 16, "bundled sec-arsenal must contain exactly 16 core skills");
+	const skillsRoot = path.join(expectedRoot, "skills");
+	assert.equal(fs.existsSync(path.join(skillsRoot, "core")), false, "legacy skills/core must be removed");
+	assert.equal(fs.existsSync(path.join(expectedRoot, "kb", "legacy-skills")), false, "legacy kb/legacy-skills must be removed");
 	assert.equal(fs.existsSync(path.join(expectedRoot, "skills", "builtin")), false, "old builtin dir must be archived");
-	assert.equal(fs.existsSync(path.join(expectedRoot, "kb", "legacy-skills")), true, "legacy archive must exist");
 	assert.equal(fs.existsSync(path.join(expectedRoot, "kb", "entries", "kb001.json")), true, "structured KB seed must exist");
 
 	const registry = new skillMod.SkillRegistry();
 	const view = registry.listWorkspaceSkillBundles(workspace.id);
 	const bundle = view.bundles.find((b) => b.id === "sec-arsenal");
 	assert.ok(bundle, "sec-arsenal bundle must be auto-registered");
-	assert.equal(bundle.totalCount, 16, "default registry must load exactly 16 core skills");
-	assert.equal(view.skills.length, 16);
+	assert.equal(bundle.totalCount, 49, "default registry must load exactly 49 categorized skills");
+	assert.equal(view.skills.length, 49);
 	const names = view.skills.map((s) => s.name);
-	assert.ok(names.includes("postmortem-distill"), "postmortem-distill must be present");
+	const expectedCategories: Record<string, number> = {
+		command: 5,
+		"recon-report": 3,
+		web: 6,
+		whitebox: 3,
+		"cloud-mobile": 2,
+		"ctf-infra": 4,
+		pwn: 13,
+		reverse: 13,
+	};
+	const actualCategories: Record<string, number> = {};
+	for (const rel of fs.readdirSync(skillsRoot)) {
+		const dir = path.join(skillsRoot, rel);
+		if (!fs.statSync(dir).isDirectory()) continue;
+		let count = 0;
+		for (const sub of fs.readdirSync(dir, { withFileTypes: true })) {
+			if (sub.isDirectory() && fs.existsSync(path.join(dir, sub.name, "SKILL.md"))) count += 1;
+		}
+		actualCategories[rel] = count;
+	}
+	assert.deepEqual(actualCategories, expectedCategories, "skill category counts must match the M7A layout");
+
+	for (const key of [
+		"cmd-src-pentest",
+		"cmd-ctf-campaign",
+		"root-self-evolve",
+		"strat-blackbox-hunt",
+		"strat-whitebox-audit",
+		"fofa-lite-asset-recon",
+		"web-search-recon",
+		"vuln-report-evidence",
+		"web-js-api-mining",
+		"web-business-logic",
+		"whitebox-diff-1day",
+		"whitebox-variant-fp",
+		"binary-pwn-exploit",
+		"binary-re-static",
+	]) {
+		assert.ok(names.includes(key), `${key} must be present`);
+	}
+	const revivedPwn = [
+		"pwn-env-triage-patch", "pwn-stack-rop-ret2libc", "pwn-fmtstr-exploitation", "pwn-heap-tcache-fastbin",
+		"pwn-heap-unsorted-largebin", "pwn-heap-fsop-iofile", "pwn-shellcode-seccomp-orw", "pwn-srop-dlresolve-advanced",
+		"pwn-kernel-lpe-basics", "pwn-cross-arch-mips-arm", "pwn-vm-jit-interpreter", "pwn-exploit-stabilize-debug",
+	];
+	const revivedRe = [
+		"re-triage-static-dynamic", "re-unpack-antidebug", "re-crypto-algo-recovery", "re-obfuscation-mba",
+		"re-vm-bytecode", "re-go-rust-wasm", "re-python-pyc-packer", "re-dotnet-unity-game",
+		"re-android-apk-jni", "re-emulation-sidechannel", "re-patch-hook-bypass", "re-to-pwn-handoff",
+	];
+	for (const key of [...revivedPwn, ...revivedRe]) {
+		assert.ok(names.includes(key), `revived skill ${key} must be present`);
+		const dir = revivedPwn.includes(key) ? "pwn" : "reverse";
+		const base = path.join(skillsRoot, dir, key);
+		for (const rel of ["SKILL.md", path.join("examples", "walkthrough.md"), path.join("references", "checklist.md"), path.join("scripts", "helper.py")]) {
+			assert.equal(fs.existsSync(path.join(base, rel)), true, `${key} must keep companion file ${rel}`);
+		}
+	}
+	assert.equal(names.includes("postmortem-distill"), false, "postmortem-distill must be removed");
 	assert.equal(names.includes("legacy-outside-core"), false);
 
 	const catalog = registry.buildCoreSkillCatalog(workspace.id);
-	assert.match(catalog, /<skill_catalog count="16">/);
-	assert.equal(catalog.split(/\r?\n/).filter((line) => line.startsWith("- ")).length, 16);
-	assert.ok(catalog.includes("- postmortem-distill:"));
+	assert.match(catalog, /<skill_catalog count="49">/);
+	assert.equal(catalog.split(/\r?\n/).filter((line) => line.startsWith("- ")).length, 49);
+	for (const header of [
+		"[Root 战役指挥与自进化]",
+		"[Node 阶段与战术指挥]",
+		"[资产测绘与报告交付]",
+		"[Web · SRC 黑盒专项]",
+		"[白盒代码审计]",
+		"[移动与云原生]",
+		"[内网 · 密码 · 取证 · 杂项]",
+		"[Pwn · 二进制利用]",
+		"[Reverse · 逆向分析]",
+	]) {
+		assert.ok(catalog.includes(header), `catalog must include grouped header ${header}`);
+	}
+	assert.ok(catalog.includes("- root-self-evolve:"));
+	assert.ok(catalog.includes("- cmd-src-pentest:"));
+	assert.ok(catalog.includes("Root 首轮仅加载 1 个战役 Skill（cmd-*）"));
+	const cmdLine = catalog.split(/\r?\n/).find((line) => line.startsWith("- cmd-src-pentest:"));
+	assert.ok(cmdLine);
+	assert.ok(cmdLine.length <= "- cmd-src-pentest: ".length + 72 + 2, "each catalog entry must keep a <=72-char description");
 });

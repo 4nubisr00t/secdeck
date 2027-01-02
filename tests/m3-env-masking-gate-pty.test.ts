@@ -80,7 +80,10 @@ test("Turn-0 env fingerprint: fast zero-fork probe, byte-stable cache, and lean 
 		toolpackManager: runtime.toolpackManager,
 	});
 	assert.match(staticPrompt, /<env_fingerprint backend="host"/);
-	assert.ok(staticPrompt.length < 2200, `static addendum with fingerprint must stay lean, got ${staticPrompt.length}`);
+	// M7A baseline: the builtin fallback discipline (with multi-skill / kb_catalog / three-state rules) plus the
+	// static <kb_catalog> pointer are fixed-size, KV-cache-safe bytes. The lean budget is raised accordingly.
+	assert.match(staticPrompt, /<kb_catalog>/);
+	assert.ok(staticPrompt.length < 3600, `static addendum with fingerprint must stay lean, got ${staticPrompt.length}`);
 });
 
 test("Observation Masking: epoch-batched KV-cache stability + preserves spill paths and high-value indicators", () => {

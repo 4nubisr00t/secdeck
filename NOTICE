@@ -24,3 +24,24 @@ Third-Party Attributions:
 
 2. Pi Coding Agent SDK (@mariozechner/pi-coding-agent, @mariozechner/pi-ai)
    Core agent session, model registry, auth storage, and tool execution SDK.
+3. Strix (Apache-2.0)
+   Licensed under the Apache License, Version 2.0.
+   Security audit methodology and skill-system structure reference for the
+   SecDeck sec-arsenal / web / whitebox skills (original Chinese rewrites only).
+
+4. cloudflare/security-audit-skill (MIT)
+   Copyright (c) 2025-2026 Cloudflare, Inc.
+   White-box code audit and cross-layer semantic consistency check methodology
+   reference (original Chinese rewrites only).
+
+5. hack-skills (MIT)
+   Copyright (c) 2026 VillanCh
+   Web / cloud-native / security checklist reference (original Chinese rewrites only).
+
+6. ProjectDiscovery nuclei-templates (MIT)
+   Copyright (c) 2025 ProjectDiscovery, Inc.
+   Component fingerprint and version-feature index reference.
+
+7. PayloadsAllTheThings (MIT)
+   Copyright (c) 2019 Swissky
+   Generic detection syntax and payload-structure reference.

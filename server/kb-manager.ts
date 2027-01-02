@@ -641,7 +641,7 @@ export class KbManager {
 			name: "kb_add",
 			label: "Add Structured KB Entry",
 			description:
-				"Atomically add one structured KB entry (kbNNN.json) for postmortem-distill and verified reusable techniques. Requires explicit postmortem/user request.",
+				"Atomically add one structured KB entry (kbNNN.json) for root-self-evolve and verified reusable techniques. Requires explicit user approval before writing.",
 			parameters: Type.Object({
 				title: Type.String({ description: "Entry title." }),
 				description: Type.String({ description: "One-line summary." }),

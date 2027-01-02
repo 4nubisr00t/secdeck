@@ -42,10 +42,15 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 		description:
 			"派生独立上下文的并行子节点（默认后台）。适用于独立新目标、可并行子任务或高噪探索；board_scope='new' 开辟子作战室（Root 默认 new，depth>=1 默认 inherit），'inherit' 共享当前 Scope；越深可显式 new 继续开子房间；返回 agent_id/runId 供 send_message、peek_agent、interrupt_agent 使用。",
 		parameters: Type.Object({
-			label: Type.String({ description: "Short role/task label (e.g. clue-recon, exploit-a)." }),
-			task: Type.String({ description: "Self-contained task prompt and exact deliverable expected." }),
-			skill: Type.Optional(Type.String({ description: "Optional single primary Skill name pulled from SkillRegistry." })),
-			model_tier: Type.Optional(Type.String({ description: "Optional model tier: strong | fast." })),
+				label: Type.String({ description: "Short role/task label (e.g. clue-recon, exploit-a)." }),
+				task: Type.String({ description: "Self-contained task prompt and exact deliverable expected." }),
+				skill: Type.Optional(Type.String({ description: "Optional single primary Skill name pulled from SkillRegistry." })),
+				skills: Type.Optional(
+					Type.Array(Type.String(), {
+						description: "可选：为该子节点绑定 1~3 个正交主战 Skill（硬上限 3，避免上下文稀释）；与单值 skill 参数兼容。",
+					}),
+				),
+				model_tier: Type.Optional(Type.String({ description: "Optional model tier: strong | fast." })),
 			provider: Type.Optional(Type.String({ description: "Optional provider override." })),
 			model: Type.Optional(Type.String({ description: "Optional model id override." })),
 			run_in_background: Type.Optional(
@@ -68,6 +73,7 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				role: params.label,
 				task: params.task,
 				skill: params.skill,
+				skills: params.skills,
 				model_tier: params.model_tier,
 				provider: params.provider,
 				model: params.model,
@@ -103,10 +109,15 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 		description:
 			"从当前节点（Root 或运行中子代理）的 SessionManager 提取已完成且配平的 turn/end 前缀，派生继承上下文的分叉节点。同目标平行假设固定 board_scope='inherit'（共享父 Scope 因果图）；默认继承父模型以复用 KV Cache；可显式 model_tier='strong' 或 provider+model 升模/换模型。",
 		parameters: Type.Object({
-			label: Type.String({ description: "Short fork label (e.g. hypothesis-b)." }),
-			direction: Type.String({ description: "The new branch direction/hypothesis to explore from the inherited prefix." }),
-			skill: Type.Optional(Type.String({ description: "Optional single primary Skill name." })),
-			model_tier: Type.Optional(Type.String({ description: "Optional model tier: strong | fast." })),
+				label: Type.String({ description: "Short fork label (e.g. hypothesis-b)." }),
+				direction: Type.String({ description: "The new branch direction/hypothesis to explore from the inherited prefix." }),
+				skill: Type.Optional(Type.String({ description: "Optional single primary Skill name." })),
+				skills: Type.Optional(
+					Type.Array(Type.String(), {
+						description: "可选：为该子节点绑定 1~3 个正交主战 Skill（硬上限 3，避免上下文稀释）；与单值 skill 参数兼容。",
+					}),
+				),
+				model_tier: Type.Optional(Type.String({ description: "Optional model tier: strong | fast." })),
 			provider: Type.Optional(Type.String({ description: "Optional provider override." })),
 			model: Type.Optional(Type.String({ description: "Optional model id override." })),
 			run_in_background: Type.Optional(Type.Boolean({ description: "Default true; false waits synchronously." })),
@@ -122,6 +133,7 @@ export function createSubagentTools(deps: SubagentRunnerDeps): ToolDefinition[] 
 				fork: true,
 				spawnMode: "fork",
 				skill: params.skill,
+				skills: params.skills,
 				model_tier: params.model_tier,
 				provider: params.provider,
 				model: params.model,

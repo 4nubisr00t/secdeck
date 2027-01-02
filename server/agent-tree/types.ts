@@ -71,6 +71,8 @@ export interface LaunchNodeBranchParams {
 	branchTitle?: string;
 	spawnMode?: SubagentSpawnMode | string;
 	skill?: string;
+	/** Optional 1~3 orthogonal primary Skills bound to the child (hard cap 3; merged with `skill`). */
+	skills?: string[];
 	reuseNodeId?: string | null;
 	signal?: AbortSignal;
 	deferNotifyParent?: boolean;

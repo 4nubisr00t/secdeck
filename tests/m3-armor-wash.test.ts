@@ -771,26 +771,26 @@ test("Strix lazy MCP: list -> search -> schema -> call, long output spills via S
 
 // ── 5) Skill / KB ──────────────────────────────────────────────────────────────
 
-test("SkillRegistry: lists only core skills, builds a concise core catalog, and load_skill reads content", async () => {
+test("SkillRegistry: scans the whole skills/ tree (grouped catalog), and load_skill reads content", async () => {
 	const registry = new skillMod.SkillRegistry();
 	const view = registry.listWorkspaceSkillBundles(testWorkspace.id);
 
 	const arsenalSources = view.sources.filter((s: any) => s.bundle_id === "sec-arsenal");
 	assert.equal(arsenalSources.length, 1, "exactly one sec-arsenal source must be registered");
-	assert.equal(path.resolve(arsenalSources[0].root_path), path.resolve(coreDir));
+	assert.equal(path.resolve(arsenalSources[0].root_path), path.resolve(skillsDir));
 
 	const bundle = view.bundles.find((b: any) => b.id === "sec-arsenal");
 	assert.ok(bundle, "sec-arsenal bundle must exist");
-	assert.equal(bundle.totalCount, 2, "only the two core skills may be collected");
-	assert.equal(bundle.enabledCount, 2);
+	assert.equal(bundle.totalCount, 3, "whole skills/ tree (core/ + root-level) must be collected");
+	assert.equal(bundle.enabledCount, 3);
 	assert.deepEqual(
 		view.skills.map((s: any) => s.name).sort(),
-		["skill-alpha", "skill-beta"],
+		["legacy-outside-core", "skill-alpha", "skill-beta"],
 	);
 	assert.equal(
 		view.skills.some((s: any) => s.name === "legacy-outside-core"),
-		false,
-		"legacy skills outside skills/core must not be listed",
+		true,
+		"M7A scans the whole skills/ directory, so root-level skill dirs are listed too",
 	);
 	const alpha = view.skills.find((s: any) => s.name === "skill-alpha");
 	assert.ok(alpha);
@@ -801,17 +801,23 @@ test("SkillRegistry: lists only core skills, builds a concise core catalog, and 
 
 	const catalog = registry.buildCoreSkillCatalog(testWorkspace.id);
 	const catalogLines = catalog.split(/\r?\n/);
-	assert.ok(catalogLines.length <= 25, `core catalog must be <=25 lines, got ${catalogLines.length}`);
-	assert.match(catalog, /<skill_catalog count="2">/);
+	assert.match(catalog, /<skill_catalog count="3">/);
+	assert.ok(catalogLines.includes("[其他技能]"), "uncategorized fixture skills must land in [其他技能]");
 	assert.ok(catalog.includes("- skill-alpha: Alpha web skill for tests"));
 	assert.ok(catalog.includes("- skill-beta: Beta recon skill for tests"));
-	assert.equal(catalog.includes("legacy-outside-core"), false);
+	assert.ok(catalog.includes("- legacy-outside-core: Legacy skill outside core"));
+	assert.ok(catalog.includes("Root 首轮仅加载 1 个战役 Skill（cmd-*）"));
+	assert.ok(catalog.includes("严禁一次性预读全部 Skill"));
 	// Every catalog entry carries name + description.
 	const skillLines = catalogLines.filter((line) => line.startsWith("- "));
-	assert.equal(skillLines.length, 2);
+	assert.equal(skillLines.length, 3);
 	for (const line of skillLines) {
 		assert.match(line, /^- [^:]+: .+/);
 	}
+	// Grouped catalog layout: open tag + group headers + entries + footer + close tag.
+	assert.ok(catalogLines.length <= 3 + 3 + 3 + 3, `grouped fixture catalog should stay compact, got ${catalogLines.length} lines`);
+	assert.equal(catalogLines[0], '<skill_catalog count="3">');
+	assert.equal(catalogLines[catalogLines.length - 1], "</skill_catalog>");
 
 	const tools = registry.createSkillTools(testWorkspace.id) as any[];
 	const loadSkill = tools.find((tool) => tool.name === "load_skill");
@@ -905,35 +911,67 @@ test("KbManager: kb_add -> kb_search (mixed zh/en tokens) -> kb_show works and p
 	assert.equal(typeof onDisk.created_at, "string");
 });
 
-test("real sec-arsenal: 15-25 core SKILL.md files, size/split-point constraints, postmortem-distill, 288 legacy files", () => {
+test("real sec-arsenal: M7A cleaned structure — 49 categorized skills, no skills/core, no kb/legacy-skills", () => {
 	const bundledArsenal = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "sec-arsenal");
 	const siblingArsenal = path.resolve(bundledArsenal, "..", "..", "sec-arsenal");
 	const targets = [bundledArsenal];
 	if (fs.existsSync(siblingArsenal)) targets.push(siblingArsenal);
 	for (const arsenalRoot of targets) {
-		const realCore = path.join(arsenalRoot, "skills", "core");
+		const skillsRoot = path.join(arsenalRoot, "skills");
+		const realCore = path.join(skillsRoot, "core");
 		const realLegacy = path.join(arsenalRoot, "kb", "legacy-skills");
-		assert.equal(fs.existsSync(realCore), true, `core dir must exist: ${realCore}`);
-		assert.equal(fs.existsSync(realLegacy), true, `legacy-skills dir must exist: ${realLegacy}`);
+		assert.equal(fs.existsSync(realCore), false, `legacy skills/core must be removed: ${realCore}`);
+		assert.equal(fs.existsSync(realLegacy), false, `legacy kb/legacy-skills must be removed: ${realLegacy}`);
 
-		const coreSkillFiles = walkFiles(realCore).filter((file) => path.basename(file) === "SKILL.md");
-		assert.ok(
-			coreSkillFiles.length >= 15 && coreSkillFiles.length <= 25,
-			`expected 15-25 core SKILL.md files in ${arsenalRoot}, got ${coreSkillFiles.length}`,
-		);
-		for (const file of coreSkillFiles) {
+		const allSkillFiles = walkFiles(skillsRoot).filter((file) => path.basename(file) === "SKILL.md");
+		assert.equal(allSkillFiles.length, 49, `expected 49 SKILL.md files in ${arsenalRoot}, got ${allSkillFiles.length}`);
+		const byCategory = new Map<string, number>();
+		for (const file of allSkillFiles) {
+			const rel = path.relative(skillsRoot, file).replace(/\\/g, "/");
+			const category = rel.split("/")[0];
+			byCategory.set(category, (byCategory.get(category) ?? 0) + 1);
+		}
+		assert.deepEqual(Object.fromEntries([...byCategory.entries()].sort()), {
+			command: 5,
+			"cloud-mobile": 2,
+			"ctf-infra": 4,
+			pwn: 13,
+			"recon-report": 3,
+			reverse: 13,
+			web: 6,
+			whitebox: 3,
+		});
+
+		const lineCounts: number[] = [];
+		for (const file of allSkillFiles) {
+			const content = fs.readFileSync(file, "utf8");
+			const lineCount = content.replace(/\r?\n$/, "").split(/\r?\n/).length;
+			lineCounts.push(lineCount);
+			assert.ok(lineCount >= 90, `${file} must be >=90 lines (no hollow templates), got ${lineCount}`);
+			assert.ok(lineCount <= 380, `${file} must be <=380 lines, got ${lineCount}`);
+		}
+		const core22 = allSkillFiles.filter((file) => {
+			const rel = path.relative(skillsRoot, file).replace(/\\/g, "/");
+			const dir = path.basename(path.dirname(file));
+			if (rel.startsWith("recon-report/")) return false;
+			return !/^(pwn|re)-/.test(dir);
+		});
+		assert.equal(core22.length, 22, "there must be exactly 22 rewritten core/strategy/specialist skills");
+		for (const file of core22) {
 			const content = fs.readFileSync(file, "utf8");
 			const lineCount = content.replace(/\r?\n$/, "").split(/\r?\n/).length;
 			assert.ok(lineCount <= 250, `${file} must be <=250 lines, got ${lineCount}`);
 			assert.ok(content.includes("## 领域自然分裂点"), `${file} must contain "## 领域自然分裂点"`);
 		}
 		assert.equal(
-			fs.existsSync(path.join(realCore, "postmortem-distill", "SKILL.md")),
+			fs.existsSync(path.join(skillsRoot, "command", "root-self-evolve", "SKILL.md")),
 			true,
-			"postmortem-distill core skill must exist",
+			"root-self-evolve must replace postmortem-distill",
 		);
-
-		const legacyFiles = walkFiles(realLegacy);
-		assert.equal(legacyFiles.length, 288, `kb/legacy-skills must contain exactly 288 files in ${arsenalRoot}, got ${legacyFiles.length}`);
+		assert.equal(
+			fs.existsSync(path.join(skillsRoot, "command", "postmortem-distill")),
+			false,
+			"postmortem-distill must be gone",
+		);
 	}
 });

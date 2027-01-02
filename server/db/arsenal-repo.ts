@@ -348,6 +348,10 @@ export function deleteSkillSourceRow(id: string): boolean {
 	return Number(info.changes) > 0;
 }
 
+export function updateSkillSourceRootPath(id: string, rootPath: string): void {
+	db.prepare("UPDATE skill_sources SET root_path = ? WHERE id = ?").run(rootPath, id);
+}
+
 export function listWorkspaceSkillOverrides(workspaceId: string): WorkspaceSkillOverrideRow[] {
 	return toPlainList<WorkspaceSkillOverrideRow>(
 		db.prepare("SELECT * FROM workspace_skill_overrides WHERE workspace_id = ?").all(workspaceId),

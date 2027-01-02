@@ -196,7 +196,8 @@ test("Lean combat prompt stays compact and clean fresh session has zero blackboa
 	assert.equal(scopeCfg.enabled, false);
 	assert.equal(scopeCfg.strictMode, false);
 
-	// 2. Lean static addendum stays compact (< 2000 chars) and clean fresh session has ZERO blackboard bloat
+	// 2. Lean static addendum stays compact (M7A budget: builtin discipline + static <kb_catalog>, no skill preload)
+	//    and a clean fresh session has ZERO blackboard bloat
 	const staticAddendum = turnCtxMod.buildStaticSystemAddendum({
 		workspaceId: ws.id,
 		roleProfileId: "general",
@@ -204,8 +205,8 @@ test("Lean combat prompt stays compact and clean fresh session has zero blackboa
 		toolpackManager,
 	});
 	assert.ok(
-		staticAddendum.length < 2200,
-		`expected lean static addendum < 2200 chars, got ${staticAddendum.length}`,
+		staticAddendum.length < 3600,
+		`expected lean static addendum < 3600 chars, got ${staticAddendum.length}`,
 	);
 	const cleanEphemeral = turnCtxMod.buildEphemeralTurnContext({
 		workspaceId: ws.id,

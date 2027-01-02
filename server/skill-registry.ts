@@ -17,6 +17,7 @@ import {
 	listSkillSources,
 	listWorkspaceSkillOverrides,
 	setWorkspaceSkillOverride,
+	updateSkillSourceRootPath,
 } from "./db.js";
 
 const IGNORED_DIRS = new Set([
@@ -46,6 +47,21 @@ const NON_SECURITY_DEFAULT_OFF = new Set([
 	"skill-creator",
 	"video-understanding",
 ]);
+
+const SKILL_CATALOG_GROUPS: Array<{ title: string; match: (rel: string, name: string) => boolean }> = [
+	{ title: "Root 战役指挥与自进化", match: (_rel, name) => /^(cmd|root)-/.test(name) },
+	{ title: "Node 阶段与战术指挥", match: (_rel, name) => /^strat-/.test(name) },
+	{ title: "资产测绘与报告交付", match: (rel) => rel.startsWith("recon-report/") },
+	{ title: "Web · SRC 黑盒专项", match: (rel) => rel.startsWith("web/") },
+	{ title: "白盒代码审计", match: (rel) => rel.startsWith("whitebox/") },
+	{ title: "移动与云原生", match: (rel) => rel.startsWith("cloud-mobile/") },
+	{ title: "内网 · 密码 · 取证 · 杂项", match: (rel) => rel.startsWith("ctf-infra/") },
+	{ title: "Pwn · 二进制利用", match: (rel) => rel.startsWith("pwn/") },
+	{ title: "Reverse · 逆向分析", match: (rel) => rel.startsWith("reverse/") },
+];
+
+const SKILL_CATALOG_FOOTER =
+	"Root 首轮仅加载 1 个战役 Skill（cmd-*）；子节点按需在 spawn/fork 绑定 1~3 个正交 Skill 或调用 load_skill(name) 按需读取，严禁一次性预读全部 Skill。";
 
 export type SkillTier = "starter" | "leader" | "worker";
 
@@ -308,8 +324,8 @@ export class SkillRegistry {
 
 	private ensureArsenalSkillSource(): void {
 		const { skillsDir } = getArsenalPaths();
-		const coreDir = path.join(skillsDir, "core");
-		const modelSkillsRoot = fs.existsSync(coreDir) ? coreDir : skillsDir;
+		// M7A: scan the whole skillsDir (all category subdirectories), not just skills/core.
+		const modelSkillsRoot = skillsDir;
 		if (!fs.existsSync(modelSkillsRoot)) return;
 		try {
 			if (!fs.statSync(modelSkillsRoot).isDirectory()) return;
@@ -317,14 +333,22 @@ export class SkillRegistry {
 			return;
 		}
 		const resolvedSkillsDir = path.resolve(modelSkillsRoot);
+		const samePath = (a: string, b: string): boolean => {
+			const left = path.resolve(a);
+			const right = path.resolve(b);
+			return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+		};
+		// Migrate legacy builtin sec-arsenal rows whose root_path still points at skills/core (or is stale).
 		const existing = listSkillSources();
+		for (const s of existing) {
+			if (s.bundle_id === "sec-arsenal" && s.is_builtin && !samePath(s.root_path, resolvedSkillsDir)) {
+				updateSkillSourceRootPath(s.id, resolvedSkillsDir);
+				this.scanCache.delete(s.id);
+			}
+		}
 		const alreadyRegistered = existing.some((s) => {
 			if (s.bundle_id === "sec-arsenal") return true;
-			const left = path.resolve(s.root_path);
-			const right = resolvedSkillsDir;
-			return process.platform === "win32"
-				? left.toLowerCase() === right.toLowerCase()
-				: left === right;
+			return samePath(s.root_path, resolvedSkillsDir);
 		});
 		if (alreadyRegistered) return;
 
@@ -538,23 +562,36 @@ export class SkillRegistry {
 		};
 	}
 
-	/** Clean first-turn catalog: core skills only (15-25 lines, name + <=80-char description). */
+	/** Clean first-turn catalog grouped by category subdirectory (name + <=80-char description, strictly single-line entries). */
 	buildCoreSkillCatalog(workspaceId: string): string {
 		const { skills } = this.listWorkspaceSkillBundles(workspaceId);
 		const core = skills
 			.filter((s) => s.bundleId === "sec-arsenal" && s.enabled && !s.disableModelInvocation)
 			.sort((a, b) => a.name.localeCompare(b.name));
 		if (core.length === 0) return "";
-		const lines = core.map((s) => {
-			const desc = (s.description || s.name).replace(/\s+/g, " ").trim().slice(0, 80);
-			return `- ${s.name}: ${desc}`;
-		});
-		return [
-			`<skill_catalog count="${core.length}">`,
-			...lines,
-			"按需调用 load_skill(name) 读取单个完整 Skill；禁止一次性预读全部 Skill，Root 默认 0 领域 Skill 预加载。",
-			"</skill_catalog>",
-		].join("\n");
+		const grouped = new Map<string, string[]>();
+		for (const s of core) {
+			let rel = "";
+			for (const rootDir of [getArsenalPaths().skillsDir]) {
+				const relRaw = path.relative(path.resolve(rootDir), path.resolve(s.baseDir));
+				if (relRaw && !relRaw.startsWith("..") && !path.isAbsolute(relRaw)) rel = relRaw.split(path.sep).join("/");
+			}
+			const hit = SKILL_CATALOG_GROUPS.find((g) => g.match(`${rel}/`, s.name));
+			const title = hit ? hit.title : "其他技能";
+			const descRaw = (s.description || s.name).replace(/\s+/g, " ").trim();
+			const desc = descRaw.length > 72 ? descRaw.slice(0, 72) : descRaw;
+			const arr = grouped.get(title) ?? [];
+			arr.push(`- ${s.name}: ${desc}`);
+			grouped.set(title, arr);
+		}
+		const lines: string[] = [`<skill_catalog count="${core.length}">`];
+		for (const g of [...SKILL_CATALOG_GROUPS.map((x) => x.title), "其他技能"]) {
+			const items = grouped.get(g);
+			if (!items || items.length === 0) continue;
+			lines.push(`[${g}]`, ...items);
+		}
+		lines.push(SKILL_CATALOG_FOOTER, "</skill_catalog>");
+		return lines.join("\n");
 	}
 
 	/** Exact single-skill lookup for per-node binding (never injects the whole skill index). */

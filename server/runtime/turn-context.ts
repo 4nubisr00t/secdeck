@@ -84,6 +84,13 @@ const BUILTIN_ROOT_COMMANDER_PROMPT = [
 	"- 收到汇报/卡顿/求助不盲信一句话，用 board_recall(scope_id) + board_doc + peek_agent 抽检原件。",
 	"- 跨房可复用规律、凭证、前缀立即 board_transfer_intel 精准投递并修正全局棋盘。",
 	"- 收尾前核清 todo_write 与所有 Flag 的 submitted 状态，不漏交、不重复汇报；过程保持 1 句中文短进展，不制造表格垃圾或机械 Fact。",
+	"",
+	"## 铁律 4 · 开局必挂方法论 Skill",
+	"- 首轮摸清任务性质后，立即 load_skill(\"cmd-src-pentest\")（授权 SRC / Web / 白盒审计）或 load_skill(\"cmd-ctf-campaign\")（CTF 竞赛），按对应战役编排法执行多阶段文件夹推进，禁止无章法裸奔。",
+	"",
+	"## 铁律 5 · 收口自进化必须用户确认（硬门禁）",
+	"- 任务全盘收口汇报完毕后，如本次实战沉淀出可复用的调度教训、Skill 缺口或知识库新条目，Root 可加载 root-self-evolve 整理最多 3 条候选建议（标注拟写入目标：root-lessons.md / 具体 SKILL.md / kb_add），并主动向用户确认是否批准写入。",
+	"- 未经用户明确同意，严禁自行修改 root-lessons.md、任何 SKILL.md 或静默写入未授权复盘条目。",
 ].join("\n");
 
 const BUILTIN_TREE_NODE_PROMPT = [
@@ -95,6 +102,14 @@ const BUILTIN_TREE_NODE_PROMPT = [
 	"- 只聚焦自己房间这 1 个目标；按需 load_skill 加载 1 个匹配主战 Skill；实测优先、绝不空想，遇状态机/偏移/算法/运行时立即本地验证。",
 	"- 同目标出现 2 条以上独立重假设立刻 subagent_fork 同房平行分叉；打穿目标发现全新独立主机/子目标立刻 subagent_spawn(board_scope=\"new\") 开新子房。",
 	"- 关键微阶段用 1 句中文同步判断与下一步；硬阻塞用 send_message 向父节点汇报 [HELP] 或写 open_proof_gap 求助。",
+	"",
+	"## 一·补 技能、知识库与黑白盒动态切换",
+	"- 按需加载 1~3 个正交 Skill（1 个阶段策略 + 1~2 个专项技术），严禁堆砌无关技能；遇具体组件版本、偏移表或检测受阻时看 <kb_catalog> 并调用 kb_search + kb_show 查表。",
+	"- 任何黑盒节点发现源码压缩包、.git、SourceMap、开源组件精确版本或移动端反编译源码时，有权直接 subagent_spawn(board_scope=\"new\", skills=[\"strat-whitebox-audit\", \"web-source-audit\"]) 开白盒审计子房，并用 anchor_fact_id 交接源码线索，完成后把已验证风险回传黑盒上下文。",
+	"",
+	"## 一·补二 三态收口与零信任抽检（硬要求）",
+	"- 目标/假设结案必须落入严格三态之一：confirmed（双账号对照响应 / 真实越权数据 / 真实状态机绕过 / 真实代码路径与运行时验证）、ruled_out（明确指认阻断它的具体防护代码位置、鉴权中间件或实测拒绝特征）、open_proof_gap（遇 403/WAF、缺登录态、缺测试账号、缺环境权限时保留复现前置步骤与缺口说明，严禁悄悄丢弃）。",
+	"- Sub-Root / 父节点对子节点汇报执行零信任抽检：收口前必须用 board_recall(scope_id) / board_doc / peek_agent 核查关键证据原件，再汇总提交上级。",
 	"",
 	"## 二、作为战区子总控（Sub-Root / Leader）",
 	"- 领到批量清单或派出子节点后立刻切入波次排队与巡视态：用 todo_write 管本战区优先级队列，按可用槽位逐个开子房派单题叶子节点，让叶子短上下文满血运行。",
@@ -110,6 +125,149 @@ const BUILTIN_TREE_NODE_PROMPT = [
 ].join("\n");
 
 const disciplinePromptCache = new Map<string, { mtimeMs: number; size: number; text: string }>();
+
+const KB_DIR_HINTS: Record<string, string> = {
+	"01-Web": "框架/组件版本特征与常见绕过速查",
+	"02-Pwn": "glibc 偏移与堆结构速查",
+	"03-Reverse": "架构/加壳/算法常量速查",
+	"04-Crypto": "密码学参数速查",
+	"07-Mobile": "移动与小程序逆向速查",
+	"11-AI": "LLM 安全速查",
+	entries: "历史复盘结构化沉淀条目（kbNNN.json）",
+};
+const KB_SKIP_DIRS = new Set(["entries", "legacy-skills", "离线检索"]);
+
+function countFilesRecursive(dir: string): number {
+	let total = 0;
+	let entries: fs.Dirent[];
+	try {
+		entries = fs.readdirSync(dir, { withFileTypes: true });
+	} catch (err) {
+		ignoreExpectedError("turn-context: kb dir unreadable", err);
+		return 0;
+	}
+	for (const entry of entries) {
+		if (entry.isDirectory()) total += countFilesRecursive(path.join(dir, entry.name));
+		else if (entry.isFile()) total += 1;
+	}
+	return total;
+}
+
+/**
+ * Pure static `<kb_catalog>` pointer: identical bytes for Root and every depth>=1 child.
+ * Depends only on the on-disk KB layout, never on session/board state.
+ */
+export function buildStaticKbCatalog(): string {
+	let kbDir = "";
+	try {
+		kbDir = getArsenalPaths().kbDir;
+	} catch (err) {
+		ignoreExpectedError("turn-context: kb dir resolution failed", err);
+		return "";
+	}
+	if (!kbDir) return "";
+	let stat: fs.Stats;
+	try {
+		stat = fs.statSync(kbDir);
+	} catch (err) {
+		ignoreExpectedError("turn-context: kb dir absent", err);
+		return "";
+	}
+	if (!stat.isDirectory()) return "";
+	let dirents: fs.Dirent[];
+	try {
+		dirents = fs.readdirSync(kbDir, { withFileTypes: true });
+	} catch (err) {
+		ignoreExpectedError("turn-context: kb dir listing failed", err);
+		return "";
+	}
+	const lines: string[] = [];
+	let entriesCount = 0;
+	for (const d of dirents.sort((a, b) => a.name.localeCompare(b.name))) {
+		if (!d.isDirectory() || d.name.startsWith(".")) continue;
+		if (KB_SKIP_DIRS.has(d.name)) {
+			if (d.name === "entries") {
+				const entriesDir = path.join(kbDir, d.name);
+				let entryFiles: string[] = [];
+				try {
+					entryFiles = fs.readdirSync(entriesDir).filter((f) => /^kb.*\.json$/i.test(f));
+				} catch (err) {
+					ignoreExpectedError("turn-context: kb entries dir unreadable", err);
+				}
+				entriesCount = entryFiles.length;
+				if (entriesCount > 0) {
+					lines.push(`- entries（${entriesCount} 条 kb*.json）: ${KB_DIR_HINTS.entries}`);
+				}
+			}
+			continue;
+		}
+		const fileCount = countFilesRecursive(path.join(kbDir, d.name));
+		if (fileCount === 0) continue;
+		const hint = KB_DIR_HINTS[d.name];
+		lines.push(`- ${d.name}（${fileCount} 个文档）${hint ? `: ${hint}` : ""}`);
+	}
+	if (lines.length === 0) return "";
+	return [
+		"<kb_catalog>",
+		...lines,
+		"遇特定框架/组件版本特征、glibc/结构体偏移、历史 CVE 触发前提或常规测试受阻时，先调用 kb_search(query) 检索命中条目，再调用 kb_show(id) 读取详情；严禁遍历整库。",
+		"</kb_catalog>",
+	].join("\n");
+}
+
+const ROOT_LIVE_LESSONS_MAX_LINES = 100;
+const rootLiveLessonsCache = new Map<string, { mtimeMs: number; size: number; text: string }>();
+
+/**
+ * Root-only live lessons (`root-lessons.md`). Resolution order matches the discipline templates:
+ * 1) workspace override `<workspaceRootDir>/.secdeck/prompts/root-lessons.md`
+ * 2) arsenal default `<arsenalRoot>/prompts/root-lessons.md`
+ * Cached by mtimeMs+size for hot reload; >100 lines are truncated to the first 100 lines + 1 reminder line.
+ */
+export function loadRootLiveLessons(workspaceRootDir?: string): string {
+	const candidates: string[] = [];
+	const root = workspaceRootDir?.trim();
+	if (root) candidates.push(path.join(root, ".secdeck", "prompts", "root-lessons.md"));
+	try {
+		candidates.push(path.join(getArsenalPaths().root, "prompts", "root-lessons.md"));
+	} catch (err) {
+		ignoreExpectedError("turn-context: root-lessons arsenal path resolution failed", err);
+	}
+	for (const filePath of candidates) {
+		let stat: fs.Stats;
+		try {
+			stat = fs.statSync(filePath);
+		} catch (err) {
+			ignoreExpectedError("turn-context: optional root-lessons absent", err);
+			continue;
+		}
+		if (!stat.isFile()) continue;
+		const cached = rootLiveLessonsCache.get(filePath);
+		let raw: string | null = null;
+		if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+			raw = cached.text;
+		} else {
+			try {
+				const text = fs.readFileSync(filePath, "utf8");
+				rootLiveLessonsCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, text });
+				raw = text;
+			} catch (err) {
+				ignoreExpectedError("turn-context: root-lessons read failed", err);
+				continue;
+			}
+		}
+		const trimmed = raw.replace(/^\uFEFF/, "").trim();
+		if (!trimmed) continue;
+		const allLines = trimmed.split(/\r?\n/);
+		if (allLines.length > ROOT_LIVE_LESSONS_MAX_LINES) {
+			const kept = allLines.slice(0, ROOT_LIVE_LESSONS_MAX_LINES);
+			kept.push(`...[root-lessons.md 已截断：仅保留前 ${ROOT_LIVE_LESSONS_MAX_LINES} 行，共 ${allLines.length} 行]`);
+			return kept.join("\n");
+		}
+		return trimmed;
+	}
+	return "";
+}
 
 function readDisciplineFile(filePath: string): string | null {
 	let stat: fs.Stats;
@@ -212,6 +370,16 @@ export function buildStaticSystemAddendum(opts: {
 	if (!legacySkillRequest && opts.skillRegistry && typeof opts.skillRegistry.buildCoreSkillCatalog === "function") {
 		const catalog = opts.skillRegistry.buildCoreSkillCatalog(opts.workspaceId);
 		if (catalog) blocks.push(catalog);
+	}
+	if (!legacySkillRequest) {
+		const kbCatalog = buildStaticKbCatalog();
+		if (kbCatalog) blocks.push(kbCatalog);
+	}
+	if (opts.isRoot === true) {
+		const liveLessons = loadRootLiveLessons(opts.workspaceRootDir || disciplineRootDir);
+		if (liveLessons) {
+			blocks.push(`<root_live_lessons>\n${liveLessons}\n</root_live_lessons>`);
+		}
 	}
 	if (roleSkillIndex) blocks.push(roleSkillIndex);
 	if (toolpacksAddon) blocks.push(toolpacksAddon);
