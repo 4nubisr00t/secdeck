@@ -13,7 +13,6 @@ import {
 	getSubagentRunById,
 	getWorkspaceById,
 	insertSubagentRun,
-	listOpsBoardFacts,
 	listSubagentRunsBySession,
 	updateOpsNodeRow,
 	upsertOpsEdge,
@@ -367,9 +366,9 @@ export async function launchNodeBranchSubagent(
 	let anchorNode: OpsNodeRow | undefined = params.anchorNodeId?.trim() ? getOpsNodeById(params.anchorNodeId.trim()) : undefined;
 	if (anchorNode && anchorNode.workspace_id !== ws.id) anchorNode = undefined;
 
-	// Honest anchor resolution (never fabricate an empty fact square):
+	// Honest anchor resolution (never fabricate an empty fact square or hijack unrelated spawns onto a previous Fact):
 	// 1) explicit anchor_fact_id inside parent scope; 2) legacy explicit anchor node;
-	// 3) latest Fact authored by the parent run in the parent scope; 4) parent agent circle (or scope_root).
+	// 3) parent agent circle (for sub-agents); 4) session Root circle (or scope_root).
 	let resolvedAnchorId = "";
 	let resolvedAnchorIsFact = false;
 	const explicitFactId = params.anchorFactId?.trim();
@@ -388,19 +387,6 @@ export async function launchNodeBranchSubagent(
 	if (!resolvedAnchorId && anchorNode) {
 		resolvedAnchorId = anchorNode.id;
 		resolvedAnchorIsFact = parseNodeMeta(anchorNode).fact === true;
-	}
-	if (!resolvedAnchorId && deps.parentRunId) {
-		const latestOwnFact = listOpsBoardFacts(ws.id)
-			.filter(
-				(n) =>
-					(n.scope_id || defaultScopeRootId(ws.id)) === parentScopeId &&
-					(n.subagent_run_id ?? null) === deps.parentRunId,
-			)
-			.sort((a, b) => b.updated_at - a.updated_at)[0];
-		if (latestOwnFact) {
-			resolvedAnchorId = latestOwnFact.id;
-			resolvedAnchorIsFact = true;
-		}
 	}
 	if (!resolvedAnchorId && deps.parentRunId) {
 		const parentBranchNode = parentRunRow?.branch_node_id ? getOpsNodeById(parentRunRow.branch_node_id) : undefined;

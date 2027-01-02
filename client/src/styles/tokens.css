@@ -21,9 +21,22 @@
   --color-ink-2: var(--text-secondary);
   --color-ink-muted: var(--text-muted);
   --color-gold: var(--accent-gold);
+  --color-gold-soft: var(--accent-gold-soft);
   --color-carmine: var(--accent-carmine);
+  --color-carmine-soft: var(--accent-carmine-soft);
   --color-celadon: var(--accent-celadon);
+  --color-celadon-soft: var(--accent-celadon-soft);
   --color-starlight: var(--accent-starlight);
+  --color-starlight-soft: var(--accent-starlight-soft);
+  --color-bg: var(--bg);
+  --color-bg-surface: var(--bg-surface);
+  --color-bg-elevated: var(--bg-elevated);
+  --color-bg-inset: var(--bg-inset);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-fg: var(--text);
+  --color-fg-secondary: var(--text-secondary);
+  --color-fg-muted: var(--text-muted);
   --font-sans: var(--font-sans);
   --font-mono: var(--font-mono);
 }
@@ -63,6 +76,7 @@
   --duration-slow: 0.24s;
   --duration-slower: 0.34s;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-watch: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 

@@ -30,13 +30,17 @@ import {
 	computeTopologySignature,
 	extractOpsGraph,
 	filterGraphForView,
+	injectExpandedDecisiveSteps,
 	isNodeLive,
 	NODE_WIDTH,
+	readOpsNodeMeta,
 	resolveScopeFolderStatus,
 	selectVisibleScopedGraph,
+	type DecisiveCanvasStepSpec,
 	type FlowLayout,
 	type FlowRankDir,
 } from "./ops-layout";
+import { extractDecisiveCanvasSteps } from "./subwin/subwinSteps";
 
 const SharedBrowserView = lazy(() =>
 	import("../browser/SharedBrowserView").then((m) => ({ default: m.SharedBrowserView })),
@@ -106,7 +110,11 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 
 	const [layoutSeed, setLayoutSeed] = useState(0);
 	const [showStepNodes, setShowStepNodes] = useState(false);
+	const [showMessageEdges, setShowMessageEdges] = useState(false);
 	const [showMiniMap, setShowMiniMap] = useState(false);
+	const [expandedStepAgentIds, setExpandedStepAgentIds] = useState<string[]>([]);
+	const [loadingStepAgentIds, setLoadingStepAgentIds] = useState<string[]>([]);
+	const [decisiveStepsByAgentId, setDecisiveStepsByAgentId] = useState<Record<string, DecisiveCanvasStepSpec[]>>({});
 	const [groupBusy, setGroupBusy] = useState(false);
 	const [groupComposerOpen, setGroupComposerOpen] = useState(false);
 	const [groupLabel, setGroupLabel] = useState("");
@@ -237,10 +245,21 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 			),
 		[opsGraph, scopedRaw, opsViewMode, showStepNodes],
 	);
+	const canvasRaw = useMemo(
+		() =>
+			injectExpandedDecisiveSteps(
+				filteredRaw.nodes,
+				filteredRaw.edges,
+				expandedStepAgentIds,
+				decisiveStepsByAgentId,
+			),
+		[filteredRaw, expandedStepAgentIds, decisiveStepsByAgentId],
+	);
 
 	useEffect(() => {
 		resetScopeView();
-	}, [activeWsId, resetScopeView]);
+		setExpandedStepAgentIds([]);
+	}, [activeWsId, activeSessionId, resetScopeView]);
 
 	useEffect(() => {
 		clearHoverNow();
@@ -295,8 +314,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 
 	const focusNodeId = selectedOpsNodeId || activeNodeWindowId || hoveredNodeId;
 	const lineage = useMemo(
-		() => computeLineageFocus(focusNodeId, filteredRaw.nodes, filteredRaw.edges),
-		[focusNodeId, filteredRaw],
+		() => computeLineageFocus(focusNodeId, canvasRaw.nodes, canvasRaw.edges),
+		[focusNodeId, canvasRaw],
 	);
 
 	const narrowCanvas = canvasWidth > 0 && canvasWidth < 720;
@@ -304,8 +323,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 
 	// Cache Dagre layout strictly by topology signature — livePulse/status/summary updates trigger 0 Dagre runs.
 	const topologySignature = useMemo(
-		() => computeTopologySignature(filteredRaw.nodes, filteredRaw.edges, rankdir, layoutSeed),
-		[filteredRaw.nodes, filteredRaw.edges, rankdir, layoutSeed],
+		() => computeTopologySignature(canvasRaw.nodes, canvasRaw.edges, rankdir, layoutSeed),
+		[canvasRaw.nodes, canvasRaw.edges, rankdir, layoutSeed],
 	);
 	const flowLayout = useMemo(() => {
 		const cached = layoutCacheRef.current;
@@ -313,7 +332,7 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		if (typeof performance !== "undefined" && typeof performance.mark === "function") {
 			performance.mark("secdeck:dagre-layout");
 		}
-		const computed = computeFlowLayout(filteredRaw.nodes, filteredRaw.edges, rankdir);
+		const computed = computeFlowLayout(canvasRaw.nodes, canvasRaw.edges, rankdir);
 		layoutCacheRef.current = { sig: topologySignature, layout: computed };
 		return computed;
 		// eslint-disable-next-line react-hooks/exhaustive-deps
@@ -327,10 +346,45 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		(scopeId: string) => enterScope(scopeId),
 		[enterScope],
 	);
+	const handleToggleExpandSteps = useCallback(
+		async (agentNodeId: string) => {
+			if (!activeWsId) return;
+			if (expandedStepAgentIds.includes(agentNodeId)) {
+				setExpandedStepAgentIds((prev) => prev.filter((id) => id !== agentNodeId));
+				return;
+			}
+			const cached = decisiveStepsByAgentId[agentNodeId];
+			if (cached && cached.length > 0) {
+				setExpandedStepAgentIds((prev) => (prev.includes(agentNodeId) ? prev : [...prev, agentNodeId]));
+				return;
+			}
+			setLoadingStepAgentIds((prev) => (prev.includes(agentNodeId) ? prev : [...prev, agentNodeId]));
+			try {
+				const history = await api.getOpsNodeSession(activeWsId, agentNodeId);
+				const extracted = extractDecisiveCanvasSteps(history.messages, 4);
+				if (extracted.length === 0) {
+					showToast("该节点暂无可拆解的决定性工具步骤");
+					return;
+				}
+				setDecisiveStepsByAgentId((prev) => ({ ...prev, [agentNodeId]: extracted }));
+				setExpandedStepAgentIds((prev) => (prev.includes(agentNodeId) ? prev : [...prev, agentNodeId]));
+			} catch (err) {
+				showToast(`拆解关键步骤失败：${err instanceof Error ? err.message : String(err)}`);
+			} finally {
+				setLoadingStepAgentIds((prev) => prev.filter((id) => id !== agentNodeId));
+			}
+		},
+		[activeWsId, expandedStepAgentIds, decisiveStepsByAgentId, showToast],
+	);
+	const stepCountByAgentId = useMemo(() => {
+		const counts: Record<string, number> = {};
+		for (const [id, list] of Object.entries(decisiveStepsByAgentId)) counts[id] = list.length;
+		return counts;
+	}, [decisiveStepsByAgentId]);
 
 	const flowElements = useMemo(() => {
 		void layoutSeed;
-		return buildFlowElements(filteredRaw.nodes, flowLayout, handleToggleGroupCollapse, {
+		return buildFlowElements(canvasRaw.nodes, flowLayout, handleToggleGroupCollapse, {
 			activeScopeId: activeScopeId ?? scopePath[0]?.id ?? null,
 			expandedScopeIds,
 			onToggleExpandScope: handleToggleExpandScopeStable,
@@ -338,9 +392,14 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 			scopeStats,
 			rankdir,
 			scopeChecklists,
+			showMessageEdges,
+			expandedStepAgentIds,
+			loadingStepAgentIds,
+			stepCountByAgentId,
+			onToggleExpandSteps: (id) => { void handleToggleExpandSteps(id); },
 		});
 	}, [
-		filteredRaw,
+		canvasRaw,
 		flowLayout,
 		layoutSeed,
 		handleToggleGroupCollapse,
@@ -350,13 +409,19 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 		scopeStats,
 		scopeChecklists,
 		rankdir,
+		showMessageEdges,
+		expandedStepAgentIds,
+		loadingStepAgentIds,
+		stepCountByAgentId,
+		handleToggleExpandSteps,
 		handleToggleExpandScopeStable,
 		handleEnterScopeStable,
 	]);
 
 	const expectedGraphKey = makeOpsGraphKey(activeWsId, opsGraphScope, activeSessionId);
 	const isGraphSynced = Boolean(opsGraph && expectedGraphKey && opsGraphOwnerKey === expectedGraphKey);
-	const graphContextKey = `${expectedGraphKey || "none"}:${opsViewMode}:${rankdir}:${activeScopeId || "root"}:${[...expandedScopeIds].sort().join(",")}` + `:${hideFailedScopes ? "hide-failed" : "show-failed"}`;
+	// Camera context excludes expandedScopeIds/hideFailedScopes so expanding in Split view NEVER snaps zoom back to overview.
+	const graphContextKey = `${expectedGraphKey || "none"}:${opsViewMode}:${rankdir}:${activeScopeId || "root"}`;
 
 	const layoutBounds = useMemo(() => {
 		if (flowElements.nodes.length === 0) return null;
@@ -557,6 +622,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 										onAutoLayout={() => setLayoutSeed((n) => n + 1)}
 										showStepNodes={showStepNodes}
 										onToggleStepNodes={() => setShowStepNodes((v) => !v)}
+										showMessageEdges={showMessageEdges}
+										onToggleMessageEdges={() => setShowMessageEdges((v) => !v)}
 										showMiniMap={showMiniMap}
 										onToggleMiniMap={() => setShowMiniMap((v) => !v)}
 										groupBusy={groupBusy}
@@ -615,14 +682,26 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 												proOptions={{ hideAttribution: true }}
 												onInit={() => setFlowReady(true)}
 												onNodeClick={(_ev, node) => {
-													setSelectedOpsNodeId(node.id);
+													const rawNode = (node.data as { raw?: { id: string; meta_json?: string } } | undefined)?.raw;
+													const meta = rawNode?.meta_json ? readOpsNodeMeta({ meta_json: rawNode.meta_json }) : {};
+													const targetId =
+														typeof meta.parentAgentNodeId === "string" && meta.parentAgentNodeId
+															? meta.parentAgentNodeId
+															: node.id;
+													setSelectedOpsNodeId(targetId);
 													if (node.type === "scopeFolder") return;
-													openNodeWindow(node.id);
+													openNodeWindow(targetId);
 												}}
 												onNodeDoubleClick={(_e, node) => {
-													setSelectedOpsNodeId(node.id);
+													const rawNode = (node.data as { raw?: { id: string; meta_json?: string } } | undefined)?.raw;
+													const meta = rawNode?.meta_json ? readOpsNodeMeta({ meta_json: rawNode.meta_json }) : {};
+													const targetId =
+														typeof meta.parentAgentNodeId === "string" && meta.parentAgentNodeId
+															? meta.parentAgentNodeId
+															: node.id;
+													setSelectedOpsNodeId(targetId);
 													if (node.type === "scopeFolder") return;
-													openNodeWindow(node.id);
+													openNodeWindow(targetId);
 												}}
 												onNodeMouseEnter={(_ev, node) => {
 													if (selectedOpsNodeId || activeNodeWindowId) return;
@@ -673,7 +752,8 @@ export function OpsGraphPanel({ onStartResize }: OpsGraphPanelProps) {
 											<div className="canvas-shape-legend" aria-hidden="true">
 												<span>● 代理星核</span>
 												<span>▭ 战区</span>
-												<span>◆ 发现/事件</span>
+												<span>◇ 关键步</span>
+												<span>◆ 情报铭牌</span>
 												<span className="canvas-legend-report">
 													<FileText size={11} strokeWidth={1.9} />
 													报告卷宗

@@ -9,6 +9,7 @@ import {
 	ListTree,
 	Map as MapIcon,
 	Maximize2,
+	MessageSquareMore,
 	Minimize2,
 	PanelRightOpen,
 	Plus,
@@ -39,6 +40,8 @@ export interface OpsCanvasToolbarProps {
 	onAutoLayout: () => void;
 	showStepNodes: boolean;
 	onToggleStepNodes: () => void;
+	showMessageEdges?: boolean;
+	onToggleMessageEdges?: () => void;
 	showMiniMap: boolean;
 	onToggleMiniMap: () => void;
 	groupBusy: boolean;
@@ -67,7 +70,7 @@ export interface OpsCanvasToolbarProps {
  */
 export function OpsCanvasToolbar({
 	assetCount, findingCount, stepsTotal, compactHud, ultraCompactHud,
-	onAutoLayout, showStepNodes, onToggleStepNodes, showMiniMap, onToggleMiniMap,
+	onAutoLayout, showStepNodes, onToggleStepNodes, showMessageEdges = false, onToggleMessageEdges, showMiniMap, onToggleMiniMap,
 	groupBusy, groupComposerOpen, groupLabel, onGroupLabelChange,
 	onGroupSelected, onToggleGroupComposer, onCancelGroupComposer, onConfirmGroup,
 	onExport, verdictBusy, onSetVerdict,
@@ -233,6 +236,15 @@ export function OpsCanvasToolbar({
 									{showStepNodes ? "已显示" : "已隐藏"} · {stepsTotal}
 								</span>
 							</button>
+							<button type="button" id="btnOpsToggleMessages" role="menuitem" className="canvas-overflow-item"
+								aria-pressed={showMessageEdges}
+								onClick={() => { onToggleMessageEdges?.(); setOverflowOpen(false); }}>
+								<MessageSquareMore size={13} strokeWidth={1.7} aria-hidden="true" />
+								<span>显示/隐藏通信轨迹</span>
+								<span className="canvas-hud-badge" style={{ marginLeft: "auto" }}>
+									{showMessageEdges ? "已显示" : "按需"}
+								</span>
+							</button>
 							<button type="button" id="btnOpsToggleMiniMap" role="menuitem" className="canvas-overflow-item"
 								aria-pressed={showMiniMap}
 								onClick={() => { onToggleMiniMap(); setOverflowOpen(false); }}>
@@ -363,11 +375,10 @@ export function OpsCanvasToolbar({
 
 			{showSelectionCapsule && selectedNode && (
 				<div
-					className="canvas-hud"
+					className="canvas-selection-capsule"
 					id="opsSelectionCapsule"
 					role="region"
 					aria-label="选中节点快捷操作"
-					style={{ top: "auto", bottom: 16, height: "auto", minHeight: 42, maxWidth: "calc(100% - 24px)", padding: "5px 8px 5px 12px", gap: 4 }}
 				>
 					<span
 						className="truncate"

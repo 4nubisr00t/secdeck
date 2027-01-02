@@ -749,9 +749,9 @@ test("m6a-G: TB vertical / LR horizontal layout, rankdir handles, scope checklis
 	assert.ok(opsPanelSrc.includes('workspaceMode === "split" && !opsFullscreen'));
 	assert.ok(
 		opsPanelSrc.includes(
-			'const graphContextKey = `${expectedGraphKey || "none"}:${opsViewMode}:${rankdir}:${activeScopeId || "root"}:${[...expandedScopeIds].sort().join(",")}`',
+			'const graphContextKey = `${expectedGraphKey || "none"}:${opsViewMode}:${rankdir}:${activeScopeId || "root"}`;',
 		),
-		"graphContextKey must include activeScopeId + sorted expandedScopeIds for auto fitView",
+		"graphContextKey must track room/rankdir without expandedScopeIds so inline expand never resets zoom",
 	);
 
 	// Deterministic scope checklist from snapshot only.

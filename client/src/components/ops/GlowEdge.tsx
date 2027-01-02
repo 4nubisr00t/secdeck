@@ -17,6 +17,8 @@ export interface GlowEdgeData extends Record<string, unknown> {
 	lastPreview?: string;
 	messages?: Array<{ at?: number; preview?: string }>;
 	note?: string;
+	showAllMessages?: boolean;
+	decisiveStepEdge?: boolean;
 }
 
 const SHORT_RELATION_LABELS: Record<string, string> = {
@@ -101,6 +103,17 @@ export const GlowEdge = memo(function GlowEdge({
 		focusCtx.selectedNodeId === target ||
 		focusCtx.lineageNodeIds.has(source) ||
 		focusCtx.lineageNodeIds.has(target);
+	const messageFocused =
+		Boolean(glowData.showAllMessages) ||
+		hovered ||
+		Boolean(selected) ||
+		pinned ||
+		focusCtx.selectedNodeId === source ||
+		focusCtx.selectedNodeId === target;
+	// Keep communication edges silent by default so real multi-child trees never become spiderwebs.
+	if (edgeKind === "message" && !messageFocused) {
+		return null;
+	}
 	const intelActive = edgeKind === "intel" && (hovered || Boolean(selected) || pinned || isLineageFocus || endpointFocus);
 
 	const [edgePath, labelX, labelY] = getBezierPath({
@@ -119,9 +132,11 @@ export const GlowEdge = memo(function GlowEdge({
 	const hasLabel = label !== undefined && label !== null && label !== false && (fullLabel.length > 0 || typeof label !== "string");
 	const relationLabel = relation ? SHORT_RELATION_LABELS[relation] ?? relation : "";
 	const messageLabel = `消息 ×${messageCount}`;
-	const emphasized = isLineageFocus || hovered || Boolean(selected) || pinned || intelActive;
 	const expandFull = hovered || Boolean(selected) || pinned;
-	const showLabel = edgeKind === "message" || (hasLabel && expandFull) || (edgeKind === "intel" && (emphasized || hasLabel));
+	const showLabel =
+		(edgeKind === "message" && (hovered || Boolean(selected) || pinned || focusCtx.selectedNodeId === source || focusCtx.selectedNodeId === target)) ||
+		(hasLabel && expandFull) ||
+		(edgeKind === "intel" && (hovered || Boolean(selected) || pinned || isLineageFocus));
 	const displayLabel =
 		edgeKind === "message"
 			? expandFull && intelNote
@@ -134,29 +149,32 @@ export const GlowEdge = memo(function GlowEdge({
 					: truncateLabel(relationLabel || fullLabel, 14);
 	const dimmedEdge = isDimmed && !isLineageFocus;
 	const refutesEdge = edgeKind === "causal" && (relation === "refutes" || relation === "rules_out");
+	const isStepEdge = Boolean(glowData.decisiveStepEdge);
 	const strokeColor =
-		edgeKind === "intel"
-			? "var(--accent-starlight)"
-			: edgeKind === "message"
-				? "var(--accent-gold)"
-				: isLineageFocus || isLive
+		isStepEdge
+			? "var(--accent-celadon)"
+			: edgeKind === "intel"
+				? "var(--accent-starlight)"
+				: edgeKind === "message"
 					? "var(--accent-gold)"
-					: refutesEdge
-						? "var(--text-muted)"
-						: "var(--canvas-edge)";
+					: isLineageFocus || isLive
+						? "var(--accent-gold)"
+						: refutesEdge
+							? "var(--text-muted)"
+							: "var(--canvas-edge)";
 
 	const edgeStyle: CSSProperties = {
 		...style,
 		stroke: strokeColor,
-		strokeWidth: edgeKind === "intel" ? (intelActive ? 1.8 : 1.3) : edgeKind === "message" ? 1.5 : isLineageFocus ? 1.85 : 1.35,
+		strokeWidth: edgeKind === "intel" ? (intelActive ? 1.65 : 1.2) : edgeKind === "message" ? 1.35 : isLineageFocus ? 1.8 : 1.25,
 		...(edgeKind === "intel"
-			? { strokeDasharray: "5 4", opacity: intelActive ? 0.96 : 0.56 }
+			? { strokeDasharray: "4 4", opacity: intelActive ? 0.92 : 0.42 }
 			: edgeKind === "message"
-				? { strokeDasharray: "2 4", opacity: 0.88 }
+				? { strokeDasharray: "2 4", opacity: messageFocused ? 0.85 : 0 }
 				: refutesEdge
-					? { strokeDasharray: "4 4", opacity: 0.45 }
+					? { strokeDasharray: "4 4", opacity: 0.42 }
 					: {}),
-		...(dimmedEdge ? { opacity: 0.24 } : {}),
+		...(dimmedEdge ? { opacity: 0.2 } : {}),
 	};
 
 	const labelOffsetY = -10 + ((hashString(id) % 3) - 1) * 4;
@@ -166,10 +184,13 @@ export const GlowEdge = memo(function GlowEdge({
 		"nopan",
 		`is-${edgeKind}`,
 		isLineageFocus ? "is-lineage-focus" : "",
+		expandFull ? "is-front" : "",
 		dimmedEdge ? "is-dimmed" : "",
 	]
 		.filter(Boolean)
 		.join(" ");
+
+	const shouldFlow = !dimmedEdge && (isLive || isLineageFocus || isStepEdge);
 
 	return (
 		<>
@@ -183,6 +204,17 @@ export const GlowEdge = memo(function GlowEdge({
 					onClick={() => setPinned((v) => !v)}
 				/>
 				<BaseEdge id={id} path={edgePath} markerEnd={markerEnd} className={`glow-edge glow-edge-${edgeKind}`} style={edgeStyle} />
+				{shouldFlow && (
+					<path
+						d={edgePath}
+						fill="none"
+						stroke={isStepEdge ? "var(--accent-celadon)" : "var(--accent-gold)"}
+						strokeWidth={isLineageFocus || isLive ? 1.9 : 1.5}
+						strokeLinecap="round"
+						className={`glow-edge-flow${isLive ? " is-live" : ""}`}
+						style={{ pointerEvents: "none" }}
+					/>
+				)}
 			</g>
 			{showLabel ? (
 				<EdgeLabelRenderer>

@@ -90,7 +90,13 @@ export function emitGraphUpdated(deps: SubagentRunnerDeps, workspaceId: string):
 	);
 }
 
-export function finalizeBoundNode(workspaceId: string, nodeId: string | null, runStatus: string, summaryText: string): void {
+export function finalizeBoundNode(
+	workspaceId: string,
+	nodeId: string | null,
+	runStatus: string,
+	summaryText: string,
+	bodyMd?: string,
+): void {
 	if (!nodeId) return;
 	const node = getOpsNodeById(nodeId);
 	if (!node || node.workspace_id !== workspaceId) return;
@@ -104,11 +110,15 @@ export function finalizeBoundNode(workspaceId: string, nodeId: string | null, ru
 				: runStatus === "interrupted"
 					? "paused"
 					: "failed";
-	const patch: Partial<Pick<OpsNodeRow, "status" | "summary">> = { status };
+	const patch: Partial<Pick<OpsNodeRow, "status" | "summary" | "body_md">> = { status };
 	const compactSummary = summaryText.replace(/\s+$/, "");
 	const current = (node.summary || "").trim();
 	if ((!current || current === BRANCH_NODE_PLACEHOLDER_SUMMARY) && compactSummary) {
 		patch.summary = compactSummary.length > 2000 ? `${compactSummary.slice(0, 1997)}...` : compactSummary;
+	}
+	const fullBody = (bodyMd ?? "").trim();
+	if (fullBody && !(node.body_md || "").trim()) {
+		patch.body_md = fullBody.length > 24000 ? `${fullBody.slice(0, 23997)}...` : fullBody;
 	}
 	updateOpsNodeRow(nodeId, patch);
 }

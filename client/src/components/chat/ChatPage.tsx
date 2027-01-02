@@ -42,7 +42,7 @@ function ChatLoadingSkeleton() {
 				<div className="chat-skel-line" style={{ width: "78%" }} />
 				<div className="chat-skel-line" style={{ width: "48%" }} />
 			</div>
-			<div className="chat-skel-caption">DECRYPTING SESSION STREAM // 正在载入会话…</div>
+			<div className="chat-skel-caption">正在载入会话内容…</div>
 		</div>
 	);
 }

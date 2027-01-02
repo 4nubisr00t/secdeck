@@ -13,16 +13,16 @@ const MIN_PANEL_WIDTH = 360;
 const MAX_PANEL_WIDTH = 680;
 
 const NODE_TYPE_LABELS: Record<string, string> = {
-	scope: "授权范围", asset: "目标资产", intent: "待测意图", step: "推进步骤",
-	finding: "发现漏洞", report: "阶段报告", group: "分组", analysis: "分析",
+	scope: "战区", asset: "资产", intent: "意图", step: "步骤",
+	finding: "发现", report: "卷宗", group: "编组", analysis: "分析", agent: "代理",
 };
 const NODE_STATUS_LABELS: Record<string, string> = {
-	unscanned: "未探测", scanning: "探测中", covered: "已覆盖", out_of_scope: "越界排除",
-	disabled: "已关闭", pending: "待测试", pending_hint: "待人工提示", in_progress: "推进中",
-	analyzing: "分析中", completed: "已完成", dropped: "已放弃", signal: "发现线索",
+	unscanned: "未探测", scanning: "探测中", covered: "已覆盖", out_of_scope: "越界",
+	disabled: "关闭", pending: "待测", pending_hint: "待提示", in_progress: "推进中",
+	analyzing: "分析中", completed: "已完成", dropped: "放弃", signal: "线索",
 	dead_end: "死胡同", confirmed: "已确认", verified: "已验证", hypothesis: "待验证",
-	verified_poc: "PoC 已验证", submitted: "已提交", solved: "已解出", false_positive: "误报",
-	running: "运行中", open: "待处理",
+	verified_poc: "已复现", submitted: "已提交", solved: "已解出", false_positive: "误报",
+	running: "运行中", waiting_children: "等待子", failed: "已失败", open: "待处理",
 };
 const VERDICT_LABELS: Record<HumanVerdict, string> = {
 	confirmed: "已确认", refuted: "证伪", waived: "跳过", unreviewed: "待审",
@@ -66,8 +66,8 @@ interface NodeSubWindowPaneProps {
 }
 
 function NodeSubWindowPane({
-	nodeId, activeWsId, isActive, liveStream, graphNode, opsGraph, onFocus, onClose, setOpsGraph, showToast,
-}: NodeSubWindowPaneProps) {
+	nodeId, activeWsId, isActive, liveStream, graphNode, opsGraph, onFocus, onClose, onOpenNode, setOpsGraph, showToast,
+}: NodeSubWindowPaneProps & { onOpenNode: (id: string) => void }) {
 	const [sessionData, setSessionData] = useState<NodeSubSessionData | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [refreshing, setRefreshing] = useState(false);
@@ -151,7 +151,7 @@ function NodeSubWindowPane({
 					style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
 					onClick={() => setView("details")}>
 					<FileText size={12} strokeWidth={1.8} aria-hidden="true" />
-					<span>详情与人工干预</span>
+					<span>概览与步骤</span>
 				</button>
 				{subagentRunId ? (
 					<button type="button" role="tab" aria-selected={view === "live"}
@@ -159,7 +159,7 @@ function NodeSubWindowPane({
 						style={{ display: "inline-flex", alignItems: "center", gap: 5 }}
 						onClick={() => setView("live")}>
 						<RadioTower size={12} strokeWidth={1.8} aria-hidden="true" />
-						<span>子代理实况</span>
+						<span>完整实况</span>
 					</button>
 				) : null}
 			</div>
@@ -175,9 +175,14 @@ function NodeSubWindowPane({
 						activeWsId={activeWsId}
 						node={node}
 						payload={payload}
+						opsGraph={opsGraph}
+						runs={sessionData?.runs ?? []}
+						messages={sessionData?.messages ?? []}
+						loadingSession={loading}
 						currentVerdict={currentVerdict}
 						isLive={isLive}
 						onVerdictUpdated={onVerdictUpdated}
+						onOpenNode={onOpenNode}
 						loadSession={loadSession}
 						refreshOpsGraph={refreshOpsGraph}
 						showToast={showToast}
@@ -196,6 +201,7 @@ export function NodeSubSessionWindow() {
 	const branchLiveStreams = useWorkbenchStore((s) => s.branchLiveStreams);
 	const closeNodeWindow = useWorkbenchStore((s) => s.closeNodeWindow);
 	const focusNodeWindow = useWorkbenchStore((s) => s.focusNodeWindow);
+	const openNodeWindow = useWorkbenchStore((s) => s.openNodeWindow);
 	const setOpsGraph = useWorkbenchStore((s) => s.setOpsGraph);
 	const showToast = useWorkbenchStore((s) => s.showToast);
 	const [layout, setLayout] = useState<DockLayout>("stacked");
@@ -341,7 +347,7 @@ export function NodeSubSessionWindow() {
 				{visibleIds.map((id) => (
 					<NodeSubWindowPane key={id} nodeId={id} activeWsId={activeWsId} isActive={id === activeId}
 						liveStream={branchLiveStreams[id]} graphNode={nodesById.get(id) ?? null} opsGraph={opsGraph}
-						onFocus={() => focusNodeWindow(id)} onClose={() => closeNodeWindow(id)}
+						onFocus={() => focusNodeWindow(id)} onClose={() => closeNodeWindow(id)} onOpenNode={(nid) => openNodeWindow(nid)}
 						setOpsGraph={setOpsGraph} showToast={showToast} />
 				))}
 			</div>

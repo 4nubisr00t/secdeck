@@ -3,7 +3,9 @@ import { MarkerType, type Edge, type Node } from "@xyflow/react";
 import type { OpsViewMode } from "../../stores/useWorkbenchStore";
 import type { OpsEdge, OpsGraphSnapshot, OpsNode, OpsNodeType } from "../../types";
 
-export const NODE_WIDTH = 268;
+export const NODE_WIDTH = 252;
+export const DECISIVE_STEP_WIDTH = 204;
+export const DECISIVE_STEP_HEIGHT = 46;
 export const MIN_NODE_GAP = 18;
 export const AGENT_CIRCLE_WIDTH = 152;
 export const AGENT_CIRCLE_HEIGHT = 112;
@@ -11,6 +13,15 @@ export const SCOPE_FOLDER_WIDTH = 280;
 export const SCOPE_FOLDER_HEIGHT = 166;
 export type FlowRankDir = "LR" | "TB";
 export type FlowNodeKind = "opsCard" | "agentCircle" | "scopeFolder";
+
+export interface DecisiveCanvasStepSpec {
+	stepIndex: number;
+	kicker: string;
+	title: string;
+	detail: string;
+	sourceStepIndex: number;
+	isMilestone: boolean;
+}
 
 export function readOpsNodeMeta(node: Pick<OpsNode, "meta_json">): Record<string, unknown> {
 	if (!node.meta_json) return {};
@@ -43,6 +54,10 @@ export function resolveNodeBoxSize(node: OpsNode): { width: number; height: numb
 	}
 	if (kind === "agentCircle") {
 		return { width: AGENT_CIRCLE_WIDTH, height: AGENT_CIRCLE_HEIGHT, kind };
+	}
+	const meta = readOpsNodeMeta(node);
+	if (node.node_type === "step" || meta.decisiveStep === true) {
+		return { width: DECISIVE_STEP_WIDTH, height: DECISIVE_STEP_HEIGHT, kind };
 	}
 	return { width: NODE_WIDTH, height: estimateNodeHeight(node), kind };
 }
@@ -389,13 +404,51 @@ export function selectVisibleScopedGraph(
 		string,
 		{ edge: OpsEdge; src: string; dst: string; kind: FlowEdgeKind; count: number; notes: string[] }
 	>();
+	// Build a read-only lookup for legacy graphs where an unrelated burst of child agents was anchored
+	// onto a previously authored Fact (e.g. a solved `flag` spawning 7 sibling problems).
+	const visibleAgentByRunId = new Map<string, OpsNode>();
+	const spawnCountByFact = new Map<string, number>();
+	for (const n of visibleNodes) {
+		if (!isAgentCircleNode(n)) continue;
+		const runId = (n.subagent_run_id || "").trim() || String(readOpsNodeMeta(n).runId || "").trim();
+		if (runId) visibleAgentByRunId.set(runId, n);
+	}
 	for (const edge of snapshot.edges) {
-		const src = proxyFor(edge.source_id);
+		if (edge.relation !== "spawns") continue;
+		const srcNode = nodeById.get(edge.source_id);
+		const dstNode = nodeById.get(edge.target_id);
+		if (!srcNode || !dstNode || !isAgentCircleNode(dstNode)) continue;
+		if (readOpsNodeMeta(srcNode).fact === true) {
+			spawnCountByFact.set(srcNode.id, (spawnCountByFact.get(srcNode.id) ?? 0) + 1);
+		}
+	}
+	const parentAgentForEdge = (srcRawId: string, dstRawId: string): string | null => {
+		const srcNode = nodeById.get(srcRawId);
+		const dstNode = nodeById.get(dstRawId);
+		if (!srcNode || !dstNode || !isAgentCircleNode(dstNode)) return null;
+		const srcMeta = readOpsNodeMeta(srcNode);
+		if (srcMeta.fact !== true) return null;
+		const isFlag = srcNode.subtype === "flag" || srcMeta.kind === "flag";
+		const multiSpawn = (spawnCountByFact.get(srcNode.id) ?? 0) >= 2;
+		if (!isFlag && !multiSpawn) return null;
+		const dstDepth = typeof readOpsNodeMeta(dstNode).depth === "number" ? (readOpsNodeMeta(dstNode).depth as number) : 99;
+		const ownerRunId = (srcNode.subagent_run_id || "").trim() || String(srcMeta.runId || "").trim();
+		const ownerAgent = ownerRunId ? visibleAgentByRunId.get(ownerRunId) : undefined;
+		if (ownerAgent && ownerAgent.id !== dstNode.id) {
+			const ownerDepth = typeof readOpsNodeMeta(ownerAgent).depth === "number" ? (readOpsNodeMeta(ownerAgent).depth as number) : -1;
+			if (ownerDepth < dstDepth) return ownerAgent.id;
+		}
+		return null;
+	};
+	for (const edge of snapshot.edges) {
+		const rawSrc = edge.relation === "spawns" ? (parentAgentForEdge(edge.source_id, edge.target_id) ?? edge.source_id) : edge.source_id;
+		const src = proxyFor(rawSrc);
 		const dst = proxyFor(edge.target_id);
 		if (!src || !dst || src === dst) continue;
 		const kind = resolveEdgeKind(edge);
 		const meta = parseEdgeMeta(edge);
-		const proxied = src !== edge.source_id || dst !== edge.target_id;
+		const reanchored = rawSrc !== edge.source_id;
+		const proxied = src !== rawSrc || dst !== edge.target_id;
 		if (kind === "message" && !proxied) {
 			if (seenDirect.has(edge.id)) continue;
 			seenDirect.add(edge.id);
@@ -427,7 +480,7 @@ export function selectVisibleScopedGraph(
 				aggregated.set(aggKey, { edge, src, dst, kind, count: 1, notes: edge.label ? [edge.label] : [] });
 			}
 		} else {
-			resultEdges.push(edge);
+			resultEdges.push(reanchored ? { ...edge, source_id: src, target_id: dst } : edge);
 		}
 	}
 	for (const agg of aggregated.values()) {
@@ -497,14 +550,15 @@ export function readNodeDomainHints(node: OpsNode): {
  * - finding / fact / asset / intent / step: compact diamond-crested pill (~78px)
  */
 export function estimateNodeHeight(node: OpsNode): number {
+	if (node.node_type === "step") return DECISIVE_STEP_HEIGHT;
 	if (node.node_type === "report") return 138;
 	if (node.node_type === "group") return 108;
 	const hints = readNodeDomainHints(node);
 	const hasDualName = Boolean(hints.semanticName && hints.originalName);
 	const hasHintsOrLock = Boolean(node.claimed_by_run_id?.trim()) || Boolean(hints.address);
-	if (hasDualName) return 104;
-	if (hasHintsOrLock) return 96;
-	return 78;
+	if (hasDualName) return 106;
+	if (hasHintsOrLock) return 98;
+	return 88;
 }
 
 /**
@@ -526,6 +580,7 @@ export function computeTopologySignature(
 		.sort()
 		.join("|");
 	const edgePart = rawEdges
+		.filter((e) => resolveEdgeKind(e) !== "message")
 		.map((e) => `${e.source_id}->${e.target_id}`)
 		.sort()
 		.join("|");
@@ -591,7 +646,9 @@ export function computeFlowLayout(
 	const validEdges = rawEdges.filter(
 		(e) => visibleIds.has(e.source_id) && visibleIds.has(e.target_id),
 	);
+	// Feed only structural/causal edges into Dagre so reverse child→parent `message` edges never invert ranks.
 	for (const e of validEdges) {
+		if (resolveEdgeKind(e) === "message") continue;
 		g.setEdge(e.source_id, e.target_id);
 	}
 
@@ -631,6 +688,9 @@ export function computeLineageFocus(
 	const outgoing = new Map<string, OpsEdge[]>();
 	for (const edge of edges) {
 		if (!visibleIds.has(edge.source_id) || !visibleIds.has(edge.target_id)) continue;
+		// Reverse child->parent message edges are communication logs, not causal lineage;
+		// walking them during downstream BFS leaks lineage focus back up to the parent and all siblings.
+		if (resolveEdgeKind(edge) === "message") continue;
 		const out = outgoing.get(edge.source_id);
 		if (out) out.push(edge);
 		else outgoing.set(edge.source_id, [edge]);
@@ -683,6 +743,92 @@ export function isNodeLive(node: OpsNode | undefined, liveNodeIds: Set<string>):
 	return node.status === "in_progress" || node.status === "running";
 }
 
+const ARTIFACT_CHAIN_RELATIONS = new Set(["captures", "proves", "discovers", "summarizes", "reports"]);
+
+/**
+ * Pure read-only view expansion: splices decisive solving steps (`◇ 01 -> ◇ 02 -> ...`)
+ * directly between an expanded Agent orb and its final artifact plaques on the canvas.
+ * Never mutates input nodes/edges or touches the database.
+ */
+export function injectExpandedDecisiveSteps(
+	nodes: OpsNode[],
+	edges: OpsEdge[],
+	expandedStepAgentIds: string[] | Set<string>,
+	stepsByAgentId: Record<string, DecisiveCanvasStepSpec[]>,
+): { nodes: OpsNode[]; edges: OpsEdge[] } {
+	const expanded = expandedStepAgentIds instanceof Set ? expandedStepAgentIds : new Set(expandedStepAgentIds);
+	if (expanded.size === 0) return { nodes, edges };
+
+	const outNodes: OpsNode[] = [...nodes];
+	const existingIds = new Set(nodes.map((n) => n.id));
+	const lastStepIdByAgent = new Map<string, string>();
+	const injectedEdges: OpsEdge[] = [];
+
+	for (const agent of nodes) {
+		if (!expanded.has(agent.id)) continue;
+		const steps = stepsByAgentId[agent.id];
+		if (!Array.isArray(steps) || steps.length === 0) continue;
+
+		let prevId = agent.id;
+		for (const st of steps) {
+			const vId = `vstep_${agent.id}_${st.stepIndex}`;
+			if (!existingIds.has(vId)) {
+				existingIds.add(vId);
+				outNodes.push({
+					id: vId,
+					workspace_id: agent.workspace_id,
+					session_id: agent.session_id,
+					node_type: "step",
+					subtype: st.kicker.toLowerCase(),
+					label: st.title,
+					summary: st.detail,
+					body_md: "",
+					severity: null,
+					priority: "medium",
+					status: st.isMilestone ? "confirmed" : "completed",
+					scope_id: agent.scope_id,
+					subagent_run_id: agent.subagent_run_id,
+					meta_json: JSON.stringify({
+						decisiveStep: true,
+						stepIndex: st.stepIndex,
+						kicker: st.kicker,
+						parentAgentNodeId: agent.id,
+						sourceStepIndex: st.sourceStepIndex,
+						isMilestone: st.isMilestone,
+					}),
+					created_at: agent.created_at,
+					updated_at: agent.updated_at,
+				});
+			}
+			injectedEdges.push({
+				id: `vedge_${prevId}_${vId}`,
+				workspace_id: agent.workspace_id,
+				source_id: prevId,
+				target_id: vId,
+				relation: "leads_to",
+				label: "",
+				meta_json: JSON.stringify({ edgeKind: "causal", decisiveStepEdge: true }),
+				created_at: agent.created_at,
+			});
+			prevId = vId;
+		}
+		lastStepIdByAgent.set(agent.id, prevId);
+	}
+
+	if (lastStepIdByAgent.size === 0) return { nodes, edges };
+
+	const nodeById = new Map(outNodes.map((n) => [n.id, n]));
+	const outEdges: OpsEdge[] = edges.map((edge) => {
+		const tailId = lastStepIdByAgent.get(edge.source_id);
+		if (!tailId || !ARTIFACT_CHAIN_RELATIONS.has(edge.relation)) return edge;
+		const dst = nodeById.get(edge.target_id);
+		if (!dst || dst.node_type === "agent" || dst.node_type === "scope" || dst.node_type === "step") return edge;
+		return { ...edge, source_id: tailId };
+	});
+	outEdges.push(...injectedEdges);
+	return { nodes: outNodes, edges: outEdges };
+}
+
 export function buildFlowElements(
 	rawNodes: OpsNode[],
 	layout: FlowLayout,
@@ -695,9 +841,16 @@ export function buildFlowElements(
 		scopeStats?: Record<string, ScopeStatsSummary>;
 		rankdir?: FlowRankDir;
 		scopeChecklists?: Record<string, ScopeChecklistItem[]>;
+		showMessageEdges?: boolean;
+		expandedStepAgentIds?: string[];
+		loadingStepAgentIds?: string[];
+		stepCountByAgentId?: Record<string, number>;
+		onToggleExpandSteps?: (agentNodeId: string) => void;
 	},
 ): { nodes: Node[]; edges: Edge[] } {
 	const expandedSet = new Set(extra?.expandedScopeIds ?? []);
+	const expandedStepSet = new Set(extra?.expandedStepAgentIds ?? []);
+	const loadingStepSet = new Set(extra?.loadingStepAgentIds ?? []);
 	const flowRankdir: FlowRankDir = extra?.rankdir ?? "LR";
 	const nodes: Node[] = rawNodes.map((n) => {
 		const pos = layout.positions.get(n.id) ?? { x: 0, y: 0 };
@@ -741,6 +894,10 @@ export function buildFlowElements(
 							depth: meta.depth ?? null,
 							role: meta.role ?? null,
 							...(meta.livePulse ? { livePulse: meta.livePulse } : {}),
+							stepsExpanded: expandedStepSet.has(n.id),
+							stepsLoading: loadingStepSet.has(n.id),
+							stepCount: extra?.stepCountByAgentId?.[n.id] ?? null,
+							...(extra?.onToggleExpandSteps ? { onToggleExpandSteps: extra.onToggleExpandSteps } : {}),
 						}
 					: {}),
 			},
@@ -763,6 +920,8 @@ export function buildFlowElements(
 				lastPreview: typeof meta.lastPreview === "string" ? meta.lastPreview : "",
 				messages: Array.isArray(meta.messages) ? meta.messages : [],
 				note: typeof meta.note === "string" ? meta.note : "",
+				...(meta.decisiveStepEdge === true ? { decisiveStepEdge: true } : {}),
+				...(edgeKind === "message" ? { showAllMessages: Boolean(extra?.showMessageEdges) } : {}),
 			},
 			markerEnd: {
 				type: MarkerType.ArrowClosed,

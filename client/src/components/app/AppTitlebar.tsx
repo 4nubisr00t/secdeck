@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import { Download, FolderKanban } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type { WorkspaceMode } from "../../types";
@@ -89,6 +89,28 @@ export function AppTitlebar() {
 
 	const enabledPackCount = toolpacks.filter((p) => p.enabled).length;
 
+	const segWrapRef = useRef<HTMLDivElement | null>(null);
+	const segBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+	const [segIndicator, setSegIndicator] = useState<{ left: number; width: number; ready: boolean }>({
+		left: 0,
+		width: 0,
+		ready: false,
+	});
+
+	useLayoutEffect(() => {
+		const update = () => {
+			const btn = segBtnRefs.current[workspaceMode];
+			if (!btn) return;
+			setSegIndicator({ left: btn.offsetLeft, width: btn.offsetWidth, ready: true });
+		};
+		update();
+		const wrap = segWrapRef.current;
+		if (!wrap || typeof ResizeObserver === "undefined") return;
+		const ro = new ResizeObserver(update);
+		ro.observe(wrap);
+		return () => ro.disconnect();
+	}, [workspaceMode]);
+
 	return (
 		<header className="titlebar">
 			<div className="tb-left-group">
@@ -118,13 +140,26 @@ export function AppTitlebar() {
 			</div>
 
 			<div className="tb-center-group">
-				<div className="mode-segmented" role="tablist" aria-label="工作台四态布局">
+				<div ref={segWrapRef} className="mode-segmented" role="tablist" aria-label="工作台四态布局">
+					{segIndicator.ready && (
+						<span
+							className="mode-seg-indicator"
+							aria-hidden="true"
+							style={{
+								width: segIndicator.width,
+								transform: `translateX(${segIndicator.left - 3}px)`,
+							}}
+						/>
+					)}
 					{MODE_OPTIONS.map((opt) => {
 						const active = workspaceMode === opt.mode;
 						const ModeIcon = opt.Icon;
 						return (
 							<button
 								key={opt.mode}
+								ref={(el) => {
+									segBtnRefs.current[opt.mode] = el;
+								}}
 								type="button"
 								role="tab"
 								id={`modeSeg-${opt.mode}`}

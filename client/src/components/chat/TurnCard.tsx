@@ -97,8 +97,10 @@ function ThinkingAccordion({ thinking, isLive }: ThinkingAccordionProps) {
 					style={{ transform: open ? "rotate(90deg)" : "none" }}
 				/>
 			</button>
-			<div ref={bodyRef} className="thinking-accordion-body">
-				{thinking}
+			<div className="thinking-accordion-collapse" aria-hidden={!open}>
+				<div ref={bodyRef} className="thinking-accordion-body">
+					{thinking}
+				</div>
 			</div>
 		</div>
 	);

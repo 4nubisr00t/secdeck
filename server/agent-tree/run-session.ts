@@ -491,7 +491,7 @@ export async function runSubagentSession(options: RunChildSessionOptions): Promi
 					session_file: childSession.sessionFile ?? runRow.session_file,
 					ended_at: Date.now(),
 				});
-				finalizeBoundNode(ws.id, nodeId, finalStatus, cleanedSummary);
+				finalizeBoundNode(ws.id, nodeId, finalStatus, cleanedSummary, summary);
 				settleScopeNodeStatus(ws.id, runRow.board_scope_id, finalStatus);
 				if (nodeId) {
 					releaseOpsIntentClaim({ workspaceId: ws.id, nodeId, runId: runRow.id });

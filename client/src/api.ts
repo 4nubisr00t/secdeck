@@ -878,11 +878,24 @@ export const api = {
 					: typeof m.content === "string"
 						? m.content
 						: "";
+			const toolCalls = Array.isArray(m.toolCalls)
+				? (m.toolCalls as Array<Record<string, unknown>>)
+						.filter((tc) => Boolean(tc) && typeof tc.name === "string")
+						.map((tc) => ({
+							...(typeof tc.id === "string" ? { id: tc.id } : {}),
+							name: String(tc.name),
+							argsText: typeof tc.argsText === "string" ? tc.argsText : "",
+						}))
+				: undefined;
 			return {
 				role: typeof m.role === "string" ? m.role : "assistant",
 				text,
+				content: text,
 				...(timestamp !== undefined ? { timestamp } : {}),
+				...(typeof m.toolCallId === "string" ? { toolCallId: m.toolCallId } : {}),
 				...(typeof m.toolName === "string" ? { toolName: m.toolName } : {}),
+				...(toolCalls && toolCalls.length > 0 ? { toolCalls } : {}),
+				...(typeof m.thinking === "string" ? { thinking: m.thinking } : {}),
 				...(typeof m.isError === "boolean" ? { isError: m.isError } : {}),
 				...(typeof m.entryType === "string" ? { entryType: m.entryType } : {}),
 			};

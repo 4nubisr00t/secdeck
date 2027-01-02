@@ -4,6 +4,8 @@
    Order: tailwindcss layers -> tokens -> base -> layout -> chat -> canvas -> settings
    ========================================================================== */
 
+@layer theme, base, components, utilities;
+
 @import "tailwindcss/theme.css" layer(theme);
 @import "tailwindcss/utilities.css" layer(utilities);
 

@@ -150,11 +150,13 @@ export const ScopeFolderNode = memo(function ScopeFolderNode({ data, selected }:
 			<div className="scope-folder-body">
 				<div className="scope-folder-head">
 					<span className={`scope-folder-icon tone-${tone}`} aria-hidden="true">
-						{expanded ? <FolderOpen size={15} strokeWidth={1.8} /> : <Folder size={15} strokeWidth={1.8} />}
+						{expanded ? <FolderOpen size={14} strokeWidth={1.85} /> : <Folder size={14} strokeWidth={1.85} />}
 					</span>
-					<span className="scope-folder-title">{shortenCompact(raw.label || raw.id, 18)}</span>
+					<span className="scope-folder-code">ZONE</span>
+					<span className="scope-folder-title">{shortenCompact(raw.label || raw.id, 16)}</span>
 					<span className={`scope-folder-status tone-${tone}${isRunning ? " is-running" : ""}`}>
-						{statusLabel(effectiveStatus)}
+						<span className={`scope-status-dot tone-${tone}`} aria-hidden="true" />
+						<span>{statusLabel(effectiveStatus)}</span>
 					</span>
 				</div>
 

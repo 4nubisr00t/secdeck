@@ -191,16 +191,18 @@ export function ToolCallTimeline({
 				</div>
 			</div>
 
-			<div className="tool-timeline-body" style={{ padding: 8 }}>
-				{tools.map((tool) => (
-					<AtomicToolCard
-						key={tool.id}
-						tool={tool}
-						onPreviewFile={onPreviewFile}
-						onOpenBrowser={onOpenBrowser}
-						defaultOpen={expandAllCards || tool.status === "error" || tool.status === "running"}
-					/>
-				))}
+			<div className="tool-timeline-collapse" aria-hidden={!open}>
+				<div className="tool-timeline-body">
+					{tools.map((tool) => (
+						<AtomicToolCard
+							key={tool.id}
+							tool={tool}
+							onPreviewFile={onPreviewFile}
+							onOpenBrowser={onOpenBrowser}
+							defaultOpen={expandAllCards || tool.status === "error" || tool.status === "running"}
+						/>
+					))}
+				</div>
 			</div>
 		</div>
 	);

@@ -327,8 +327,8 @@ export const CanvasZoomController = memo(function CanvasZoomController({
 			return () => cancelAnimationFrame(raf);
 		}
 
-		const shouldRefit =
-			modeChanged || windowsChanged || widthChanged || (nodesChanged && !userInteractedRef.current);
+		// Never hijack the user's zoom/pan merely because a Scope folder or decisive step chain expanded.
+		const shouldRefit = modeChanged || windowsChanged || widthChanged;
 		if (!shouldRefit) return;
 
 		const delay = widthChanged && !windowsChanged && !modeChanged ? 70 : 16;

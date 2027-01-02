@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect } from "react";
+import { memo, useContext, useEffect, type CSSProperties } from "react";
 import { Handle, Position, useUpdateNodeInternals, type NodeProps } from "@xyflow/react";
 import {
 	ChevronsDownUp,
@@ -11,6 +11,7 @@ import {
 	Share2,
 	Target,
 	Terminal,
+	TriangleAlert,
 } from "lucide-react";
 import { useWorkbenchStore } from "../../stores/useWorkbenchStore";
 import type {
@@ -34,9 +35,9 @@ export interface OpsFlowNodeData extends Record<string, unknown> {
 
 const TYPE_CODES: Record<OpsNodeType, string> = {
 	scope: "SCP",
-	asset: "AST",
+	asset: "INTEL",
 	intent: "INT",
-	step: "CMD",
+	step: "STEP",
 	finding: "VULN",
 	report: "REPORT",
 	group: "GRP",
@@ -67,6 +68,7 @@ const STATUS_LABELS: Record<string, string> = {
 	submitted: "已提交",
 	solved: "已解出",
 	false_positive: "误报",
+	open_proof_gap: "待补充",
 	open: "待处理",
 };
 
@@ -117,10 +119,23 @@ function derivePreviewText(summary: string, bodyMd: string | undefined): string 
 		.slice(0, 120);
 }
 
+function extractFootMetric(summary: string, isFlag: boolean): string {
+	if (!summary) return "";
+	const pts = summary.match(/\b(\d+\s*pts|\d+\s*分)\b/i)?.[1];
+	const http = summary.match(/\bHTTP\s*\d{3}\b/i)?.[0];
+	const file = summary.match(/\b[a-zA-Z0-9_-]+\.(?:js|py|php|go|ts|c|elf)\b/)?.[0];
+	if (isFlag && pts && file) return `${pts} · ${file}`;
+	if (pts) return pts;
+	if (http && file) return `${http} · ${file}`;
+	if (http) return http;
+	if (file) return file;
+	return "";
+}
+
 function resolveTone(raw: OpsNode): "carmine" | "gold" | "celadon" | "ice" {
 	const sub = (raw.subtype ?? "").toLowerCase();
 	if (raw.node_type === "report") return "celadon";
-	if (raw.node_type === "finding" || sub === "flag" || sub === "vuln") return "carmine";
+	if (raw.node_type === "finding" || sub === "flag" || sub === "vuln" || sub === "help") return "carmine";
 	if (raw.node_type === "asset" || sub === "cred" || sub === "intel") return "ice";
 	if (["confirmed", "verified", "verified_poc", "submitted", "solved", "completed"].includes(raw.status)) {
 		return "celadon";
@@ -128,20 +143,21 @@ function resolveTone(raw: OpsNode): "carmine" | "gold" | "celadon" | "ice" {
 	return "gold";
 }
 
-function renderDiamondIcon(nodeType: OpsNodeType, subtype: string) {
+function renderCrestIcon(nodeType: OpsNodeType, subtype: string) {
 	const sub = subtype.toLowerCase();
-	if (nodeType === "finding" || sub === "flag" || sub === "vuln") return <Flag size={13} strokeWidth={2.05} />;
-	if (nodeType === "asset" || sub === "intel" || sub === "cred") return <Share2 size={13} strokeWidth={2} />;
-	if (nodeType === "group") return <Layers size={13} strokeWidth={2} />;
-	if (nodeType === "step") return <Terminal size={13} strokeWidth={2} />;
-	return <Target size={13} strokeWidth={1.95} />;
+	if (sub === "help") return <TriangleAlert size={12.5} strokeWidth={2} />;
+	if (nodeType === "finding" || sub === "flag" || sub === "vuln") return <Flag size={12.5} strokeWidth={2.05} />;
+	if (nodeType === "asset" || sub === "intel" || sub === "cred") return <Share2 size={12.5} strokeWidth={2} />;
+	if (nodeType === "group") return <Layers size={12.5} strokeWidth={2} />;
+	if (nodeType === "step") return <Terminal size={12.5} strokeWidth={2} />;
+	return <Target size={12.5} strokeWidth={1.95} />;
 }
 
 /**
- * Dual-archetype Ops canvas node:
- * - `report`: Dog-ear dossier sheet with true transparent top-right fold cut.
- * - All other types (finding/fact/asset/intent/analysis/step/group): Diamond-crested stadium capsule.
- * Zero viewport subscription, zero mousemove spotlight, wrapped in React.memo.
+ * Tri-archetype Ops canvas card (V2 Sculptural Observatory / Xuan Atelier):
+ * 1. `step` (or meta.decisiveStep): ◇ compact beveled decisive solving milestone chip.
+ * 2. `report`: Dog-ear dossier sheet with true transparent bevel cut.
+ * 3. `finding/asset/intent/analysis/group`: ◆ sculptural beveled intelligence plaque (or Crowned Flag Seal).
  */
 export const OpsNodeCard = memo(function OpsNodeCard({ data }: NodeProps) {
 	const typed = data as unknown as OpsFlowNodeData;
@@ -162,6 +178,60 @@ export const OpsNodeCard = memo(function OpsNodeCard({ data }: NodeProps) {
 	const isDimmed =
 		(focusCtx.lineageActive && !focusCtx.lineageNodeIds.has(raw.id)) || Boolean(typed.isDimmed);
 
+	const metaObj = parseJsonObject<{
+		memberIds?: unknown;
+		memberCount?: unknown;
+		kind?: unknown;
+		decisiveStep?: unknown;
+		stepIndex?: unknown;
+		kicker?: unknown;
+		parentAgentNodeId?: unknown;
+		flag_status?: unknown;
+	}>(raw.meta_json, {});
+
+	const isDecisiveStep = raw.node_type === "step" || metaObj.decisiveStep === true;
+	const isReport = raw.node_type === "report";
+	const stepIdx = typeof metaObj.stepIndex === "number" ? metaObj.stepIndex : 1;
+	const stepKicker =
+		typeof metaObj.kicker === "string" && metaObj.kicker
+			? metaObj.kicker
+			: (raw.subtype || "STEP").toUpperCase().slice(0, 12);
+
+	if (isDecisiveStep) {
+		const stepClass = [
+			"ops-node-card",
+			"ops-step-chip",
+			isSelected ? "selected" : "",
+			isDimmed ? "is-dimmed" : "",
+			isLineageFocus ? "is-lineage-focus" : "",
+			isRankdirTb ? "is-rankdir-tb" : "",
+		]
+			.filter(Boolean)
+			.join(" ");
+		return (
+			<div
+				className={stepClass}
+				data-node-id={raw.id}
+				data-node-type="step"
+				data-decisive-step="true"
+				style={{ "--step-idx": Math.max(0, stepIdx - 1) } as CSSProperties}
+				title={raw.summary || raw.label}
+			>
+				<Handle type="target" position={isRankdirTb ? Position.Top : Position.Left} className="ops-node-handle ops-pin-in" />
+				<div className="ops-step-diamond">
+					<span>{String(stepIdx).padStart(2, "0")}</span>
+				</div>
+				<div className="ops-step-copy">
+					<span className="ops-step-kicker">{stepKicker}</span>
+					<span className="ops-step-label" data-testid={`ops-node-title-${raw.id}`}>
+						{shortenCompact(raw.label || raw.id, 24)}
+					</span>
+				</div>
+				<Handle type="source" position={isRankdirTb ? Position.Bottom : Position.Right} className="ops-node-handle ops-pin-out" />
+			</div>
+		);
+	}
+
 	const domainPayload = parseJsonObject<ReverseDomainPayload>(raw.domain_payload_json, {});
 	const semanticName = typeof domainPayload.semantic_name === "string" ? domainPayload.semantic_name.trim() : "";
 	const originalName = typeof domainPayload.original_name === "string" ? domainPayload.original_name.trim() : "";
@@ -170,7 +240,6 @@ export const OpsNodeCard = memo(function OpsNodeCard({ data }: NodeProps) {
 	const activeHintsCount = countActiveHints(raw.human_hints_json);
 	const previewText = derivePreviewText(raw.summary?.trim() ?? "", raw.body_md);
 
-	const metaObj = parseJsonObject<{ memberIds?: unknown; memberCount?: unknown; kind?: unknown }>(raw.meta_json, {});
 	const memberCount = Array.isArray(metaObj.memberIds)
 		? metaObj.memberIds.length
 		: typeof metaObj.memberCount === "number"
@@ -187,14 +256,21 @@ export const OpsNodeCard = memo(function OpsNodeCard({ data }: NodeProps) {
 	const claimedRoleLabel = raw.claimed_by_role?.trim() || "worker";
 	const isGroup = raw.node_type === "group";
 	const isCollapsed = raw.is_collapsed === 1;
-	const isReport = raw.node_type === "report";
+	const isFlag = (raw.subtype ?? "").toLowerCase() === "flag" || factKind === "FLAG";
 	const isDeadEnd = raw.status === "dead_end" || raw.status === "false_positive" || verdict === "refuted";
+	const footMetric = extractFootMetric(raw.summary || "", isFlag);
+	const footRight =
+		isFlag && (metaObj.flag_status === "submitted" || /accepted\s*=\s*true/i.test(raw.summary || ""))
+			? "accepted ✓"
+			: verdictLabel || statusText;
 
 	const cardClassName = [
 		"ops-node-card",
-		isReport ? "ops-report-sheet" : "ops-event-pill",
+		isReport ? "ops-report-sheet" : "ops-event-pill ops-plaque",
 		`type-${raw.node_type}`,
-		`glint-${tone}`,
+		`tone-${isFlag ? "flag" : tone}`,
+		`glint-${isFlag ? "gold" : tone}`,
+		isFlag ? "is-flag" : "",
 		isSelected ? "selected" : "",
 		isGroup ? "ops-node-group" : "",
 		isDeadEnd ? "is-dead-end" : "",
@@ -211,7 +287,7 @@ export const OpsNodeCard = memo(function OpsNodeCard({ data }: NodeProps) {
 			className={cardClassName}
 			data-node-id={raw.id}
 			data-node-type={raw.node_type}
-			data-node-tone={tone}
+			data-node-tone={isFlag ? "flag" : tone}
 		>
 			<Handle
 				type="target"
@@ -258,11 +334,11 @@ export const OpsNodeCard = memo(function OpsNodeCard({ data }: NodeProps) {
 						<polygon points="0,0 0,20 20,20" className="ops-report-fold-tri" />
 					</svg>
 					<div className="ops-report-head">
-						<FileText size={13} strokeWidth={1.9} aria-hidden="true" />
+						<FileText size={12.5} strokeWidth={1.9} aria-hidden="true" />
 						<span>{`REPORT · ${statusText}`}</span>
 					</div>
 					<div className="ops-report-title" data-testid={`ops-node-title-${raw.id}`} title={raw.label}>
-						{shortenCompact(raw.label || raw.id, 32)}
+						{shortenCompact(raw.label || raw.id, 30)}
 					</div>
 					{previewText && (
 						<div className="ops-report-summary" title={previewText}>
@@ -275,53 +351,60 @@ export const OpsNodeCard = memo(function OpsNodeCard({ data }: NodeProps) {
 					</div>
 				</div>
 			) : (
-				<div className="ops-pill-inner">
-					<div className={`ops-diamond-crest tone-${tone}`} aria-hidden="true">
-						{renderDiamondIcon(raw.node_type, raw.subtype ?? "")}
-					</div>
-					<div className="ops-pill-content">
-						<div className="ops-pill-meta">
-							<span className={`ops-pill-code tone-${tone}`}>{typeCode}</span>
-							<span className={`ops-pill-status${verdict === "confirmed" || tone === "celadon" ? " is-ok" : ""}`}>
-								{verdictLabel || statusText}
-							</span>
+				<div className="ops-plaque-body">
+					<div className="ops-plaque-top">
+						<div className={`ops-diamond-crest tone-${isFlag ? "flag" : tone}`} aria-hidden="true">
+							{renderCrestIcon(raw.node_type, raw.subtype ?? "")}
 						</div>
-						{hasDualName ? (
-							<div
-								className="ops-node-dualname"
-								data-testid={`ops-node-title-${raw.id}`}
-								title={[semanticName || raw.label, originalName].filter(Boolean).join(" / ")}
-							>
-								<span className="semantic-name">{semanticName || raw.label}</span>
-								{originalName && <span className="original-name">{originalName}</span>}
+						<div className="ops-pill-content">
+							<div className="ops-pill-meta">
+								<span className={`ops-pill-code tone-${isFlag ? "gold" : tone}`}>{typeCode}</span>
+								<span className={`ops-pill-status${verdict === "confirmed" || tone === "celadon" || isFlag ? " is-ok" : ""}`}>
+									{verdictLabel || statusText}
+								</span>
 							</div>
-						) : (
-							<div className="ops-pill-title" data-testid={`ops-node-title-${raw.id}`} title={raw.label}>
-								{shortenCompact(raw.label || raw.id, 28)}
-							</div>
-						)}
-						{(hasActiveLock || activeHintsCount > 0 || reAddress || isGroup) && (
-							<div className="ops-pill-chips">
-								{hasActiveLock && claimedRunId && (
-									<button
-										type="button"
-										className="ops-badge-lock nodrag nopan"
-										onMouseDown={(e) => e.stopPropagation()}
-										onClick={(e) => {
-											e.stopPropagation();
-											setActiveSubagentRunId(claimedRunId);
-										}}
-									>
-										<Lock size={9} strokeWidth={2.1} aria-hidden="true" />
-										<span>{claimedRoleLabel}</span>
-									</button>
-								)}
-								{activeHintsCount > 0 && <span className="ops-badge-hint">{`Hint ×${activeHintsCount}`}</span>}
-								{reAddress && <span className="ops-badge-re-addr">{reAddress}</span>}
-								{isGroup && <span className="ops-group-count">{`${memberCount} 成员`}</span>}
-							</div>
-						)}
+							{hasDualName ? (
+								<div
+									className="ops-node-dualname"
+									data-testid={`ops-node-title-${raw.id}`}
+									title={[semanticName || raw.label, originalName].filter(Boolean).join(" / ")}
+								>
+									<span className="semantic-name">{semanticName || raw.label}</span>
+									{originalName && <span className="original-name">{originalName}</span>}
+								</div>
+							) : (
+								<div className="ops-pill-title" data-testid={`ops-node-title-${raw.id}`} title={raw.label}>
+									{shortenCompact(raw.label || raw.id, 28)}
+								</div>
+							)}
+						</div>
 					</div>
+					{(hasActiveLock || activeHintsCount > 0 || reAddress || isGroup) ? (
+						<div className="ops-pill-chips">
+							{hasActiveLock && claimedRunId && (
+								<button
+									type="button"
+									className="ops-badge-lock nodrag nopan"
+									onMouseDown={(e) => e.stopPropagation()}
+									onClick={(e) => {
+										e.stopPropagation();
+										setActiveSubagentRunId(claimedRunId);
+									}}
+								>
+									<Lock size={9} strokeWidth={2.1} aria-hidden="true" />
+									<span>{claimedRoleLabel}</span>
+								</button>
+							)}
+							{activeHintsCount > 0 && <span className="ops-badge-hint">{`Hint ×${activeHintsCount}`}</span>}
+							{reAddress && <span className="ops-badge-re-addr">{reAddress}</span>}
+							{isGroup && <span className="ops-group-count">{`${memberCount} 成员`}</span>}
+						</div>
+					) : (
+						<div className="ops-plaque-foot">
+							<span className="ops-plaque-metric">{footMetric || (isFlag ? "Flag 证据已归档" : shortenCompact(previewText || raw.subtype || "详情", 20))}</span>
+							<span className={`ops-plaque-cue${isFlag ? " is-ok" : ""}`}>{footRight}</span>
+						</div>
+					)}
 				</div>
 			)}
 

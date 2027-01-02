@@ -805,9 +805,12 @@ export interface OpsGraphSnapshot {
 
 export interface NodeSubSessionMessage {
 	role: string;
-	text: string;
-	timestamp?: number;
+	text?: string;
+	timestamp?: number | string | null;
+	toolCallId?: string;
 	toolName?: string;
+	toolCalls?: Array<{ id?: string; name: string; argsText: string }>;
+	thinking?: string;
 	isError?: boolean;
 	content?: string;
 	entryType?: string;
